@@ -528,6 +528,7 @@ pub fn run() {
             commands::window::set_fullscreen,
             commands::window::is_fullscreen,
             commands::window::set_video_area,
+            commands::window::set_video_cursor_autohide,
             commands::profile::compute_fingerprint,
             commands::profile::scan_folder_for_profiles,
             commands::profile::load_profile,

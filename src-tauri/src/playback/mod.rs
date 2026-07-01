@@ -859,15 +859,17 @@ pub(crate) mod video_subclass {
     //!    of the intermediate. We subclass it (replace WNDPROC) to catch
     //!    WM_RBUTTONUP and emit a Tauri event with the local coords. The
     //!    React layer then opens its own context menu at the right spot.
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::OnceLock;
+    use std::time::Instant;
     use tauri::{AppHandle, Emitter};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, EnumChildWindows, GetClientRect, GetWindowLongW,
-        GetWindowRect, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, GWLP_WNDPROC,
-        SWP_NOACTIVATE, SWP_NOZORDER, WM_LBUTTONUP, WM_RBUTTONUP, WS_CHILD, WS_VISIBLE,
+        GetWindowRect, IsWindowVisible, KillTimer, SetCursor, SetTimer, SetWindowLongPtrW,
+        SetWindowPos, GWL_STYLE, GWLP_WNDPROC, HTCLIENT, SWP_NOACTIVATE, SWP_NOZORDER,
+        WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WS_CHILD, WS_VISIBLE,
     };
 
     type WndProcFn = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
@@ -877,8 +879,31 @@ pub(crate) mod video_subclass {
     static INTERMEDIATE_HWND: AtomicUsize = AtomicUsize::new(0);
     static APP: OnceLock<AppHandle> = OnceLock::new();
 
+    // Cursor auto-hide over the libmpv render HWND. The webview can't style
+    // this surface (separate native window), so we run the hide timer here.
+    // CURSOR_AUTOHIDE is toggled by the frontend (on while fullscreen +
+    // playing); CURSOR_HIDDEN tracks whether we're currently suppressing it.
+    static CURSOR_AUTOHIDE: AtomicBool = AtomicBool::new(false);
+    static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
+    const CURSOR_TIMER_ID: usize = 0xC0DE;
+    const CURSOR_HIDE_MS: u32 = 3000;
+    // Throttle for the video-mousemove wake event (mouse moves over the mpv
+    // HWND never reach the webview as DOM events, so we forward them).
+    static MOVE_CLOCK: OnceLock<Instant> = OnceLock::new();
+    static LAST_MOVE_EMIT_MS: AtomicU64 = AtomicU64::new(0);
+
     pub fn init(app: AppHandle) {
         let _ = APP.set(app);
+    }
+
+    /// Enable/disable cursor auto-hide over the video surface. When disabled
+    /// the cursor is un-suppressed (reappears on the next mouse move); the
+    /// stale timer no-ops itself on its next fire.
+    pub fn set_cursor_autohide(enabled: bool) {
+        CURSOR_AUTOHIDE.store(enabled, Ordering::Release);
+        if !enabled {
+            CURSOR_HIDDEN.store(false, Ordering::Release);
+        }
     }
 
     pub fn create_intermediate(parent_raw: i64) -> usize {
@@ -1045,6 +1070,46 @@ pub(crate) mod video_subclass {
             if let Some(app) = APP.get() {
                 let _ = app.emit("video-click", serde_json::json!({}));
             }
+        }
+
+        // Mouse moved over the video → reveal the cursor and (re)arm the
+        // auto-hide timer. Also forward a throttled wake event so the
+        // frontend chrome can come back (mouse moves here never produce a
+        // DOM event in the webview).
+        if msg == WM_MOUSEMOVE {
+            CURSOR_HIDDEN.store(false, Ordering::Release);
+            if CURSOR_AUTOHIDE.load(Ordering::Acquire) {
+                unsafe { SetTimer(hwnd, CURSOR_TIMER_ID, CURSOR_HIDE_MS, None); }
+            }
+            let clock = MOVE_CLOCK.get_or_init(Instant::now);
+            let now_ms = clock.elapsed().as_millis() as u64;
+            if now_ms.wrapping_sub(LAST_MOVE_EMIT_MS.load(Ordering::Relaxed)) > 150 {
+                LAST_MOVE_EMIT_MS.store(now_ms, Ordering::Relaxed);
+                if let Some(app) = APP.get() {
+                    let _ = app.emit("video-mousemove", serde_json::json!({}));
+                }
+            }
+        }
+
+        // Auto-hide timer elapsed → suppress the cursor until the next move.
+        if msg == WM_TIMER && wparam == CURSOR_TIMER_ID {
+            unsafe { KillTimer(hwnd, CURSOR_TIMER_ID); }
+            if CURSOR_AUTOHIDE.load(Ordering::Acquire) {
+                CURSOR_HIDDEN.store(true, Ordering::Release);
+                unsafe { SetCursor(std::ptr::null_mut()); }
+            }
+            return 0;
+        }
+
+        // While suppressed, swallow WM_SETCURSOR over the client area and
+        // force a null cursor (Windows re-sets the class cursor otherwise).
+        if msg == WM_SETCURSOR
+            && (lparam & 0xFFFF) as u32 == HTCLIENT
+            && CURSOR_HIDDEN.load(Ordering::Acquire)
+            && CURSOR_AUTOHIDE.load(Ordering::Acquire)
+        {
+            unsafe { SetCursor(std::ptr::null_mut()); }
+            return 1;
         }
 
         let orig = ORIG_WNDPROC.load(Ordering::Acquire);

@@ -232,7 +232,12 @@ export function App() {
   const showStatusBar = mode === "player" && (!fullscreen || chromeVisible);
 
   return (
-    <div className="flex flex-col h-screen text-fvp-text font-sans">
+    <div
+      className={
+        "flex flex-col h-screen text-fvp-text font-sans" +
+        (inFsPlayer && !chromeVisible ? " cursor-none" : "")
+      }
+    >
       {showChrome && <TitleBar />}
       {showMenuBar && <MenuBar />}
       <main className="flex-1 min-h-0 overflow-hidden">

@@ -41,3 +41,23 @@ pub async fn set_video_area<R: Runtime>(
     }
     Ok(())
 }
+
+/// Enable/disable cursor auto-hide over the libmpv video surface. The
+/// frontend turns this on while in fullscreen and playing, so the mouse
+/// disappears after a few seconds of no movement and reappears on the next
+/// move.
+#[tauri::command]
+pub async fn set_video_cursor_autohide<R: Runtime>(
+    _app: tauri::AppHandle<R>,
+    enabled: bool,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        crate::playback::video_subclass::set_cursor_autohide(enabled);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+    }
+    Ok(())
+}

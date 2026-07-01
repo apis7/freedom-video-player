@@ -241,7 +241,10 @@ export function PlayerMode() {
             </div>
           )
         )}
-        <ProfileChip />
+        {/* In fullscreen the chip is part of the chrome — it hides with the
+            transport bar so playback is pure video, and reappears on mouse
+            move along with the controls. */}
+        {showTransport && <ProfileChip />}
         <ProfileActiveIcon />
         <MoviePathOverlay />
       </div>

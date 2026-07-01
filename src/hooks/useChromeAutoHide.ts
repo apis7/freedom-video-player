@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { useAppStore } from "../state/appStore";
 import { fvpWindow } from "../ipc";
 
@@ -20,6 +21,7 @@ const WAKE_HIDE_DELAY_MS = 4000;
 export function useChromeAutoHide() {
   const fullscreen = useAppStore((s) => s.fullscreen);
   const mode = useAppStore((s) => s.mode);
+  const playing = useAppStore((s) => s.playing);
 
   useEffect(() => {
     const inFsPlayer = mode === "player" && fullscreen;
@@ -52,13 +54,32 @@ export function useChromeAutoHide() {
     window.addEventListener("mousemove", wake);
     window.addEventListener("keydown", wake);
 
+    // Mouse moves over the libmpv surface don't fire DOM events — the Rust
+    // WNDPROC forwards them as a Tauri event so the chrome can still wake.
+    let unlistenMove: (() => void) | undefined;
+    void listen("video-mousemove", wake).then((fn) => {
+      unlistenMove = fn;
+    });
+
     return () => {
       if (timer) clearTimeout(timer);
       window.removeEventListener("mousemove", wake);
       window.removeEventListener("keydown", wake);
+      unlistenMove?.();
       useAppStore.setState({ chromeVisible: true });
     };
   }, [fullscreen, mode]);
+
+  // Cursor auto-hide over the video surface: on while playing fullscreen,
+  // off otherwise. The native side runs the 3s hide timer and reveals the
+  // cursor on the next mouse move.
+  useEffect(() => {
+    const enabled = mode === "player" && fullscreen && playing;
+    void fvpWindow.setVideoCursorAutohide(enabled);
+    return () => {
+      void fvpWindow.setVideoCursorAutohide(false);
+    };
+  }, [fullscreen, mode, playing]);
 
   // Esc exits fullscreen — universal escape hatch.
   useEffect(() => {

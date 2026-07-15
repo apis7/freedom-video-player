@@ -43,6 +43,14 @@ export function useMpvEventBridge() {
 
     void listen<MpvPropertyEvent>("mpv-property", (e) => {
       const { name, value } = e.payload;
+      // End-of-file → hand off to the queue (auto-advance / repeat). Kept
+      // out of the setState reducer below because it loads a new file.
+      if (name === "eof-reached") {
+        if (value === true) {
+          void import("../utils/queue").then((m) => m.onQueueEof());
+        }
+        return;
+      }
       useAppStore.setState((prev) => {
         switch (name) {
           case "time-pos": {

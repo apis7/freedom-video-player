@@ -1,5 +1,5 @@
 export { playback } from "./playback";
-export type { PlayerState } from "./playback";
+export type { PlayerState, Chapter } from "./playback";
 export { fvpWindow } from "./window";
 export { profileIpc } from "./profile";
 export { autoSnipIpc } from "./autosnip";

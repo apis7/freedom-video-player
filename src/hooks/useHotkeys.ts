@@ -1,8 +1,10 @@
 import { useEffect } from "react";
 import { useAppStore } from "../state/appStore";
 import { playerController } from "../controller/playerController";
+import * as adj from "../controller/playerAdjust";
 import { playback, subtitlesIpc } from "../ipc";
 import { openFileFlow } from "../utils/openFileFlow";
+import { queueNext, queuePrev } from "../utils/queue";
 import { markUserNavigation } from "../utils/navGuard";
 import { matchesHotkey } from "../state/hotkeys";
 
@@ -247,6 +249,15 @@ export function useHotkeys() {
         return;
       }
 
+      // Alt+←/→ — rotate video 90° (both modes). Must be checked before the
+      // plain seek handler below (which ignores modifiers).
+      if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        if (!state.currentFile) return;
+        e.preventDefault();
+        adj.rotate(e.key === "ArrowLeft" ? -90 : 90);
+        return;
+      }
+
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         if (!state.currentFile) return;
         e.preventDefault();
@@ -279,6 +290,35 @@ export function useHotkeys() {
         if (edgeActive) nudgeActiveEdge(EDGE_NUDGE_FRAME_MS);
         else void playerController.frameStepForward();
         return;
+      }
+
+      // ── Sync adjustments (Player + Creator). Plain letters only — the
+      // Ctrl/Alt combos (Ctrl+G go-to, etc.) are handled separately below. ──
+      const noMod = !e.ctrlKey && !e.metaKey && !e.altKey;
+      if (state.currentFile && noMod) {
+        if (e.key === "g" || e.key === "G") { e.preventDefault(); adj.subDelayEarlier(); return; }
+        if (e.key === "h" || e.key === "H") { e.preventDefault(); adj.subDelayLater(); return; }
+        if (e.key === "j" || e.key === "J") { e.preventDefault(); adj.audioDelayEarlier(); return; }
+        if (e.key === "k" || e.key === "K") { e.preventDefault(); adj.audioDelayLater(); return; }
+      }
+
+      // ── Player-only playback extras (chapters, queue, OSD, bookmarks, go-to) ──
+      if (state.mode === "player" && state.currentFile) {
+        if (e.key === "PageUp") { e.preventDefault(); adj.chapterSeek(-1); return; }
+        if (e.key === "PageDown") { e.preventDefault(); adj.chapterSeek(1); return; }
+        if (noMod && (e.key === "n" || e.key === "N")) { e.preventDefault(); void queueNext(); return; }
+        if (noMod && (e.key === "p" || e.key === "P")) { e.preventDefault(); void queuePrev(); return; }
+        if (noMod && (e.key === "i" || e.key === "I")) { e.preventDefault(); adj.toggleOsd(); return; }
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "b" || e.key === "B")) {
+          e.preventDefault();
+          adj.addBookmarkAtPlayhead();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "g" || e.key === "G")) {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent("fvp:open-goto"));
+          return;
+        }
       }
 
       // ── Timeline view navigation (Creator-focused but available in Player too) ──

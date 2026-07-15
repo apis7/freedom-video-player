@@ -131,6 +131,14 @@ pub struct PlayerState {
     pub speed: f64,
 }
 
+#[derive(Serialize, Clone, Debug)]
+pub struct Chapter {
+    pub index: i64,
+    pub title: String,
+    pub time: f64,
+    pub current: bool,
+}
+
 #[derive(Serialize, Clone)]
 struct PropertyEvent {
     name: String,
@@ -268,6 +276,10 @@ impl MpvPlayer {
                 ("mute", Format::Flag, 6),
                 ("idle-active", Format::Flag, 7),
                 ("play-direction", Format::String, 8),
+                // eof-reached flips true when playback hits the end of the
+                // file (with keep-open=yes mpv pauses on the last frame).
+                // The frontend queue uses this to auto-advance / repeat.
+                ("eof-reached", Format::Flag, 9),
             ] {
                 ec.observe_property(name, format, id)
                     .map_err(|e| format!("observe {name} failed: {e:?}"))?;
@@ -664,6 +676,109 @@ impl MpvPlayer {
         mpv.get_property("deinterlace").unwrap_or(false)
     }
 
+    // ── Player-mode playback adjustments (VLC / MPC-HC parity) ──
+    // All numeric setters go through the `set <prop> <value>` command form
+    // rather than `set_property`, matching the proven pattern used by
+    // set_speed / set_aspect_ratio (some libmpv2 versions choke on typed
+    // set_property for these).
+
+    /// Subtitle timing offset in seconds (mpv `sub-delay`). Positive = subs
+    /// appear later. Reset to 0 on each file open by the frontend.
+    pub fn set_sub_delay(&self, seconds: f64) -> Result<(), String> {
+        let mpv = self.mpv.lock();
+        mpv_command_array(mpv.ctx.as_ptr(), &["set", "sub-delay", &seconds.to_string()])
+            .map_err(|e| format!("set sub-delay={seconds} failed: {e}"))
+    }
+
+    /// Audio timing offset in seconds (mpv `audio-delay`). Positive = audio
+    /// plays later (fixes lip-sync where audio is ahead).
+    pub fn set_audio_delay(&self, seconds: f64) -> Result<(), String> {
+        let mpv = self.mpv.lock();
+        mpv_command_array(mpv.ctx.as_ptr(), &["set", "audio-delay", &seconds.to_string()])
+            .map_err(|e| format!("set audio-delay={seconds} failed: {e}"))
+    }
+
+    /// Absolute video rotation in degrees (mpv `video-rotate`, 0/90/180/270).
+    pub fn set_video_rotate(&self, degrees: i64) -> Result<(), String> {
+        let d = ((degrees % 360) + 360) % 360;
+        let mpv = self.mpv.lock();
+        mpv_command_array(mpv.ctx.as_ptr(), &["set", "video-rotate", &d.to_string()])
+            .map_err(|e| format!("set video-rotate={d} failed: {e}"))
+    }
+
+    /// One of mpv's colour-equalizer properties (`brightness`, `contrast`,
+    /// `gamma`, `saturation`, `hue`), each in the range -100..=100.
+    pub fn set_video_eq(&self, kind: &str, value: i64) -> Result<(), String> {
+        let prop = match kind {
+            "brightness" | "contrast" | "gamma" | "saturation" | "hue" => kind,
+            _ => return Err(format!("unknown video eq kind {kind:?}")),
+        };
+        let v = value.clamp(-100, 100);
+        let mpv = self.mpv.lock();
+        mpv_command_array(mpv.ctx.as_ptr(), &["set", prop, &v.to_string()])
+            .map_err(|e| format!("set {prop}={v} failed: {e}"))
+    }
+
+    /// Subtitle font scale multiplier (mpv `sub-scale`).
+    pub fn set_sub_scale(&self, scale: f64) -> Result<(), String> {
+        let s = scale.clamp(0.2, 4.0);
+        let mpv = self.mpv.lock();
+        mpv_command_array(mpv.ctx.as_ptr(), &["set", "sub-scale", &s.to_string()])
+            .map_err(|e| format!("set sub-scale={s} failed: {e}"))
+    }
+
+    /// Subtitle vertical position (mpv `sub-pos`, 0=top .. 100=bottom, up to 150).
+    pub fn set_sub_pos(&self, pos: i64) -> Result<(), String> {
+        let p = pos.clamp(0, 150);
+        let mpv = self.mpv.lock();
+        mpv_command_array(mpv.ctx.as_ptr(), &["set", "sub-pos", &p.to_string()])
+            .map_err(|e| format!("set sub-pos={p} failed: {e}"))
+    }
+
+    /// "Night mode" — dynamic-range compression on the audio (mpv `af`) so
+    /// quiet dialogue and loud effects sit closer in volume. Passing false
+    /// clears the filter chain.
+    ///
+    /// NOTE: this shares mpv's simple `af` chain. It is independent of the
+    /// snip audio overlay (which uses `lavfi-complex`); a profile that uses
+    /// audio-replace / mute-dialogue may override this while it's applied.
+    pub fn set_night_mode(&self, on: bool) -> Result<(), String> {
+        let mpv = self.mpv.lock();
+        let value = if on {
+            "dynaudnorm=f=200:g=15:p=0.9:m=20"
+        } else {
+            ""
+        };
+        mpv_command_array(mpv.ctx.as_ptr(), &["set", "af", value])
+            .map_err(|e| format!("set af (night mode) failed: {e}"))
+    }
+
+    /// Snapshot the current file's chapter list (empty if the container has
+    /// no chapters).
+    pub fn chapters(&self) -> Vec<Chapter> {
+        let mpv = self.mpv.lock();
+        let count: i64 = mpv.get_property("chapter-list/count").unwrap_or(0);
+        let current: i64 = mpv.get_property("chapter").unwrap_or(-1);
+        let mut out = Vec::with_capacity(count.max(0) as usize);
+        for i in 0..count {
+            let title: String = mpv
+                .get_property(&format!("chapter-list/{i}/title"))
+                .unwrap_or_default();
+            let time: f64 = mpv
+                .get_property(&format!("chapter-list/{i}/time"))
+                .unwrap_or(0.0);
+            out.push(Chapter { index: i, title, time, current: i == current });
+        }
+        out
+    }
+
+    /// Jump chapters relative to the current one (delta of +1 / -1).
+    pub fn chapter_seek(&self, delta: i64) -> Result<(), String> {
+        let mpv = self.mpv.lock();
+        mpv_command_array(mpv.ctx.as_ptr(), &["add", "chapter", &delta.to_string()])
+            .map_err(|e| format!("add chapter {delta} failed: {e}"))
+    }
+
     /// Snapshot the list of available audio output devices reported by mpv.
     /// Reads `audio-device-list/count` + `audio-device-list/N/name` /
     /// `description` similar to track-list. The currently-selected one is
@@ -859,17 +974,19 @@ pub(crate) mod video_subclass {
     //!    of the intermediate. We subclass it (replace WNDPROC) to catch
     //!    WM_RBUTTONUP and emit a Tauri event with the local coords. The
     //!    React layer then opens its own context menu at the right spot.
-    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use std::sync::OnceLock;
     use std::time::Instant;
     use tauri::{AppHandle, Emitter};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, EnumChildWindows, GetClientRect, GetWindowLongW,
+        CreateWindowExW, DefWindowProcW, EnumChildWindows, GetClientRect,
+        GetMessageTime, GetWindowLongW,
         GetWindowRect, IsWindowVisible, KillTimer, SetCursor, SetTimer, SetWindowLongPtrW,
         SetWindowPos, GWL_STYLE, GWLP_WNDPROC, HTCLIENT, SWP_NOACTIVATE, SWP_NOZORDER,
-        WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WS_CHILD, WS_VISIBLE,
+        WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER,
+        WS_CHILD, WS_VISIBLE,
     };
 
     type WndProcFn = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
@@ -891,6 +1008,11 @@ pub(crate) mod video_subclass {
     // HWND never reach the webview as DOM events, so we forward them).
     static MOVE_CLOCK: OnceLock<Instant> = OnceLock::new();
     static LAST_MOVE_EMIT_MS: AtomicU64 = AtomicU64::new(0);
+    // Message-time (ms) of the previous left-button-up, for native
+    // double-click detection against the OS double-click interval. mpv's
+    // window class has no CS_DBLCLKS, so WM_LBUTTONDBLCLK never arrives —
+    // we detect the double ourselves and emit a distinct event.
+    static LAST_LUP_MS: AtomicU32 = AtomicU32::new(0);
 
     pub fn init(app: AppHandle) {
         let _ = APP.set(app);
@@ -1064,11 +1186,27 @@ pub(crate) mod video_subclass {
             }
         }
         // Left-click on the libmpv HWND → forward to frontend as a Tauri
-        // event. Player Mode uses this to toggle pause/play. The frontend
-        // decides whether to act on it (it's a no-op in Creator Mode).
+        // event. A second up within the OS double-click interval is emitted
+        // as "video-dblclick" instead of a second "video-click" so the
+        // frontend can toggle fullscreen reliably (the old fixed-250ms
+        // frontend debounce lost to the ~500ms OS double-click time). The
+        // frontend decides whether to act (no-op in Creator Mode).
         if msg == WM_LBUTTONUP {
+            // Windows default double-click interval (GetDoubleClickTime isn't
+            // exposed in this windows-sys feature set; 500ms is the OS default
+            // and rarely changed).
+            const DOUBLE_CLICK_MS: u32 = 500;
+            let now = unsafe { GetMessageTime() } as u32;
+            let last = LAST_LUP_MS.swap(now, Ordering::AcqRel);
+            let is_double = last != 0 && now.wrapping_sub(last) <= DOUBLE_CLICK_MS;
             if let Some(app) = APP.get() {
-                let _ = app.emit("video-click", serde_json::json!({}));
+                if is_double {
+                    // Reset so a triple-click doesn't chain into another double.
+                    LAST_LUP_MS.store(0, Ordering::Release);
+                    let _ = app.emit("video-dblclick", serde_json::json!({}));
+                } else {
+                    let _ = app.emit("video-click", serde_json::json!({}));
+                }
             }
         }
 
@@ -1089,6 +1227,21 @@ pub(crate) mod video_subclass {
                     let _ = app.emit("video-mousemove", serde_json::json!({}));
                 }
             }
+        }
+
+        // Mouse wheel over the video → forward to the frontend (volume /
+        // seek). High word of wparam is the signed wheel delta; low word
+        // carries modifier flags (MK_SHIFT = 0x0004).
+        if msg == WM_MOUSEWHEEL {
+            let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let shift = (wparam & 0x0004) != 0;
+            if let Some(app) = APP.get() {
+                let _ = app.emit(
+                    "video-wheel",
+                    serde_json::json!({ "delta": delta, "shift": shift }),
+                );
+            }
+            return 0;
         }
 
         // Auto-hide timer elapsed → suppress the cursor until the next move.

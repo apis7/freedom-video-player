@@ -154,6 +154,35 @@ export interface AppState {
   videoTracks: import("../ipc/subtitles").SubtitleTrack[];
   /** Current deinterlace state. */
   deinterlaceOn: boolean;
+  // ── Player-mode playback adjustments (VLC / MPC-HC parity) ──
+  /** Subtitle timing offset (ms). Reset to 0 on file open. */
+  subDelayMs: number;
+  /** Audio timing offset (ms). Reset to 0 on file open. */
+  audioDelayMs: number;
+  /** Video rotation in degrees (0/90/180/270). Reset on file open. */
+  videoRotate: number;
+  /** Colour equalizer values, each -100..100. Reset on file open. */
+  colorEq: { brightness: number; contrast: number; gamma: number; saturation: number };
+  /** Subtitle font scale multiplier (1 = default). */
+  subScale: number;
+  /** Subtitle vertical position (100 = default bottom). */
+  subPos: number;
+  /** Audio night-mode (dynamic-range compression). Persists across files. */
+  nightMode: boolean;
+  /** On-screen display (filename + time + status) toggle. */
+  osdVisible: boolean;
+  /** Chapter list for the current file (empty if none). */
+  chapters: import("../ipc/playback").Chapter[];
+  /** Per-file bookmarks (timestamps), persisted to localStorage by path. */
+  bookmarks: Bookmark[];
+  /** Play queue (absolute file paths) built from the opened file's folder. */
+  queue: string[];
+  /** Index of the currently-playing entry within `queue` (-1 = none). */
+  queueIndex: number;
+  /** Shuffle the queue on advance. */
+  shuffle: boolean;
+  /** Repeat mode for end-of-file behaviour. */
+  repeatMode: "off" | "one" | "all";
   /** ISO-639-1 code of the wordlist AutoSnip uses. Defaults to "en". */
   autoSnipLanguage: string;
   /** AutoSnip default padding (ms) applied before / after each subtitle
@@ -262,6 +291,13 @@ export interface AppState {
 export interface Marker {
   ms: number;
   name: string;
+}
+
+/** Player-mode bookmark — a saved timestamp within the current file. */
+export interface Bookmark {
+  id: string;
+  ms: number;
+  label: string;
 }
 
 /**

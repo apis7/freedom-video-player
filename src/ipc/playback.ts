@@ -11,6 +11,13 @@ export interface PlayerState {
   speed: number;
 }
 
+export interface Chapter {
+  index: number;
+  title: string;
+  time: number;
+  current: boolean;
+}
+
 export const playback = {
   openFile: (path: string) => invoke<void>("open_file", { path }),
   play: () => invoke<void>("play"),
@@ -31,6 +38,28 @@ export const playback = {
   stop: () => invoke<void>("stop"),
   screenshot: () => invoke<string>("screenshot"),
   getState: () => invoke<PlayerState>("get_state"),
+
+  // ── Player-mode adjustments (VLC / MPC-HC parity) ──
+  /** Subtitle timing offset in seconds (+ = subs later). */
+  setSubDelay: (seconds: number) => invoke<void>("set_sub_delay", { seconds }),
+  /** Audio timing offset in seconds (+ = audio later). */
+  setAudioDelay: (seconds: number) => invoke<void>("set_audio_delay", { seconds }),
+  /** Absolute video rotation (0/90/180/270). */
+  setVideoRotate: (degrees: number) => invoke<void>("set_video_rotate", { degrees }),
+  /** Colour equalizer: kind ∈ brightness|contrast|gamma|saturation|hue, value -100..100. */
+  setVideoEq: (kind: string, value: number) => invoke<void>("set_video_eq", { kind, value }),
+  /** Subtitle font scale multiplier. */
+  setSubScale: (scale: number) => invoke<void>("set_sub_scale", { scale }),
+  /** Subtitle vertical position (0=top .. 100=bottom, up to 150). */
+  setSubPos: (pos: number) => invoke<void>("set_sub_pos", { pos }),
+  /** "Night mode" — audio dynamic-range compression on/off. */
+  setNightMode: (on: boolean) => invoke<void>("set_night_mode", { on }),
+  /** Snapshot the current file's chapter list. */
+  chapters: () => invoke<Chapter[]>("chapters"),
+  /** Jump chapters relative to the current one (+1 / -1). */
+  chapterSeek: (delta: number) => invoke<void>("chapter_seek", { delta }),
+  /** Playable media files in the same folder (sorted) — builds the queue. */
+  listSiblingMedia: (path: string) => invoke<string[]>("list_sibling_media", { path }),
 
   /** Build & apply the audio-replace overlay graph from the supplied snips.
    *  Triggers a file reload behind the scenes. Resolves to `true` if a graph

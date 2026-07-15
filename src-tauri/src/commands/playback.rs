@@ -3,7 +3,7 @@ use crate::playback::audio_filter::{
 };
 use crate::playback::audio_replace::{build as build_overlay, OverlayGraph, OverlayInputs};
 use crate::library::LibraryDb;
-use crate::playback::{AudioDevice, MpvPlayer, PlayerState, SubtitleTrack};
+use crate::playback::{AudioDevice, Chapter, MpvPlayer, PlayerState, SubtitleTrack};
 use crate::profile::format::{Snip, SnipAction};
 use tauri::{Emitter, State};
 
@@ -198,6 +198,112 @@ pub fn audio_devices(player: State<'_, MpvPlayer>) -> Vec<AudioDevice> {
 #[tauri::command]
 pub fn set_audio_device(player: State<'_, MpvPlayer>, name: String) -> Result<(), String> {
     player.set_audio_device(&name)
+}
+
+#[tauri::command]
+pub fn set_sub_delay(player: State<'_, MpvPlayer>, seconds: f64) -> Result<(), String> {
+    player.set_sub_delay(seconds)
+}
+
+#[tauri::command]
+pub fn set_audio_delay(player: State<'_, MpvPlayer>, seconds: f64) -> Result<(), String> {
+    player.set_audio_delay(seconds)
+}
+
+#[tauri::command]
+pub fn set_video_rotate(player: State<'_, MpvPlayer>, degrees: i64) -> Result<(), String> {
+    player.set_video_rotate(degrees)
+}
+
+#[tauri::command]
+pub fn set_video_eq(
+    player: State<'_, MpvPlayer>,
+    kind: String,
+    value: i64,
+) -> Result<(), String> {
+    player.set_video_eq(&kind, value)
+}
+
+#[tauri::command]
+pub fn set_sub_scale(player: State<'_, MpvPlayer>, scale: f64) -> Result<(), String> {
+    player.set_sub_scale(scale)
+}
+
+#[tauri::command]
+pub fn set_sub_pos(player: State<'_, MpvPlayer>, pos: i64) -> Result<(), String> {
+    player.set_sub_pos(pos)
+}
+
+#[tauri::command]
+pub fn set_night_mode(player: State<'_, MpvPlayer>, on: bool) -> Result<(), String> {
+    player.set_night_mode(on)
+}
+
+#[tauri::command]
+pub fn chapters(player: State<'_, MpvPlayer>) -> Vec<Chapter> {
+    player.chapters()
+}
+
+/// Sort key that pads digit runs so "ep2" orders before "ep10".
+fn natural_key(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut num = String::new();
+    for ch in s.to_lowercase().chars() {
+        if ch.is_ascii_digit() {
+            num.push(ch);
+        } else {
+            if !num.is_empty() {
+                out.push_str(&format!("{num:0>12}"));
+                num.clear();
+            }
+            out.push(ch);
+        }
+    }
+    if !num.is_empty() {
+        out.push_str(&format!("{num:0>12}"));
+    }
+    out
+}
+
+/// List playable media files in the same folder as `path` (sorted
+/// naturally). Used to build the Player-mode queue for Next/Previous.
+#[tauri::command]
+pub fn list_sibling_media(path: String) -> Vec<String> {
+    const EXTS: &[&str] = &[
+        "mkv", "mp4", "avi", "mov", "m4v", "webm", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts",
+        "mp3", "flac", "wav", "ogg", "opus", "m4a", "aac",
+    ];
+    let p = std::path::Path::new(&path);
+    let dir = match p.parent() {
+        Some(d) => d,
+        None => return vec![path],
+    };
+    let mut files: Vec<String> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+            .map(|e| e.path())
+            .filter(|pp| {
+                pp.extension()
+                    .and_then(|x| x.to_str())
+                    .map(|x| EXTS.contains(&x.to_lowercase().as_str()))
+                    .unwrap_or(false)
+            })
+            .filter_map(|pp| pp.to_str().map(|s| s.to_string()))
+            .collect(),
+        Err(_) => return vec![path],
+    };
+    files.sort_by_key(|f| natural_key(f));
+    if files.is_empty() {
+        vec![path]
+    } else {
+        files
+    }
+}
+
+#[tauri::command]
+pub fn chapter_seek(player: State<'_, MpvPlayer>, delta: i64) -> Result<(), String> {
+    player.chapter_seek(delta)
 }
 
 /// Apply (or clear) the audio-replace overlay for the currently loaded file.

@@ -6,6 +6,8 @@ import { loadDraftForFile } from "../hooks/useAutosaveDraft";
 import { hasUnsavedWork, confirmDiscardUnsaved } from "./unsavedWork";
 import { refreshSubtitleTracks } from "./addSubtitleFlow";
 import { pushRecentFile } from "./recentFiles";
+import { loadBookmarks } from "./bookmarks";
+import { buildQueueForFile } from "./queue";
 
 /** Best-effort: ensure the file's parent directory is a watched
  *  library folder, so the indexer picks it up. Idempotent — does
@@ -194,6 +196,9 @@ export interface OpenVideoOptions {
    *  to true. The Edit Profile path passes false because the Creator
    *  workflow is "pause + mark snips," not "play through." */
   autoPlay?: boolean;
+  /** When true, don't rebuild the Player queue from the folder — used by
+   *  Next/Previous/auto-advance which already manage the queue index. */
+  keepQueue?: boolean;
 }
 
 export async function openVideoPath(
@@ -229,6 +234,13 @@ export async function openVideoPath(
     audioTracks: [],
     videoTracks: [],
     deinterlaceOn: false,
+    // Player adjustments reset per file (night mode persists across files).
+    subDelayMs: 0,
+    audioDelayMs: 0,
+    videoRotate: 0,
+    colorEq: { brightness: 0, contrast: 0, gamma: 0, saturation: 0 },
+    chapters: [],
+    bookmarks: [],
     imdbUrl: null,
     groups: [],
     authorshipHistory: [],
@@ -251,6 +263,15 @@ export async function openVideoPath(
   // Clear any aspect override from a previous file before the new file
   // gets a chance to set its own (or fall back to native).
   void playback.setAspectRatio("").catch(() => {});
+  // Reset per-file playback adjustments in libmpv. Night mode + subtitle
+  // scale/pos are session preferences and get re-applied after the new
+  // file loads (below).
+  void playback.setSubDelay(0).catch(() => {});
+  void playback.setAudioDelay(0).catch(() => {});
+  void playback.setVideoRotate(0).catch(() => {});
+  (["brightness", "contrast", "gamma", "saturation"] as const).forEach((k) =>
+    void playback.setVideoEq(k, 0).catch(() => {}),
+  );
 
   // Load timeout: if `loading` is still true after LOADING_TIMEOUT_MS, ask
   // the user whether to keep waiting or cancel. Fires once per open.
@@ -278,6 +299,33 @@ export async function openVideoPath(
       void playback.pause().catch(() => {});
     }
     pushRecentFile(selected);
+    // Restore per-file bookmarks + re-apply session-level adjustments
+    // (night mode, subtitle scale/pos) that persist across files.
+    {
+      const st = useAppStore.getState();
+      useAppStore.setState({ bookmarks: loadBookmarks(selected) });
+      if (st.nightMode) void playback.setNightMode(true).catch(() => {});
+      if (st.subScale !== 1) void playback.setSubScale(st.subScale).catch(() => {});
+      if (st.subPos !== 100) void playback.setSubPos(st.subPos).catch(() => {});
+    }
+    // Snapshot chapters once libmpv has demuxed the container.
+    setTimeout(() => {
+      if (useAppStore.getState().currentFile !== selected) return;
+      void playback
+        .chapters()
+        .then((ch) => {
+          if (useAppStore.getState().currentFile === selected) {
+            useAppStore.setState({ chapters: ch });
+          }
+        })
+        .catch(() => {});
+    }, 1500);
+    // Build the Player-mode queue from sibling media in the same folder,
+    // but only for a normal play-through (not Creator / Edit-profile) and
+    // not when Next/Previous is driving the load.
+    if (targetMode === "player" && autoPlay && !options.keepQueue) {
+      void buildQueueForFile(selected).catch(() => {});
+    }
     // Auto-add the played file's parent directory to the library
     // index. Runs regardless of `libraryEnabled` — the user might be
     // in Player-only mode but still wants the library to learn the

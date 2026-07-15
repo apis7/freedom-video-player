@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { useAppStore } from "../state/appStore";
 import { playerController } from "../controller/playerController";
+import { toggleShuffle, cycleRepeat } from "../controller/playerAdjust";
+import { queueNext, queuePrev } from "../utils/queue";
 import { playback } from "../ipc";
 import { SeekBar } from "./SeekBar";
 
@@ -96,16 +98,7 @@ export function TransportBar({ onOpenFile, variant = "player" }: TransportBarPro
           </TransportButton>
         </>
       )}
-      {showQueueButtons && (
-        <>
-          <TransportButton title="Previous (no queue yet)" onClick={() => {}} disabled>
-            <PrevIcon />
-          </TransportButton>
-          <TransportButton title="Next (no queue yet)" onClick={() => {}} disabled>
-            <NextIcon />
-          </TransportButton>
-        </>
-      )}
+      {showQueueButtons && <QueueControls disabled={disabled} />}
 
       <SeekBar onScrubStateChange={setScrubbing} />
 
@@ -206,6 +199,58 @@ function MovieInfoModalView({ onClose }: { onClose: () => void }) {
   }, []);
   if (!Cmp) return null;
   return <Cmp mode="view" onClose={onClose} />;
+}
+
+/** Prev / Next + Shuffle + Repeat. Prev/Next are enabled once the folder
+ *  queue has more than one entry (built on file open). */
+function QueueControls({ disabled }: { disabled?: boolean }) {
+  const queueLen = useAppStore((s) => s.queue.length);
+  const queueIndex = useAppStore((s) => s.queueIndex);
+  const shuffle = useAppStore((s) => s.shuffle);
+  const repeatMode = useAppStore((s) => s.repeatMode);
+  const navDisabled = disabled || queueLen <= 1;
+  const pos = queueLen > 0 ? `${queueIndex + 1} / ${queueLen}` : "";
+
+  return (
+    <>
+      <TransportButton
+        title={navDisabled ? "Previous (no other files in folder)" : `Previous (P) — ${pos}`}
+        onClick={() => void queuePrev()}
+        disabled={navDisabled}
+      >
+        <PrevIcon />
+      </TransportButton>
+      <TransportButton
+        title={navDisabled ? "Next (no other files in folder)" : `Next (N) — ${pos}`}
+        onClick={() => void queueNext()}
+        disabled={navDisabled}
+      >
+        <NextIcon />
+      </TransportButton>
+      <TransportButton
+        title={shuffle ? "Shuffle ON" : "Shuffle OFF"}
+        onClick={() => toggleShuffle()}
+        disabled={disabled}
+        className={shuffle ? "text-fvp-accent" : undefined}
+      >
+        <ShuffleIcon />
+      </TransportButton>
+      <TransportButton
+        title={
+          repeatMode === "off"
+            ? "Repeat off — click to cycle (all → one)"
+            : repeatMode === "all"
+              ? "Repeat all — click for repeat one"
+              : "Repeat one — click to turn off"
+        }
+        onClick={() => cycleRepeat()}
+        disabled={disabled}
+        className={repeatMode !== "off" ? "text-fvp-accent" : undefined}
+      >
+        {repeatMode === "one" ? <RepeatOneIcon /> : <RepeatIcon />}
+      </TransportButton>
+    </>
+  );
 }
 
 function VolumeCycleButton({ disabled }: { disabled?: boolean }) {
@@ -346,6 +391,9 @@ function PauseIcon() { return (<svg width="14" height="14" viewBox="0 0 14 14"><
 function StopIcon() { return (<svg width="14" height="14" viewBox="0 0 14 14"><rect x="3" y="3" width="8" height="8" fill="currentColor"/></svg>); }
 function PrevIcon() { return (<svg width="14" height="14" viewBox="0 0 14 14"><path d="M3 2v10M11 2L4 7l7 5z" fill="currentColor" stroke="currentColor" strokeWidth={sw} strokeLinejoin="round"/></svg>); }
 function NextIcon() { return (<svg width="14" height="14" viewBox="0 0 14 14"><path d="M11 2v10M3 2l7 5-7 5z" fill="currentColor" stroke="currentColor" strokeWidth={sw} strokeLinejoin="round"/></svg>); }
+function ShuffleIcon() { return (<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round"><path d="M1 3h3l6 8h3M11 1l2 2-2 2M1 11h3l2-2.5M9 4.5L10 3h3M11 13l2-2-2-2"/></svg>); }
+function RepeatIcon() { return (<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round"><path d="M2 6V5a2 2 0 012-2h6l-2-2m2 2l-2 2M12 8v1a2 2 0 01-2 2H4l2 2m-2-2l2-2"/></svg>); }
+function RepeatOneIcon() { return (<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round"><path d="M2 6V5a2 2 0 012-2h6l-2-2m2 2l-2 2M12 8v1a2 2 0 01-2 2H4l2 2m-2-2l2-2"/><text x="7" y="9" fontSize="5" fill="currentColor" stroke="none" textAnchor="middle">1</text></svg>); }
 function VolumeIcon() { return (<svg width="14" height="14" viewBox="0 0 14 14"><path d="M1 5v4h3l4 3V2L4 5z" fill="currentColor"/><path d="M10 4c1 1 1 5 0 6M11.5 2.5c2 2 2 7 0 9" stroke="currentColor" strokeWidth={sw} fill="none" strokeLinecap="round"/></svg>); }
 function MuteIcon() { return (<svg width="14" height="14" viewBox="0 0 14 14"><path d="M1 5v4h3l4 3V2L4 5z" fill="currentColor"/><path d="M10 5l4 4M14 5l-4 4" stroke="currentColor" strokeWidth={sw} strokeLinecap="round"/></svg>); }
 function FullscreenIcon() { return (<svg width="14" height="14" viewBox="0 0 14 14"><path d="M1 5V1h4M9 1h4v4M13 9v4H9M5 13H1V9" stroke="currentColor" strokeWidth={sw} fill="none" strokeLinecap="round" strokeLinejoin="round"/></svg>); }

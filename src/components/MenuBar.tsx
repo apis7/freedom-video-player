@@ -6,6 +6,8 @@ import { openFileFlow } from "../utils/openFileFlow";
 import { actlog } from "../utils/actlog";
 import { addSubtitleFlow, refreshSubtitleTracks, refreshTracks } from "../utils/addSubtitleFlow";
 import { subtitlesIpc, tracksIpc, playback } from "../ipc";
+import * as adj from "../controller/playerAdjust";
+import { queueNext, queuePrev } from "../utils/queue";
 import { ASPECT_RATIO_PRESETS } from "../ipc/types";
 import { getRecentFiles, clearRecentFiles } from "../utils/recentFiles";
 import { openVideoPath } from "../utils/openFileFlow";
@@ -173,8 +175,8 @@ function buildItemsFor(menu: string): MenuItem[] {
       return items;
     }
 
-    case "Video Playback":
-      return [
+    case "Video Playback": {
+      const items: MenuItem[] = [
         {
           kind: "item",
           label: state.playing ? "Pause" : "Play",
@@ -203,7 +205,100 @@ function buildItemsFor(menu: string): MenuItem[] {
           disabled: !hasFile || state.duration <= 0,
           onClick: () => void playerController.seekTo(state.duration),
         },
+        {
+          kind: "item",
+          label: "Go to time…",
+          hotkey: "Ctrl+G",
+          disabled: !hasFile,
+          onClick: () => window.dispatchEvent(new CustomEvent("fvp:open-goto")),
+        },
       ];
+      // Chapters (only meaningful when the container has them).
+      if (state.chapters.length > 0) {
+        items.push({ kind: "separator" });
+        items.push({
+          kind: "item",
+          label: "Previous chapter",
+          hotkey: "PgUp",
+          onClick: () => adj.chapterSeek(-1),
+        });
+        items.push({
+          kind: "item",
+          label: "Next chapter",
+          hotkey: "PgDn",
+          onClick: () => adj.chapterSeek(1),
+        });
+        items.push({
+          kind: "submenu",
+          label: `Chapters  (${state.chapters.length})`,
+          items: state.chapters.map((c) => ({
+            kind: "item" as const,
+            label: `${c.current ? "✓ " : "    "}${adj.fmtTime(c.time * 1000)}  ${
+              c.title || `Chapter ${c.index + 1}`
+            }`,
+            onClick: () => void playback.seek(c.time).catch(() => {}),
+          })),
+        });
+      }
+      // Bookmarks.
+      items.push({ kind: "separator" });
+      items.push({
+        kind: "item",
+        label: "Add bookmark",
+        hotkey: "Ctrl+B",
+        disabled: !hasFile,
+        onClick: () => adj.addBookmarkAtPlayhead(),
+      });
+      if (state.bookmarks.length > 0) {
+        items.push({
+          kind: "submenu",
+          label: `Bookmarks  (${state.bookmarks.length})`,
+          items: [
+            ...state.bookmarks.map((b) => ({
+              kind: "item" as const,
+              label: `↦ ${b.label}`,
+              onClick: () => adj.jumpBookmark(b.id),
+            })),
+            { kind: "separator" as const },
+            {
+              kind: "item" as const,
+              label: "Clear bookmarks",
+              onClick: () => adj.clearBookmarks(),
+            },
+          ],
+        });
+      }
+      // Queue (folder-derived): Previous / Next + shuffle + repeat.
+      items.push({ kind: "separator" });
+      const multi = state.queue.length > 1;
+      items.push({
+        kind: "item",
+        label: "Previous in folder",
+        hotkey: "P",
+        disabled: !multi,
+        onClick: () => void queuePrev(),
+      });
+      items.push({
+        kind: "item",
+        label: "Next in folder",
+        hotkey: "N",
+        disabled: !multi,
+        onClick: () => void queueNext(),
+      });
+      items.push({
+        kind: "item",
+        label: `${state.shuffle ? "✓ " : "    "}Shuffle`,
+        disabled: !hasFile,
+        onClick: () => adj.toggleShuffle(),
+      });
+      items.push({
+        kind: "item",
+        label: `Repeat: ${state.repeatMode === "off" ? "Off" : state.repeatMode === "one" ? "One" : "All"}`,
+        disabled: !hasFile,
+        onClick: () => adj.cycleRepeat(),
+      });
+      return items;
+    }
 
     case "Video": {
       // Fullscreen is intentionally Player-only — Profile Creator has no
@@ -278,6 +373,29 @@ function buildItemsFor(menu: string): MenuItem[] {
             );
         },
       });
+      // Rotate + colour adjustments.
+      items.push({ kind: "separator" });
+      items.push({
+        kind: "item",
+        label: `Rotate right${state.videoRotate ? `  (${state.videoRotate}°)` : ""}`,
+        hotkey: "Alt+→",
+        disabled: !hasFile,
+        onClick: () => adj.rotate(90),
+      });
+      items.push({
+        kind: "item",
+        label: "Rotate left",
+        hotkey: "Alt+←",
+        disabled: !hasFile,
+        onClick: () => adj.rotate(-90),
+      });
+      items.push({
+        kind: "item",
+        label: "Colour adjustments…",
+        title: "Brightness / contrast / gamma / saturation sliders",
+        disabled: !hasFile,
+        onClick: () => window.dispatchEvent(new CustomEvent("fvp:open-color")),
+      });
       return items;
     }
 
@@ -289,6 +407,26 @@ function buildItemsFor(menu: string): MenuItem[] {
           hotkey: "M",
           disabled: !hasFile,
           onClick: () => void playerController.toggleMute(),
+        },
+        {
+          kind: "item",
+          label: `${state.nightMode ? "✓ " : "    "}Night mode`,
+          title:
+            "Levels out loud effects and quiet dialogue (dynamic-range compression) " +
+            "so you don't ride the volume — great for late-night family viewing.",
+          disabled: !hasFile,
+          onClick: () => adj.toggleNightMode(),
+        },
+        {
+          kind: "submenu",
+          label: `Audio delay${state.audioDelayMs ? `  (${state.audioDelayMs > 0 ? "+" : ""}${state.audioDelayMs}ms)` : ""}`,
+          disabled: !hasFile,
+          items: [
+            { kind: "item", label: "Audio earlier  (−50ms)", hotkey: "J", onClick: () => adj.audioDelayEarlier() },
+            { kind: "item", label: "Audio later  (+50ms)", hotkey: "K", onClick: () => adj.audioDelayLater() },
+            { kind: "separator" },
+            { kind: "item", label: "Reset", onClick: () => adj.adjustAudioDelay(-state.audioDelayMs) },
+          ],
         },
       ];
       const audioTracks = state.audioTracks;
@@ -376,6 +514,29 @@ function buildItemsFor(menu: string): MenuItem[] {
           disabled: !hasFile,
           onClick: () => void refreshSubtitleTracks(),
         },
+        {
+          kind: "submenu",
+          label: `Subtitle delay${state.subDelayMs ? `  (${state.subDelayMs > 0 ? "+" : ""}${state.subDelayMs}ms)` : ""}`,
+          disabled: !hasFile,
+          items: [
+            { kind: "item", label: "Subtitles earlier  (−50ms)", hotkey: "G", onClick: () => adj.subDelayEarlier() },
+            { kind: "item", label: "Subtitles later  (+50ms)", hotkey: "H", onClick: () => adj.subDelayLater() },
+            { kind: "separator" },
+            { kind: "item", label: "Reset", onClick: () => adj.adjustSubDelay(-state.subDelayMs) },
+          ],
+        },
+        {
+          kind: "submenu",
+          label: "Subtitle size & position",
+          disabled: !hasFile,
+          items: [
+            { kind: "item", label: "Bigger", onClick: () => adj.adjustSubScale(0.1) },
+            { kind: "item", label: "Smaller", onClick: () => adj.adjustSubScale(-0.1) },
+            { kind: "separator" },
+            { kind: "item", label: "Move up", onClick: () => adj.adjustSubPos(-5) },
+            { kind: "item", label: "Move down", onClick: () => adj.adjustSubPos(5) },
+          ],
+        },
       ];
       if (tracks.length > 0) {
         items.push({ kind: "separator" });
@@ -456,6 +617,15 @@ function buildItemsFor(menu: string): MenuItem[] {
           hotkey: "T",
           disabled: !hasFile,
           onClick: () => useAppStore.setState({ abToggleOn: !state.abToggleOn }),
+        },
+        { kind: "separator" },
+        {
+          kind: "item",
+          label: `${state.osdVisible ? "✓ " : "    "}On-screen display`,
+          hotkey: "I",
+          title: "Show filename, time, and playback status over the video.",
+          disabled: !hasFile,
+          onClick: () => adj.toggleOsd(),
         },
       ];
 

@@ -5,6 +5,9 @@ import { TransportBar } from "../components/TransportBar";
 import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { ProfileChip } from "../components/ProfileChip";
 import { ProfileActiveIcon, MoviePathOverlay } from "../components/PlayerOverlays";
+import { PlayerOsd } from "../components/PlayerOsd";
+import { GoToTimeModal } from "../components/GoToTimeModal";
+import { ColorAdjustPanel } from "../components/ColorAdjustPanel";
 import { ProfileSwitcher } from "../components/ProfileSwitcher";
 import { SkipThatTray } from "../components/SkipThatTray";
 import { openFileFlow } from "../utils/openFileFlow";
@@ -68,40 +71,53 @@ export function PlayerMode() {
     return () => unlisten?.();
   }, []);
 
-  // Left-click on the libmpv HWND. Single → toggle pause/play;
-  // double → toggle fullscreen. Backend emits one video-click per
-  // mouse-up; we debounce a second click that arrives within the
-  // double-click window (250ms) and re-interpret it as a double.
+  // Left-click on the libmpv HWND. Single → toggle pause/play (instant);
+  // double → toggle fullscreen. The backend does the single-vs-double
+  // discrimination against the OS double-click interval and emits either
+  // "video-click" or "video-dblclick" — so single-click pause stays snappy
+  // (no artificial delay) and double-click reliably reaches fullscreen.
   //
-  // The DELAY is intentional — without it the first click would fire
-  // pause AND the second click would fire pause again before our
-  // double-click handler ever runs (visually: pause flicker on every
-  // double-click → fullscreen). 250 ms is the Windows default.
+  // A double-click also fired one "video-click" first (for the leading
+  // click), so the dblclick handler toggles pause once more to undo that
+  // stray pause before going fullscreen — net play-state is preserved with
+  // only a brief blip that the fullscreen transition masks.
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let pendingSingle: ReturnType<typeof setTimeout> | null = null;
-    const DOUBLE_MS = 250;
-    listen("video-click", () => {
+    const unlisteners: Array<() => void> = [];
+    const guarded = (fn: () => void) => () => {
       if (useAppStore.getState().openModalCount > 0) return;
       if (!useAppStore.getState().currentFile) return;
-      if (pendingSingle !== null) {
-        // Second click within the window → it's a double.
-        clearTimeout(pendingSingle);
-        pendingSingle = null;
-        void playerController.toggleFullscreen();
-        return;
-      }
-      pendingSingle = setTimeout(() => {
-        pendingSingle = null;
+      fn();
+    };
+    listen("video-click", guarded(() => void playerController.togglePause())).then(
+      (fn) => unlisteners.push(fn),
+    );
+    listen(
+      "video-dblclick",
+      guarded(() => {
         void playerController.togglePause();
-      }, DOUBLE_MS);
+        void playerController.toggleFullscreen();
+      }),
+    ).then((fn) => unlisteners.push(fn));
+    return () => unlisteners.forEach((u) => u());
+  }, []);
+
+  // Mouse wheel over the video (forwarded from the libmpv HWND by the Rust
+  // WNDPROC). Wheel = volume ±5%; Shift+wheel = seek ±5s.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listen<{ delta: number; shift: boolean }>("video-wheel", (e) => {
+      if (useAppStore.getState().openModalCount > 0) return;
+      if (!useAppStore.getState().currentFile) return;
+      const up = e.payload.delta > 0;
+      if (e.payload.shift) {
+        void playerController.seekRelative(up ? 5 : -5);
+      } else {
+        void playerController.setVolume(useAppStore.getState().volume + (up ? 5 : -5));
+      }
     }).then((fn) => {
       unlisten = fn;
     });
-    return () => {
-      if (pendingSingle !== null) clearTimeout(pendingSingle);
-      unlisten?.();
-    };
+    return () => unlisten?.();
   }, []);
 
   const showTransport = !fullscreen || chromeVisible;
@@ -247,11 +263,14 @@ export function PlayerMode() {
         {showTransport && <ProfileChip />}
         <ProfileActiveIcon />
         <MoviePathOverlay />
+        <PlayerOsd />
       </div>
       <SkipThatTray onViewDraft={() => useAppStore.setState({ mode: "creator" })} />
       {showTransport && <TransportBar onOpenFile={() => void openFileFlow()} />}
       {ctx && <ContextMenu x={ctx.x} y={ctx.y} items={buildMenuItems()} onClose={() => setCtx(null)} />}
       <ProfileSwitcher />
+      <GoToTimeModal />
+      <ColorAdjustPanel />
       {rating && currentFile && (
         <RateMovieModal
           movieTitle={currentFile.split(/[\\/]/).pop() ?? currentFile}

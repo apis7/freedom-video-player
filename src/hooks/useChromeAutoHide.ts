@@ -8,7 +8,9 @@ import { fvpWindow } from "../ipc";
  *  intentional (paired with the FullscreenTransitionIndicator); any
  *  later "wake on mouse" uses the longer delay so the user has time
  *  to actually use the controls. */
-const INITIAL_HIDE_DELAY_MS = 1700;
+// Matches BUILD_MS in FullscreenTransitionIndicator so the on-screen
+// "controls about to hide" rectangle finishes exactly as the chrome hides.
+const INITIAL_HIDE_DELAY_MS = 3000;
 const WAKE_HIDE_DELAY_MS = 4000;
 
 /**

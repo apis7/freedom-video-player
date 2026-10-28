@@ -212,6 +212,14 @@ export function useHotkeys() {
         return;
       }
 
+      // D — cycle 3D viewing mode (red/cyan → 2D → side-by-side → interleaved).
+      if ((e.key === "d" || e.key === "D") && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (!state.currentFile) return;
+        e.preventDefault();
+        void import("../utils/stereo").then(({ cycleStereoMode }) => cycleStereoMode());
+        return;
+      }
+
       if (e.key === "m" || e.key === "M") {
         if (!state.currentFile) return;
         e.preventDefault();

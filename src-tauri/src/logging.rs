@@ -25,6 +25,26 @@ static LOG_RING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Push one rendered log line into the ring buffer. Called by the
 /// `log!` macro; you generally won't call this directly.
 pub fn push_log_line(line: String) {
+    // Optional tee to a file: set FVP_LOG_FILE=<path> before launching.
+    // Lets logs be captured when there's no console (shortcut launches).
+    static LOG_FILE: std::sync::OnceLock<Option<Mutex<std::fs::File>>> =
+        std::sync::OnceLock::new();
+    let file = LOG_FILE.get_or_init(|| {
+        std::env::var_os("FVP_LOG_FILE").and_then(|p| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .ok()
+                .map(Mutex::new)
+        })
+    });
+    if let Some(f) = file {
+        if let Ok(mut f) = f.lock() {
+            use std::io::Write;
+            let _ = writeln!(f, "{line}");
+        }
+    }
     if let Ok(mut guard) = LOG_RING.lock() {
         if guard.len() >= RING_CAP {
             let drop = guard.len() - RING_CAP + 1;
@@ -44,12 +64,40 @@ pub fn recent_log_lines(n: usize) -> Vec<String> {
     guard[start..].to_vec()
 }
 
+/// Hand a line to the dedicated stderr writer thread.
+///
+/// Writing to an attached Windows console BLOCKS while that console is
+/// in QuickEdit "Select" mode (one stray click in the debug window).
+/// When `log!` wrote stderr inline, that froze every logging thread —
+/// including the main/UI thread — and the whole app hung until the
+/// user pressed Esc in the console. Now only this writer thread can
+/// block; the bounded queue drops lines (never blocks callers) if the
+/// console stays stuck. The file tee + ring buffer are unaffected.
+pub fn write_console(line: String) {
+    use std::sync::mpsc::{sync_channel, SyncSender};
+    use std::sync::OnceLock;
+    static TX: OnceLock<SyncSender<String>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = sync_channel::<String>(2000);
+        let _ = std::thread::Builder::new()
+            .name("log:console".into())
+            .spawn(move || {
+                use std::io::Write;
+                for l in rx {
+                    let _ = writeln!(std::io::stderr(), "{l}");
+                }
+            });
+        tx
+    });
+    let _ = tx.try_send(line);
+}
+
 #[macro_export]
 macro_rules! log {
     ($tag:literal, $($arg:tt)*) => {{
         let now = chrono::Local::now();
         let line = format!("[{} fvp:{}] {}", now.format("%H:%M:%S%.3f"), $tag, format!($($arg)*));
-        eprintln!("{}", line);
+        $crate::logging::write_console(line.clone());
         $crate::logging::push_log_line(line);
     }};
 }

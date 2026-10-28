@@ -382,6 +382,15 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE library_identities ADD COLUMN last_suggested_at INTEGER;
     ALTER TABLE library_identities ADD COLUMN suggest_skip_until_at INTEGER;
     "#,
+    // ── v16 — stereo 3D frame layout ──────────────────────────────────
+    //
+    // NULL = not checked yet (the background stereo worker fills it in).
+    // "none" = checked, ordinary 2D. Otherwise "sbs_half" / "sbs_full" /
+    // "ou_half" / "ou_full". Detection sets is_3d=1 for stereo layouts
+    // but never clears a user-set is_3d.
+    r#"
+    ALTER TABLE library_identities ADD COLUMN stereo_layout TEXT;
+    "#,
 ];
 
 /// Thread-safe handle around a single `Connection`. SQLite's serialized

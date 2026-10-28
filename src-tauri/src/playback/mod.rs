@@ -1,5 +1,6 @@
 pub mod audio_filter;
 pub mod audio_replace;
+pub mod stereo;
 
 use libmpv2::{
     events::{Event, EventContext, PropertyData},
@@ -43,7 +44,7 @@ fn explain_mpv_code(code: i32) -> &'static str {
 /// libmpv2's `Mpv::command()` for commands whose args may contain spaces —
 /// 4.1 builds the string and calls `mpv_command_string` (shell-parser),
 /// which mis-splits paths like "C:\Users\User\FVP items\x.mp4" on spaces.
-fn mpv_command_array(handle: *mut mpv_handle, args: &[&str]) -> Result<(), String> {
+pub(crate) fn mpv_command_array(handle: *mut mpv_handle, args: &[&str]) -> Result<(), String> {
     let cstrs: Vec<CString> = args
         .iter()
         .map(|s| CString::new(*s).map_err(|e| format!("CString conversion: {e}")))
@@ -241,6 +242,9 @@ impl MpvPlayer {
             .map_err(|e| format!("set input-cursor=no failed: {e:?}"))?;
         mpv.set_property("hr-seek", "yes")
             .map_err(|e| format!("set hr-seek=yes failed: {e:?}"))?;
+        // Allow boosting up to 150% (mpv default cap is 130).
+        mpv.set_property("volume-max", 150.0f64)
+            .map_err(|e| format!("set volume-max=150 failed: {e:?}"))?;
         mpv.set_property("hr-seek-framedrop", "yes")
             .map_err(|e| format!("set hr-seek-framedrop=yes failed: {e:?}"))?;
 
@@ -357,8 +361,18 @@ impl MpvPlayer {
         }
         #[cfg(target_os = "windows")]
         std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(120));
-            video_subclass::ensure_subclassed();
+            // libmpv creates its render HWND asynchronously — often well
+            // after 120ms on a first load or a slow (network) file. Poll
+            // until it exists so click / double-click / right-click /
+            // wheel on the video always get hooked.
+            for attempt in 0..100 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if video_subclass::ensure_subclassed() {
+                    crate::log!("playback:hwnd", "video input hook attached after ~{}ms", (attempt + 1) * 100);
+                    return;
+                }
+            }
+            crate::log!("playback:hwnd", "WARN: video input hook NOT attached after 10s — clicks on the video won't register");
         });
         // Post-load video-state diagnostic. First sample at 1.5s (gives
         // libmpv time to demux, pick a decoder, and report dimensions),
@@ -500,6 +514,29 @@ impl MpvPlayer {
             &["set", "video-aspect-override", mpv_value],
         )
         .map_err(|e| format!("set video-aspect-override={mpv_value} failed: {e}"))
+    }
+
+    /// Apply (or clear, with None) the stereo-3D video filter. Software
+    /// filters can't run on GPU-resident frames, so while a filter is
+    /// active hardware decoding switches to its copy-back variant.
+    pub fn set_stereo_filter(&self, vf: Option<&str>) -> Result<(), String> {
+        crate::log!("playback", "set_stereo_filter: {vf:?}");
+        let mpv = self.mpv.lock();
+        let h = mpv.ctx.as_ptr();
+        match vf {
+            Some(f) => {
+                mpv_command_array(h, &["set", "hwdec", "auto-copy-safe"])
+                    .map_err(|e| format!("set hwdec=auto-copy-safe failed: {e}"))?;
+                mpv_command_array(h, &["vf", "set", f])
+                    .map_err(|e| format!("vf set {f} failed: {e}"))
+            }
+            None => {
+                mpv_command_array(h, &["vf", "clr", ""])
+                    .map_err(|e| format!("vf clr failed: {e}"))?;
+                mpv_command_array(h, &["set", "hwdec", "auto-safe"])
+                    .map_err(|e| format!("set hwdec=auto-safe failed: {e}"))
+            }
+        }
     }
 
     pub fn toggle_pause(&self) -> Result<bool, String> {
@@ -1134,10 +1171,12 @@ pub(crate) mod video_subclass {
         }
     }
 
-    pub fn ensure_subclassed() {
+    /// Hook the mpv render HWND. Returns true once it's hooked (now or
+    /// previously), false if mpv hasn't created its window yet.
+    pub fn ensure_subclassed() -> bool {
         let intermediate = INTERMEDIATE_HWND.load(Ordering::Acquire) as HWND;
         if intermediate.is_null() {
-            return;
+            return false;
         }
 
         let mut found: HWND = std::ptr::null_mut();
@@ -1149,12 +1188,12 @@ pub(crate) mod video_subclass {
             );
         }
         if found.is_null() {
-            return;
+            return false;
         }
 
         let existing = SUBCLASSED_HWND.load(Ordering::Acquire);
         if existing == found as usize {
-            return;
+            return true;
         }
 
         unsafe {
@@ -1164,6 +1203,7 @@ pub(crate) mod video_subclass {
             }
             SUBCLASSED_HWND.store(found as usize, Ordering::Release);
         }
+        true
     }
 
     unsafe extern "system" fn find_first_child(hwnd: HWND, lparam: LPARAM) -> i32 {
@@ -1203,8 +1243,10 @@ pub(crate) mod video_subclass {
                 if is_double {
                     // Reset so a triple-click doesn't chain into another double.
                     LAST_LUP_MS.store(0, Ordering::Release);
+                    crate::log!("playback:input", "video double-click");
                     let _ = app.emit("video-dblclick", serde_json::json!({}));
                 } else {
+                    crate::log!("playback:input", "video click");
                     let _ = app.emit("video-click", serde_json::json!({}));
                 }
             }

@@ -11,6 +11,7 @@ import { ColorAdjustPanel } from "../components/ColorAdjustPanel";
 import { ProfileSwitcher } from "../components/ProfileSwitcher";
 import { SkipThatTray } from "../components/SkipThatTray";
 import { openFileFlow } from "../utils/openFileFlow";
+import { RecentsButton } from "../components/RecentsButton";
 import { addSubtitleFlow } from "../utils/addSubtitleFlow";
 import { subtitlesIpc } from "../ipc";
 import { playerController } from "../controller/playerController";
@@ -222,7 +223,39 @@ export function PlayerMode() {
 
   return (
     <div className="h-full flex flex-col">
-      <div ref={videoAreaRef} className="flex-1 min-h-0 relative" style={{ background: "transparent" }}>
+      <div
+        ref={videoAreaRef}
+        className="flex-1 min-h-0 relative"
+        style={{
+          background: "transparent",
+          // Hide the cursor over the video once fullscreen chrome auto-hides.
+          cursor: fullscreen && !chromeVisible ? "none" : undefined,
+        }}
+        // The (transparent) webview sits ABOVE libmpv's native window, so
+        // mouse input over the video arrives here as DOM events — the native
+        // WNDPROC hook never sees it. Only react to clicks on the bare video
+        // area itself, not on overlays/buttons inside it.
+        onClick={(e) => {
+          if (e.target !== e.currentTarget) return;
+          const s = useAppStore.getState();
+          if (!s.currentFile || s.openModalCount > 0) return;
+          if (e.detail === 1) {
+            void playerController.togglePause();
+          } else if (e.detail === 2) {
+            // Second click of a double: undo the first click's pause
+            // toggle, then toggle fullscreen.
+            void playerController.togglePause();
+            void playerController.toggleFullscreen();
+          }
+        }}
+        onWheel={(e) => {
+          const s = useAppStore.getState();
+          if (!s.currentFile || s.openModalCount > 0) return;
+          const up = e.deltaY < 0;
+          if (e.shiftKey) void playerController.seekRelative(up ? 5 : -5);
+          else void playerController.setVolume(s.volume + (up ? 5 : -5));
+        }}
+      >
         <FreezeFrameOverlay />
         {/* Loading takes precedence over no-file (a fresh load wants to
             show the spinner, not the empty-state pitch). The spinner
@@ -253,6 +286,7 @@ export function PlayerMode() {
                 >
                   Open file…
                 </button>
+                <RecentsButton />
               </div>
             </div>
           )

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { libraryIpc, type LibraryRow } from "../../ipc/library";
 import { LibraryPoster } from "./LibraryPoster";
+import { AddToGroupModal } from "./AddToGroupModal";
 import { openVideoPath } from "../../utils/openFileFlow";
 import { useAppStore } from "../../state/appStore";
 
@@ -9,6 +10,9 @@ interface Props {
    *  sync with watch/dismiss updates without manual coordination. */
   refreshToken: number;
   familyViewOn: boolean;
+  /** Called after the suggestion was added to a collection, so the
+   *  Collections panel can refresh. */
+  onGroupsChanged?: () => void;
 }
 
 /** Auto-rotate cadence: pull a fresh suggestion every 5 min, with a
@@ -22,8 +26,13 @@ const ROTATE_INTERVAL_MS = 5 * 60 * 1000;
  * poster + title. Auto-rotates every 5 minutes; user can also click
  * Next to dismiss + see another (dismissed for 7 days).
  */
-export function LibrarySuggestionRail({ refreshToken, familyViewOn }: Props) {
+export function LibrarySuggestionRail({ refreshToken, familyViewOn, onGroupsChanged }: Props) {
   const [row, setRow] = useState<LibraryRow | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  // Adding to a collection refreshes the library (bumps refreshToken),
+  // which would normally fetch a NEW suggestion. Keep the current one —
+  // the user just acted on it.
+  const skipNextRefresh = useRef(false);
   const [loading, setLoading] = useState(false);
   // Track the wall-clock time the current suggestion was shown so the
   // countdown ring can render the right elapsed-fraction without
@@ -51,6 +60,10 @@ export function LibrarySuggestionRail({ refreshToken, familyViewOn }: Props) {
   );
 
   useEffect(() => {
+    if (skipNextRefresh.current) {
+      skipNextRefresh.current = false;
+      return;
+    }
     void fetchNext("refresh");
   }, [fetchNext, refreshToken]);
 
@@ -129,6 +142,14 @@ export function LibrarySuggestionRail({ refreshToken, familyViewOn }: Props) {
               >
                 ⏭
               </button>
+              <button
+                onClick={() => setAddOpen(true)}
+                className="text-[12px] leading-none font-semibold px-1.5 py-1 bg-fvp-bg border border-fvp-border text-fvp-muted hover:text-fvp-accent hover:border-fvp-accent rounded"
+                title="Save for later — add to a collection (or create a new one)"
+                aria-label="Add to collection"
+              >
+                +
+              </button>
               <CountdownRing
                 resetAt={rotateAnchor}
                 durationMs={ROTATE_INTERVAL_MS}
@@ -136,6 +157,17 @@ export function LibrarySuggestionRail({ refreshToken, familyViewOn }: Props) {
             </div>
           </div>
         </div>
+      )}
+      {addOpen && row && (
+        <AddToGroupModal
+          kind="collection"
+          identityIds={[row.identity.id]}
+          onResolved={() => {
+            setAddOpen(false);
+            skipNextRefresh.current = true;
+            onGroupsChanged?.();
+          }}
+        />
       )}
     </div>
   );

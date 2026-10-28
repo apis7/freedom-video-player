@@ -433,3 +433,93 @@ pub fn clear_audio_overlay(player: State<'_, MpvPlayer>) -> Result<(), String> {
     }
     r
 }
+
+// ── Stereo 3D ──────────────────────────────────────────────────────────
+
+#[derive(serde::Serialize)]
+pub struct StereoInfo {
+    /// "sbs_half" | "sbs_full" | "ou_half" | "ou_full" | "none"
+    pub layout: String,
+    /// "library" (cached) | "filename" | "metadata" | "picture" | …
+    pub source: String,
+}
+
+/// Library row for this exact path → (identity_id, stored layout).
+fn library_lookup(app: &tauri::AppHandle, path: &str) -> Option<(i64, Option<String>)> {
+    use tauri::Manager;
+    let db = app.try_state::<crate::library::LibraryDb>()?;
+    let conn = db.lock();
+    conn.query_row(
+        "SELECT i.id, i.stereo_layout
+           FROM library_files f JOIN library_identities i ON i.id = f.identity_id
+          WHERE f.path = ?1",
+        rusqlite::params![path],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+    )
+    .ok()
+}
+
+/// Work out whether a file is stereo 3D and in which layout. Uses the
+/// library's stored answer when there is one; otherwise runs the
+/// three-layer detector (filename → metadata → picture check, ~1-3 s,
+/// off the UI thread) and stores the result back into the library.
+/// `force` skips the stored answer (re-detect).
+#[tauri::command]
+pub async fn detect_stereo(
+    app: tauri::AppHandle,
+    path: String,
+    force: Option<bool>,
+) -> Result<StereoInfo, String> {
+    let row = library_lookup(&app, &path);
+    if !force.unwrap_or(false) {
+        if let Some((_, Some(stored))) = &row {
+            return Ok(StereoInfo { layout: stored.clone(), source: "library".into() });
+        }
+    }
+    let p = path.clone();
+    let det = tauri::async_runtime::spawn_blocking(move || {
+        crate::playback::stereo::detect(std::path::Path::new(&p))
+    })
+    .await
+    .map_err(|e| format!("stereo detect task: {e}"))?;
+    if let Some((identity_id, _)) = row {
+        use tauri::Manager;
+        if let Some(db) = app.try_state::<crate::library::LibraryDb>() {
+            crate::library::stereo_worker::store(&db, identity_id, det.layout);
+        }
+    }
+    Ok(StereoInfo { layout: det.layout.as_str().into(), source: det.source })
+}
+
+/// User override of a file's layout (Video → 3D → Layout). Saved to the
+/// library so it sticks across sessions and devices.
+#[tauri::command]
+pub fn set_stereo_layout_for_path(
+    app: tauri::AppHandle,
+    path: String,
+    layout: String,
+) -> Result<(), String> {
+    let l = crate::playback::stereo::Layout::parse(&layout)
+        .ok_or_else(|| format!("unknown layout {layout:?}"))?;
+    if let Some((identity_id, _)) = library_lookup(&app, &path) {
+        use tauri::Manager;
+        if let Some(db) = app.try_state::<crate::library::LibraryDb>() {
+            crate::library::stereo_worker::store(&db, identity_id, l);
+        }
+    }
+    Ok(())
+}
+
+/// Apply a viewing mode for the current file.
+/// mode: "anaglyph" | "2d" | "interleaved" | "passthrough".
+#[tauri::command]
+pub fn set_stereo_mode(
+    player: State<'_, MpvPlayer>,
+    layout: String,
+    mode: String,
+) -> Result<(), String> {
+    let l = crate::playback::stereo::Layout::parse(&layout)
+        .ok_or_else(|| format!("unknown layout {layout:?}"))?;
+    let vf = crate::playback::stereo::vf_for(l, &mode);
+    player.set_stereo_filter(vf.as_deref())
+}

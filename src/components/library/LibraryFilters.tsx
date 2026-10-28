@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { LibraryRow, ProfileStatus } from "../../ipc/library";
 import { looksLike3DInFilename, looksLikeExtendedInFilename } from "./titleDisplay";
 
@@ -388,6 +388,28 @@ export function LibraryFilters({
     filters.duplicates !== "any" ||
     filters.isExtended !== "any";
 
+  // Animate open/close instead of popping. Opening: mount collapsed, then
+  // expand on the next frame. Closing: collapse, unmount after the
+  // 300 ms transition.
+  const [bodyMounted, setBodyMounted] = useState(expanded);
+  const [bodyShown, setBodyShown] = useState(expanded);
+  useEffect(() => {
+    if (expanded) {
+      setBodyMounted(true);
+      let r2 = 0;
+      const r1 = requestAnimationFrame(() => {
+        r2 = requestAnimationFrame(() => setBodyShown(true));
+      });
+      return () => {
+        cancelAnimationFrame(r1);
+        cancelAnimationFrame(r2);
+      };
+    }
+    setBodyShown(false);
+    const t = window.setTimeout(() => setBodyMounted(false), 320);
+    return () => window.clearTimeout(t);
+  }, [expanded]);
+
   return (
     <aside className="bg-fvp-surface text-xs flex flex-col">
       {/* Visual break between the scope shortcuts (All / Collections /
@@ -430,7 +452,14 @@ export function LibraryFilters({
           </button>
         )}
       </div>
-      {!expanded ? null : (
+      {/* Smooth open/close: grid-rows 0fr↔1fr + opacity. The body stays
+          mounted only while open or animating closed. */}
+      {bodyMounted && (
+      <div
+        className="grid transition-[grid-template-rows,opacity] duration-300 ease-in-out"
+        style={{ gridTemplateRows: bodyShown ? "1fr" : "0fr", opacity: bodyShown ? 1 : 0 }}
+      >
+      <div className="overflow-hidden min-h-0">
       <div className="px-3 py-2 space-y-3">
         <Section title="Search">
           <input
@@ -677,6 +706,8 @@ export function LibraryFilters({
             />
           </Section>
         )}
+      </div>
+      </div>
       </div>
       )}
     </aside>

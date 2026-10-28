@@ -5,6 +5,7 @@ import { HotkeyRecorder } from "../components/HotkeyRecorder";
 import { MAX_AUTHOR_HANDLE_LEN } from "../ipc/types";
 import { LibrarySettingsPanel } from "../components/library/LibrarySettingsPanel";
 import { FamilyViewPinSection } from "../components/FamilyViewPinSection";
+import { STEREO_MODES, getDefaultStereoMode, setDefaultStereoMode, type StereoMode } from "../utils/stereo";
 
 /** Sections shown in the jump-to index at the top of Settings.
  *  Order matters: this is the visual order down the page. */
@@ -105,6 +106,7 @@ export function SettingsMode() {
           label="Show movie file path briefly on play"
           help="When you start a movie from the very beginning, the file path appears at the bottom for ~5 seconds then fades out. Only fires for fresh starts (resumes don't trigger it)."
         />
+        <StereoDefaultSetting />
       </Section>
 
       <Section title="Profile Creator">
@@ -630,5 +632,36 @@ function Toggle({
         {help && <div className="text-[11px] text-fvp-muted mt-0.5">{help}</div>}
       </div>
     </label>
+  );
+}
+
+/** Default viewing mode for 3D (side-by-side / over-under) videos. */
+function StereoDefaultSetting() {
+  const [mode, setMode] = useState<StereoMode>(() => getDefaultStereoMode());
+  return (
+    <div className="py-2">
+      <label className="flex items-center gap-3">
+        <span className="text-sm">3D videos open as</span>
+        <select
+          value={mode}
+          onChange={(e) => {
+            const m = e.target.value as StereoMode;
+            setMode(m);
+            setDefaultStereoMode(m);
+          }}
+          className="bg-fvp-bg border border-fvp-border rounded px-2 py-1 text-sm"
+        >
+          {STEREO_MODES.map((m) => (
+            <option key={m.value} value={m.value}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="text-xs text-fvp-muted mt-1">
+        3D files are detected automatically (filename, file metadata, and a picture check).
+        Switch per movie with Video → 3D or the D key; your choice is remembered per file.
+      </p>
+    </div>
   );
 }

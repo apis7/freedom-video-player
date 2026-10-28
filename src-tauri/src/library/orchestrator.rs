@@ -455,7 +455,12 @@ pub fn enqueue_scan_startup() {
 
 /// Start watching a folder. Idempotent — re-registers the watcher if one
 /// is already present (cheap; drops the old one first).
-pub fn watch_folder(folder_id: i64, path: PathBuf, app: AppHandle) -> Result<(), String> {
+pub fn watch_folder(
+    folder_id: i64,
+    path: PathBuf,
+    recursive: bool,
+    app: AppHandle,
+) -> Result<(), String> {
     let Some(o) = ORCHESTRATOR.get() else {
         return Err("orchestrator not initialized".into());
     };
@@ -485,6 +490,23 @@ pub fn watch_folder(folder_id: i64, path: PathBuf, app: AppHandle) -> Result<(),
                     | EventKind::Modify(ModifyKind::Name(_))
             );
             if !interesting {
+                return;
+            }
+            // Ignore changes that can't affect the video set: files with a
+            // non-video extension, or anything inside a skipped folder
+            // (node_modules, .git, …). Extension-less paths are kept —
+            // they may be directories being created/renamed.
+            let could_be_video = ev.paths.iter().any(|p| {
+                let s = p.to_string_lossy();
+                if crate::library::index::path_is_in_skipped_dir(&s) {
+                    return false;
+                }
+                match p.extension().and_then(|e| e.to_str()) {
+                    Some(ext) => crate::library::index::is_video_extension(ext),
+                    None => true,
+                }
+            });
+            if !could_be_video {
                 return;
             }
             // Filter OUR OWN writes. The sync module pushes
@@ -560,7 +582,10 @@ pub fn watch_folder(folder_id: i64, path: PathBuf, app: AppHandle) -> Result<(),
                     "library:folder-changed",
                     serde_json::json!({ "folder_id": folder_id_for_cb }),
                 );
-                enqueue_scan_folder(folder_id_for_cb, path2, true);
+                // Honour the folder's own setting — this used to be a
+                // hardcoded `true`, so any change in a NON-recursive
+                // folder kicked off a full recursive walk.
+                enqueue_scan_folder(folder_id_for_cb, path2, recursive);
             });
         },
         Config::default(),
@@ -568,7 +593,14 @@ pub fn watch_folder(folder_id: i64, path: PathBuf, app: AppHandle) -> Result<(),
     .map_err(|e| format!("create watcher: {e}"))?;
 
     watcher
-        .watch(&path, RecursiveMode::Recursive)
+        .watch(
+            &path,
+            if recursive {
+                RecursiveMode::Recursive
+            } else {
+                RecursiveMode::NonRecursive
+            },
+        )
         .map_err(|e| format!("watch {}: {e}", path.display()))?;
 
     let mut s = o.state.lock();
@@ -587,26 +619,26 @@ pub fn unwatch_folder(folder_id: i64) {
 
 fn reattach_all_watchers(db: &LibraryDb, app: &AppHandle) {
     let conn = db.lock();
-    let mut stmt = match conn.prepare("SELECT id, path FROM watched_folders") {
+    let mut stmt = match conn.prepare("SELECT id, path, recursive FROM watched_folders") {
         Ok(s) => s,
         Err(e) => {
             crate::log!("library", "reattach: prepare failed: {e}");
             return;
         }
     };
-    let rows: Vec<(i64, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+    let rows: Vec<(i64, String, bool)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)))
         .and_then(|it| it.collect::<Result<Vec<_>, _>>())
         .unwrap_or_default();
     drop(stmt);
     drop(conn);
-    for (id, path) in rows {
+    for (id, path, recursive) in rows {
         let pb = PathBuf::from(&path);
         if !pb.is_dir() {
             crate::log!("library", "folder {id} missing from disk: {path}");
             continue;
         }
-        if let Err(e) = watch_folder(id, pb, app.clone()) {
+        if let Err(e) = watch_folder(id, pb, recursive, app.clone()) {
             crate::log!("library", "reattach watcher for {id} failed: {e}");
         }
     }
@@ -1018,7 +1050,7 @@ pub fn file_count(db: &LibraryDb) -> i64 {
 
 /// Hook used after a new folder is added — start watching + queue first scan.
 pub fn on_folder_added(folder_id: i64, path: PathBuf, recursive: bool, app: AppHandle) {
-    if let Err(e) = watch_folder(folder_id, path.clone(), app) {
+    if let Err(e) = watch_folder(folder_id, path.clone(), recursive, app) {
         crate::log!("library", "watch new folder failed: {e}");
     }
     mark_activity("user added a watched folder");

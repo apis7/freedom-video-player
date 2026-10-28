@@ -187,21 +187,36 @@ pub fn run() {
                             // would never have added them in the first place.
                             library::boot::phase("recycle_bin_purge", || {
                                 let conn = db.lock();
-                                let rows: Vec<(i64, String)> = conn
-                                    .prepare("SELECT id, path FROM library_files")
+                                let rows: Vec<(i64, String, i64)> = conn
+                                    .prepare("SELECT id, path, size_bytes FROM library_files")
                                     .and_then(|mut s| {
                                         s.query_map([], |r| {
-                                            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                                            Ok((
+                                                r.get::<_, i64>(0)?,
+                                                r.get::<_, String>(1)?,
+                                                r.get::<_, Option<i64>>(2)?.unwrap_or(i64::MAX),
+                                            ))
                                         })
                                         .and_then(|it| it.collect())
                                     })
                                     .unwrap_or_default();
                                 let to_purge: Vec<i64> = rows
                                     .into_iter()
-                                    .filter(|(_, p)| {
-                                        library::index::path_is_in_recycle_bin(p)
+                                    .filter(|(_, p, size)| {
+                                        *size < library::index::MIN_VIDEO_BYTES
+                                            || library::index::is_definitely_not_video_name(p)
+                                            || library::index::path_is_in_recycle_bin(p)
+                                            || library::index::path_is_in_skipped_dir(p)
+                                            // Content-sniff ambiguous
+                                            // extensions (.ts = TypeScript)
+                                            // — LOCAL paths only; boot
+                                            // must never touch SMB.
+                                            || (!p.starts_with("\\\\")
+                                                && !library::index::passes_content_check(
+                                                    std::path::Path::new(p),
+                                                ))
                                     })
-                                    .map(|(id, _)| id)
+                                    .map(|(id, _, _)| id)
                                     .collect();
                                 if !to_purge.is_empty() {
                                     let placeholders =
@@ -215,10 +230,18 @@ pub fn run() {
                                         .map(|i| i as &dyn rusqlite::ToSql)
                                         .collect();
                                     match conn.execute(&sql, params.as_slice()) {
-                                        Ok(n) => log!(
-                                            "library",
-                                            "recycle-bin purge: removed {n} row(s) whose path lives under #recycle / $RECYCLE.BIN / .Trash (would have been re-added otherwise via sync restore)"
-                                        ),
+                                        Ok(n) => {
+                                            log!(
+                                                "library",
+                                                "non-media purge: removed {n} row(s) under recycle bins / code folders, or .ts files that aren't video"
+                                            );
+                                            // Drop identities left with no files.
+                                            let _ = conn.execute(
+                                                "DELETE FROM library_identities
+                                                 WHERE id NOT IN (SELECT DISTINCT identity_id FROM library_files)",
+                                                [],
+                                            );
+                                        }
                                         Err(e) => log!(
                                             "library",
                                             "recycle-bin purge: DELETE failed: {e}"
@@ -290,6 +313,11 @@ pub fn run() {
                                     app.app_handle().clone(),
                                     db.clone(),
                                 );
+                            });
+                            // Background 3D (side-by-side / over-under)
+                            // detection for identities not checked yet.
+                            library::boot::phase("stereo_worker_init", || {
+                                library::stereo_worker::init(db.clone());
                             });
                             // Host supervisor — synchronous part reads
                             // local settings. When mode==host this also
@@ -395,6 +423,9 @@ pub fn run() {
             commands::playback::set_play_direction,
             commands::playback::get_play_direction,
             commands::playback::set_aspect_ratio,
+            commands::playback::detect_stereo,
+            commands::playback::set_stereo_layout_for_path,
+            commands::playback::set_stereo_mode,
             commands::playback::set_volume,
             commands::playback::set_muted,
             commands::playback::seek,

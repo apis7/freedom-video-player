@@ -57,7 +57,7 @@ export function ProfileChip() {
           : "Click to switch / stack profiles"
       }
       className={
-        "absolute top-3 right-3 px-3 py-1.5 rounded text-xs font-medium backdrop-blur-sm shadow border " +
+        "absolute bottom-3 right-3 z-20 px-3 py-1.5 rounded text-xs font-medium backdrop-blur-sm shadow border " +
         styleByVariant[variant]
       }
     >

@@ -249,13 +249,18 @@ fn walk(
         // we need to enumerate.
         for entry in &entries {
             if entry.is_dir {
-                // skip recycle bins, same as the old walker
-                if is_recycle_bin_name(&entry.name) {
+                // skip recycle bins / code folders, same as the old walker
+                if is_recycle_bin_name(&entry.name)
+                    || crate::library::index::is_skipped_dir_name(&entry.name)
+                {
                     continue;
                 }
             } else if let Some(ext) = entry.extension.as_deref() {
-                if crate::library::index::is_video_extension(ext) {
-                    out.dirty_files.push(dir.join(&entry.name));
+                let p = dir.join(&entry.name);
+                if crate::library::index::is_video_extension(ext)
+                    && crate::library::index::passes_content_check(&p)
+                {
+                    out.dirty_files.push(p);
                 }
             }
         }
@@ -266,7 +271,10 @@ fn walk(
     // levels down does NOT bump its grandparent's entry list (its
     // PARENT's, yes; the grandparent's, no).
     for entry in entries {
-        if !entry.is_dir || is_recycle_bin_name(&entry.name) {
+        if !entry.is_dir
+            || is_recycle_bin_name(&entry.name)
+            || crate::library::index::is_skipped_dir_name(&entry.name)
+        {
             continue;
         }
         walk(root, &dir.join(&entry.name), depth + 1, max_depth, signatures, out);

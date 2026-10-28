@@ -26,7 +26,7 @@ export function VolumeSlider() {
     <input
       type="range"
       min={0}
-      max={125}
+      max={150}
       step={1}
       value={display}
       onChange={handleChange}

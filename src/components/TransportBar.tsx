@@ -7,7 +7,7 @@ import { queueNext, queuePrev } from "../utils/queue";
 import { playback } from "../ipc";
 import { SeekBar } from "./SeekBar";
 
-const VOLUME_STEPS = [25, 50, 75, 100];
+const VOLUME_STEPS = [25, 50, 75, 100, 125, 150];
 const SPEED_STEPS = [0.25, 0.5, 1, 1.25, 1.5, 2, 10, 25];
 
 interface TransportBarProps {
@@ -104,13 +104,16 @@ export function TransportBar({ onOpenFile, variant = "player" }: TransportBarPro
 
       <div className="w-px h-5 bg-fvp-border" />
 
-      <TransportButton
-        title={muted ? "Unmute (M)" : "Mute (M)"}
-        onClick={() => void playerController.toggleMute()}
-        disabled={disabled}
-      >
-        {muted ? <MuteIcon /> : <VolumeIcon />}
-      </TransportButton>
+      <div className="relative">
+        <TransportButton
+          title={muted ? "Unmute (M)" : "Mute (M)"}
+          onClick={() => void playerController.toggleMute()}
+          disabled={disabled}
+        >
+          {muted ? <MuteIcon /> : <VolumeIcon />}
+        </TransportButton>
+        <VolumeLevelPopup />
+      </div>
       <VolumeCycleButton disabled={disabled} />
       <SpeedDropdown disabled={disabled} />
 
@@ -250,6 +253,69 @@ function QueueControls({ disabled }: { disabled?: boolean }) {
         {repeatMode === "one" ? <RepeatOneIcon /> : <RepeatIcon />}
       </TransportButton>
     </>
+  );
+}
+
+const VOLUME_POPUP_HOLD_MS = 5000;
+const VOLUME_POPUP_FADE_MS = 400;
+const VOLUME_MAX = 150; // matches playerController.setVolume clamp
+
+/** Vertical level meter that pops up above the speaker icon whenever the
+ *  volume (or mute) changes — from any source: % button, ↑/↓ keys, mouse
+ *  wheel. Stays while changes keep coming, then fades ~5s after the last. */
+function VolumeLevelPopup() {
+  const volume = useAppStore((s) => s.volume);
+  const muted = useAppStore((s) => s.muted);
+  const [visible, setVisible] = useState(false);
+  const mounted = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    // Don't flash on first render / app start.
+    if (!mounted.current) {
+      mounted.current = true;
+      return;
+    }
+    setVisible(true);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setVisible(false), VOLUME_POPUP_HOLD_MS);
+  }, [volume, muted]);
+
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+
+  const v = Math.round(volume);
+  const fillPct = Math.min(100, (v / VOLUME_MAX) * 100);
+  const unityPct = (100 / VOLUME_MAX) * 100;
+
+  return (
+    <div
+      className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 pointer-events-none z-50"
+      style={{
+        opacity: visible ? 1 : 0,
+        transition: `opacity ${visible ? 120 : VOLUME_POPUP_FADE_MS}ms ease`,
+      }}
+      aria-hidden
+    >
+      <div className="flex flex-col items-center gap-1 px-2 py-2 rounded bg-fvp-surface/95 border border-fvp-border shadow-lg">
+        <span className="text-[10px] font-mono text-fvp-text">{muted ? "MUTE" : `${v}%`}</span>
+        <div className="relative w-2 h-24 rounded-full bg-fvp-border overflow-hidden">
+          <div
+            className={clsx(
+              "absolute bottom-0 left-0 right-0 rounded-full transition-[height] duration-100",
+              muted ? "bg-fvp-muted" : v > 100 ? "bg-fvp-warn" : "bg-fvp-accent",
+            )}
+            style={{ height: `${fillPct}%` }}
+          />
+          {/* Tick at 100% (unity gain) */}
+          <div
+            className="absolute left-0 right-0 h-px bg-fvp-text/60"
+            style={{ bottom: `${unityPct}%` }}
+          />
+        </div>
+      </div>
+    </div>
   );
 }
 

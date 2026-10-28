@@ -299,6 +299,9 @@ export async function openVideoPath(
       void playback.pause().catch(() => {});
     }
     pushRecentFile(selected);
+    // 3D: clear any filter from the previous file, then detect + apply
+    // (async — never blocks playback start).
+    void import("./stereo").then(({ applyStereoForFile }) => applyStereoForFile(selected));
     // Restore per-file bookmarks + re-apply session-level adjustments
     // (night mode, subtitle scale/pos) that persist across files.
     {

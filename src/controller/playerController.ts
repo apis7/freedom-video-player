@@ -1,5 +1,6 @@
 import { useAppStore } from "../state/appStore";
 import { playback, fvpWindow } from "../ipc";
+import { actlog } from "../utils/actlog";
 
 /**
  * Shared playback actions — single source of truth for what the transport bar,
@@ -97,6 +98,7 @@ export const playerController = {
 
   async toggleFullscreen() {
     const next = !useAppStore.getState().fullscreen;
+    actlog("player", `toggleFullscreen → ${next}`);
     try {
       await fvpWindow.setFullscreen(next);
       useAppStore.setState({ fullscreen: next });
@@ -114,7 +116,7 @@ export const playerController = {
   },
 
   async setVolume(volume: number) {
-    const v = Math.max(0, Math.min(125, volume));
+    const v = Math.max(0, Math.min(150, volume));
     useAppStore.setState({ volume: v, muted: false });
     try {
       await playback.setVolume(v);

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { useAppStore } from "../state/appStore";
 import { invoke } from "@tauri-apps/api/core";
+import { libraryIpc } from "../ipc/library";
+import { tmdbIpc } from "../ipc/tmdb";
 
 interface ImdbLinkModalProps {
   initial: string | null;
@@ -18,9 +20,81 @@ interface ImdbLinkModalProps {
  *
  * Empty input clears the saved URL.
  */
+/**
+ * Best guess at this movie's IMDb id, via TMDb. Prefers the library's own
+ * TMDb match for the open file (accurate, includes manual corrections);
+ * falls back to a TMDb title+year search.
+ */
+async function guessImdbId(
+  currentFile: string | null,
+  title: string | null,
+  year: number | null,
+): Promise<string | null> {
+  let tmdbId: number | null = null;
+  if (currentFile) {
+    try {
+      const rows = await libraryIpc.listItems();
+      tmdbId = rows.find((r) => r.file.path === currentFile)?.identity.tmdb_id ?? null;
+    } catch {
+      /* library off / unavailable */
+    }
+  }
+  if (tmdbId == null && title) {
+    const results = await tmdbIpc.search(title);
+    const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const best =
+      results.find((r) => norm(r.title) === norm(title) && (year == null || r.release_year === year)) ??
+      results.find((r) => year != null && r.release_year === year) ??
+      results[0];
+    tmdbId = best?.tmdb_id ?? null;
+  }
+  if (tmdbId == null) return null;
+  const d = await tmdbIpc.details(tmdbId);
+  return d.imdb_id && /^tt\d+$/.test(d.imdb_id) ? d.imdb_id : null;
+}
+
+/** Brave search URL. Spaces → "+", everything else percent-encoded, and
+ *  no raw "&" (the backend opener goes through `cmd /c start`). */
+function braveSearchUrl(title: string, year: number | null): string {
+  const q = ["IMDb", title, year ?? "", "parents guide"].join(" ").trim();
+  return `https://search.brave.com/search?q=${q.split(/\s+/).map(encodeURIComponent).join("+")}`;
+}
+
 export function ImdbLinkModal({ initial, onClose }: ImdbLinkModalProps) {
   const [value, setValue] = useState(initial ?? "");
   const [error, setError] = useState<string | null>(null);
+  const movieTitle = useAppStore((s) => s.movieTitle);
+  const movieYear = useAppStore((s) => s.movieYear);
+  const currentFile = useAppStore((s) => s.currentFile);
+  // Fallback title when no movie info is set: the video's filename.
+  const searchTitle =
+    movieTitle ??
+    (currentFile ? (currentFile.split(/[\\/]/).pop() ?? "").replace(/\.[^.]+$/, "") : null);
+  const [guess, setGuess] = useState<
+    { state: "loading" } | { state: "found"; url: string } | { state: "none" }
+  >({ state: "loading" });
+
+  useEffect(() => {
+    let cancelled = false;
+    guessImdbId(currentFile, movieTitle, movieYear)
+      .then((id) => {
+        if (cancelled) return;
+        setGuess(
+          id
+            ? { state: "found", url: `https://www.imdb.com/title/${id}/parentalguide/` }
+            : { state: "none" },
+        );
+      })
+      .catch(() => !cancelled && setGuess({ state: "none" }));
+    return () => {
+      cancelled = true;
+    };
+  }, [currentFile, movieTitle, movieYear]);
+
+  const openUrl = (url: string) =>
+    void invoke("open_external_url", { url }).catch((err) =>
+      useAppStore.getState().showToast(`Couldn't open URL: ${err}`, "error"),
+    );
   const inc = useAppStore((s) => s.incrementOpenModalCount);
   const dec = useAppStore((s) => s.decrementOpenModalCount);
 
@@ -135,6 +209,60 @@ export function ImdbLinkModal({ initial, onClose }: ImdbLinkModalProps) {
             {error}
           </div>
         )}
+
+        {/* Help finding the link: TMDb-derived guess + Brave search. */}
+        <div className="mb-4 p-2.5 rounded border border-fvp-border bg-fvp-bg/60">
+          <div className="text-[10px] uppercase tracking-wider text-fvp-muted mb-1.5">
+            Find the link
+          </div>
+          {guess.state === "loading" && (
+            <div className="text-[11px] text-fvp-muted mb-2">Looking up this movie on TMDb…</div>
+          )}
+          {guess.state === "found" && (
+            <div className="mb-2">
+              <div className="text-[11px] text-fvp-muted mb-1">
+                This might be the correct link (from TMDb):
+              </div>
+              <div className="font-mono text-[11px] text-fvp-text break-all mb-1.5">{guess.url}</div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => openUrl(guess.url)}
+                  className="px-2.5 py-1 text-xs bg-fvp-accent text-white rounded hover:opacity-90"
+                  title="Open the suggested parents guide in your browser to check it"
+                >
+                  Open likely link ↗
+                </button>
+                <button
+                  onClick={() => {
+                    setValue(guess.url);
+                    setError(null);
+                  }}
+                  className="px-2.5 py-1 text-xs text-fvp-text bg-fvp-surface2 border border-fvp-border rounded hover:opacity-90"
+                  title="Put this link in the URL field"
+                >
+                  Use this link
+                </button>
+              </div>
+            </div>
+          )}
+          {guess.state === "none" && (
+            <div className="text-[11px] text-fvp-muted mb-2">
+              Couldn't find this movie on TMDb — try a search instead.
+            </div>
+          )}
+          <button
+            onClick={() => searchTitle && openUrl(braveSearchUrl(searchTitle, movieYear))}
+            disabled={!searchTitle}
+            className="px-2.5 py-1 text-xs text-fvp-text bg-fvp-surface2 border border-fvp-border rounded hover:opacity-90 disabled:opacity-30"
+            title={
+              searchTitle
+                ? `Brave search: IMDb ${searchTitle}${movieYear ? ` ${movieYear}` : ""} parents guide`
+                : "Set the movie title first"
+            }
+          >
+            Search Brave ↗
+          </button>
+        </div>
 
         <div className="text-[10px] text-fvp-muted/70 mb-4">
           Example: <span className="font-mono">https://www.imdb.com/title/tt0117500/parentalguide/</span>

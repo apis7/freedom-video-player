@@ -8,8 +8,17 @@ pub async fn set_fullscreen<R: Runtime>(
     let win = app
         .get_webview_window("main")
         .ok_or_else(|| "main window not found".to_string())?;
-    win.set_fullscreen(fullscreen)
-        .map_err(|e| format!("set_fullscreen failed: {e}"))
+    let before = win.is_fullscreen().ok();
+    let res = win
+        .set_fullscreen(fullscreen)
+        .map_err(|e| format!("set_fullscreen failed: {e}"));
+    crate::log!(
+        "window",
+        "set_fullscreen({fullscreen}) before={before:?} result={res:?} after={:?} size={:?}",
+        win.is_fullscreen().ok(),
+        win.outer_size().ok()
+    );
+    res
 }
 
 #[tauri::command]

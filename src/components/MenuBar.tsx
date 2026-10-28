@@ -11,6 +11,13 @@ import { queueNext, queuePrev } from "../utils/queue";
 import { ASPECT_RATIO_PRESETS } from "../ipc/types";
 import { getRecentFiles, clearRecentFiles } from "../utils/recentFiles";
 import { openVideoPath } from "../utils/openFileFlow";
+import {
+  STEREO_LAYOUTS,
+  STEREO_MODES,
+  setStereoLayout,
+  setStereoMode,
+  stereoState,
+} from "../utils/stereo";
 
 /**
  * Top menu bar. Clicking a label opens the corresponding dropdown anchored
@@ -357,6 +364,33 @@ function buildItemsFor(menu: string): MenuItem[] {
           },
         })),
       });
+      // 3D (stereo) — viewing mode + layout override.
+      {
+        const is3d = stereoState.path === state.currentFile && stereoState.layout !== "none";
+        const modeLabel = STEREO_MODES.find((m) => m.value === stereoState.mode)?.label;
+        items.push({
+          kind: "submenu",
+          label: is3d ? `3D  (${modeLabel})` : "3D  (not detected)",
+          disabled: !hasFile,
+          items: [
+            ...STEREO_MODES.map((m) => ({
+              kind: "item" as const,
+              label: `${is3d && m.value === stereoState.mode ? "✓ " : "    "}${m.label}`,
+              title: m.help,
+              hotkey: m.value === "anaglyph" ? "D cycles" : undefined,
+              disabled: !is3d,
+              onClick: () => void setStereoMode(m.value),
+            })),
+            { kind: "separator" as const },
+            ...STEREO_LAYOUTS.map((l) => ({
+              kind: "item" as const,
+              label: `${stereoState.path === state.currentFile && l.value === stereoState.layout ? "✓ " : "    "}Layout: ${l.label}`,
+              title: "Override the detected 3D layout for this file (saved to the library)",
+              onClick: () => void setStereoLayout(l.value),
+            })),
+          ],
+        });
+      }
       // Deinterlace toggle
       items.push({ kind: "separator" });
       items.push({

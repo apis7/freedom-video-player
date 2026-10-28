@@ -30,6 +30,7 @@ pub mod poster_cache;
 pub mod reconcile;
 pub mod refind_worker;
 pub mod snapshot;
+pub mod stereo_worker;
 pub mod suggestions;
 pub mod sync;
 

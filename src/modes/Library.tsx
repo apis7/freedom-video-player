@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LibraryNetworkingBanner } from "../components/library/LibraryNetworkingBanner";
 import {
   LibraryLockoutOverlay,
@@ -226,6 +226,26 @@ export function LibraryMode() {
   // expands explicitly; any sidebar scope click also auto-collapses it
   // (handled inline at the onScopeChange call site).
   const [filtersExpanded, setFiltersExpanded] = useState(false);
+  // Quietly auto-collapse Filters & Search after 30 s with no
+  // interaction inside it. Any pointer/key/wheel/input activity within
+  // the section restarts the countdown. Filter VALUES are untouched —
+  // only the panel folds away.
+  const filtersSectionRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!filtersExpanded) return;
+    const el = filtersSectionRef.current;
+    let timer = window.setTimeout(() => setFiltersExpanded(false), 30_000);
+    const bump = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setFiltersExpanded(false), 30_000);
+    };
+    const events = ["pointermove", "pointerdown", "keydown", "wheel", "input", "focusin"] as const;
+    events.forEach((ev) => el?.addEventListener(ev, bump, { passive: true }));
+    return () => {
+      window.clearTimeout(timer);
+      events.forEach((ev) => el?.removeEventListener(ev, bump));
+    };
+  }, [filtersExpanded]);
   const [tmdbPicker, setTmdbPicker] = useState<{
     identityId: number;
     query: string;
@@ -1933,6 +1953,7 @@ export function LibraryMode() {
           <LibrarySuggestionRail
             refreshToken={listRefreshToken}
             familyViewOn={familyViewOn}
+            onGroupsChanged={() => void refreshItems()}
           />
           <CollectionsSeriesPanel
             refreshToken={listRefreshToken}
@@ -2070,7 +2091,7 @@ export function LibraryMode() {
                 );
             }}
           />
-          <div className="flex-1 min-h-0">
+          <div className="flex-1 min-h-0" ref={filtersSectionRef}>
             <LibraryFilters
               rows={rows}
               filters={filters}

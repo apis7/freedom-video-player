@@ -3117,6 +3117,7 @@ fn looks_like_media_dir(dir: &std::path::Path) -> bool {
             .and_then(|e| e.to_str())
             .map(|e| VIDEO_EXTS.contains(&e.to_lowercase().as_str()))
             .unwrap_or(false)
+            && crate::library::index::passes_content_check(p)
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;

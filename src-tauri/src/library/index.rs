@@ -24,6 +24,98 @@ pub fn is_video_extension(ext: &str) -> bool {
     VIDEO_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(ext))
 }
 
+/// Folder names that never hold a user's movies but DO hold thousands of
+/// files with video-looking extensions — chiefly TypeScript `.ts` sources
+/// in code trees (node_modules, src, build output). Matched on the leaf
+/// name, case-insensitive. Dot-folders (`.git`, `.cache`, `.venv`, …) are
+/// skipped wholesale by `is_skipped_dir_name`.
+const NON_MEDIA_DIR_NAMES: &[&str] = &[
+    "node_modules",
+    "bower_components",
+    "__pycache__",
+    "site-packages",
+    // Deliberately NOT here: generic words like "target", "build", "src",
+    // "dist" — a movie folder can be named "Target". Any `.ts` TypeScript
+    // file in such folders is still rejected by `passes_content_check`.
+];
+
+/// True when the walker should NOT descend into a directory with this
+/// leaf name: recycle bins, dot-folders, and known code/build folders.
+pub fn is_skipped_dir_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    is_recycle_bin_name_lower(&lower)
+        || lower.starts_with('.')
+        || NON_MEDIA_DIR_NAMES.contains(&lower.as_str())
+}
+
+/// True when ANY folder segment of `path` (excluding the file name) is a
+/// skipped dir. Pure string check — no I/O — so it's safe in the
+/// synchronous boot purge even for network paths.
+pub fn path_is_in_skipped_dir(path: &str) -> bool {
+    let segs: Vec<&str> = path.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
+    if segs.len() < 2 {
+        return false;
+    }
+    segs[..segs.len() - 1].iter().any(|s| is_skipped_dir_name(s))
+}
+
+/// Smallest file the library will index. Real library items on the user's
+/// NAS start around 10 MB (cartoon shorts); 2 MB leaves wide margin while
+/// rejecting icons, animated logos, sample clips and stray code files.
+pub const MIN_VIDEO_BYTES: i64 = 2 * 1024 * 1024;
+
+/// Name-only reject: TypeScript declaration files (`foo.d.ts`, `.d.mts`,
+/// `.d.cts`). No I/O, so it's usable on network paths and in the boot
+/// purge. (Plain `foo.ts` is caught by the content sniff instead.)
+pub fn is_definitely_not_video_name(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    lower.ends_with(".d.ts") || lower.ends_with(".d.mts") || lower.ends_with(".d.cts")
+}
+
+/// Extensions shared with non-video formats, so the extension alone isn't
+/// proof. `.ts` is also TypeScript; `.mts` also TypeScript-ESM.
+fn needs_content_sniff(ext: &str) -> bool {
+    ["ts", "m2ts", "mts"].iter().any(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// Content check for ambiguous extensions: a real MPEG transport stream
+/// has the sync byte 0x47 every 188 bytes (plain TS) or every 192 bytes
+/// starting at offset 4 (Blu-ray M2TS). Reads only the first ~1 KB.
+/// Files with unambiguous extensions return true without any I/O.
+/// Unreadable files return true (benefit of the doubt — a flaky NAS read
+/// shouldn't drop a real movie; the path-based rules still apply).
+pub fn passes_content_check(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return true;
+    };
+    if !needs_content_sniff(ext) {
+        return true;
+    }
+    if is_definitely_not_video_name(&path.to_string_lossy()) {
+        return false;
+    }
+    use std::io::Read;
+    let mut buf = [0u8; 4 + 192 * 3];
+    let n = match std::fs::File::open(path).and_then(|mut f| f.read(&mut buf)) {
+        Ok(n) => n,
+        Err(_) => return true,
+    };
+    let buf = &buf[..n];
+    let sync_every = |start: usize, stride: usize| -> bool {
+        let mut hits = 0;
+        let mut i = start;
+        while i < buf.len() {
+            if buf[i] != 0x47 {
+                return false;
+            }
+            hits += 1;
+            i += stride;
+        }
+        hits >= 2
+    };
+    sync_every(0, 188) || sync_every(4, 192)
+}
+
 /// Walk a folder (optionally recursive, up to `max_depth`) and yield
 /// absolute paths of every video file. No I/O beyond enumeration —
 /// fingerprinting happens later, in the indexer pass.
@@ -61,14 +153,19 @@ fn walk(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<std::path::Pat
             // `path_is_in_recycle_bin` to suppress probable-pair
             // suggestions for any rows that slipped in before this
             // skip was installed.
-            if is_recycle_bin_dir(&path) {
+            if is_recycle_bin_dir(&path)
+                || path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(is_skipped_dir_name)
+            {
                 continue;
             }
             walk(&path, depth + 1, max_depth, out);
             continue;
         }
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            if is_video_extension(ext) {
+            if is_video_extension(ext) && passes_content_check(&path) {
                 out.push(path);
             }
         }
@@ -83,7 +180,10 @@ fn is_recycle_bin_dir(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
         return false;
     };
-    let lower = name.to_lowercase();
+    is_recycle_bin_name_lower(&name.to_lowercase())
+}
+
+fn is_recycle_bin_name_lower(lower: &str) -> bool {
     lower == "#recycle"
         || lower == "$recycle.bin"
         || lower == ".trash"
@@ -138,6 +238,11 @@ pub fn index_file(
     let meta = std::fs::metadata(path)
         .map_err(|e| format!("metadata {}: {e}", path.display()))?;
     let size = meta.len() as i64;
+    if size < MIN_VIDEO_BYTES {
+        return Err(format!(
+            "skipped (only {size} bytes — below the {MIN_VIDEO_BYTES}-byte minimum for a library video)"
+        ));
+    }
     let modified_unix = meta
         .modified()
         .map_err(|e| format!("mtime: {e}"))?
@@ -831,4 +936,85 @@ pub fn list_files_with_identity(db: &LibraryDb) -> Result<Vec<(LibraryFile, Libr
         out.push(r.map_err(|e| format!("row: {e}"))?);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod non_media_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let p = dir.join(name);
+        std::fs::File::create(&p).unwrap().write_all(bytes).unwrap();
+        p
+    }
+
+    #[test]
+    fn typescript_ts_is_rejected() {
+        let d = tempfile::tempdir().unwrap();
+        let p = write(d.path(), "sync.d.ts", b"export declare function sync(): void;\n");
+        assert!(!passes_content_check(&p));
+    }
+
+    #[test]
+    fn mpeg_ts_is_accepted() {
+        let d = tempfile::tempdir().unwrap();
+        let mut buf = vec![0u8; 188 * 4];
+        for i in 0..4 {
+            buf[i * 188] = 0x47;
+        }
+        let p = write(d.path(), "movie.ts", &buf);
+        assert!(passes_content_check(&p));
+    }
+
+    #[test]
+    fn m2ts_is_accepted() {
+        let d = tempfile::tempdir().unwrap();
+        let mut buf = vec![0u8; 192 * 4];
+        for i in 0..4 {
+            buf[4 + i * 192] = 0x47;
+        }
+        let p = write(d.path(), "movie.m2ts", &buf);
+        assert!(passes_content_check(&p));
+    }
+
+    #[test]
+    fn d_ts_rejected_by_name() {
+        assert!(is_definitely_not_video_name(r"C:\x\node_modules\a\base.d.ts"));
+        assert!(is_definitely_not_video_name(r"\\NAS\x\TYPES.D.TS"));
+        assert!(!is_definitely_not_video_name(r"\\NAS\Movies\Concert.ts"));
+    }
+
+    #[test]
+    fn other_extensions_skip_sniff() {
+        let d = tempfile::tempdir().unwrap();
+        let p = write(d.path(), "movie.mkv", b"not really mkv");
+        assert!(passes_content_check(&p));
+    }
+
+    #[test]
+    fn skipped_dirs() {
+        assert!(path_is_in_skipped_dir(r"C:\Dev\x\node_modules\a\b.mp4"));
+        assert!(path_is_in_skipped_dir(r"C:\Dev\x\.git\b.mp4"));
+        assert!(path_is_in_skipped_dir(r"\NAS\share\#recycle\b.mkv"));
+        assert!(!path_is_in_skipped_dir(r"\NAS\Movies\Target (2004)\Target.mkv"));
+        assert!(!path_is_in_skipped_dir(r"\NAS\Movies\Frozen\Frozen 2013 .mp4"));
+        // A dot in the FILE name must not count.
+        assert!(!path_is_in_skipped_dir(r"\NAS\Movies\.hidden.mkv"));
+    }
+
+    #[test]
+    fn walker_skips_node_modules_and_typescript() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("node_modules/pkg")).unwrap();
+        write(&d.path().join("node_modules/pkg"), "clip.mp4", b"x");
+        write(d.path(), "app.ts", b"const x = 1;");
+        write(d.path(), "movie.mkv", b"x");
+        let found = enumerate_videos(d.path(), true, 8);
+        let names: Vec<_> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["movie.mkv".to_string()]);
+    }
 }

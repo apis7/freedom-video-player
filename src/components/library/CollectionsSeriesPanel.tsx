@@ -12,6 +12,7 @@ import {
   getIdentityDragData,
   setSidebarReorderData,
   getSidebarReorderData,
+  FVP_DRAG_SIDEBAR_REORDER,
 } from "./dragKinds";
 import { diag } from "../../utils/uiErrorReporter";
 import { SmartTmdbReviewModal } from "./SmartTmdbReviewModal";
@@ -693,6 +694,7 @@ export function CollectionsSeriesPanel({
         onToggle={() =>
           setExpanded(expanded === "collections" ? null : "collections")
         }
+        onDragExpand={() => setExpanded("collections")}
         onAdd={() => {
           setExpanded("collections");
           setDraftName("");
@@ -795,6 +797,7 @@ export function CollectionsSeriesPanel({
         onToggle={() =>
           setExpanded(expanded === "series" ? null : "series")
         }
+        onDragExpand={() => setExpanded("series")}
         onAdd={() => {
           setExpanded("series");
           setDraftName("");
@@ -983,12 +986,17 @@ function AccordionHeader({
   onAdd,
   tooltip,
   onContextMenu,
+  onDragExpand,
 }: {
   label: string;
   expanded: boolean;
   count: number;
   onToggle: () => void;
   onAdd: () => void;
+  /** Called when a movie drag hovers the (collapsed) header for a
+   *  moment — expands the section so the user can keep dragging onto a
+   *  collection/series row without releasing. */
+  onDragExpand?: () => void;
   /** Hover tooltip explaining how this grouping behaves vs the other —
    *  series collapse to one tile in All Movies, collections don't. */
   tooltip?: string;
@@ -997,8 +1005,48 @@ function AccordionHeader({
    *  right-click is a known affordance Windows users expect. */
   onContextMenu?: (e: React.MouseEvent) => void;
 }) {
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [dragHot, setDragHot] = useState(false);
+  const clearHover = () => {
+    if (hoverTimer.current) clearTimeout(hoverTimer.current);
+    hoverTimer.current = null;
+    setDragHot(false);
+  };
+  useEffect(() => () => clearHover(), []);
+  // Movie drags only: ignore Explorer file drops and sidebar re-order
+  // drags (expanding during a re-order would collapse the other list
+  // and unmount the dragged row, cancelling the drag).
+  const isMovieDrag = (e: React.DragEvent) => {
+    const types = Array.from(e.dataTransfer.types);
+    return !types.includes("Files") && !types.includes(FVP_DRAG_SIDEBAR_REORDER);
+  };
   return (
-    <div className="flex items-center justify-between mt-1 mb-1" onContextMenu={onContextMenu}>
+    <div
+      className={
+        "flex items-center justify-between mt-1 mb-1 rounded " +
+        (dragHot ? "ring-1 ring-inset ring-fvp-accent" : "")
+      }
+      onContextMenu={onContextMenu}
+      onDragEnter={(e) => {
+        if (!onDragExpand || expanded || !isMovieDrag(e)) return;
+        e.preventDefault();
+        if (!hoverTimer.current) {
+          setDragHot(true);
+          hoverTimer.current = setTimeout(() => {
+            hoverTimer.current = null;
+            setDragHot(false);
+            onDragExpand();
+          }, 400);
+        }
+      }}
+      onDragOver={(e) => {
+        if (onDragExpand && !expanded && isMovieDrag(e)) e.preventDefault();
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) clearHover();
+      }}
+      onDrop={() => clearHover()}
+    >
       <button
         onClick={onToggle}
         title={tooltip}

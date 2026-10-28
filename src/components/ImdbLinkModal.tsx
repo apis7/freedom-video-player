@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import { useAppStore } from "../state/appStore";
 import { invoke } from "@tauri-apps/api/core";
-import { libraryIpc } from "../ipc/library";
-import { tmdbIpc } from "../ipc/tmdb";
+import { guessImdbId } from "../utils/parentsGuide";
 
 interface ImdbLinkModalProps {
   initial: string | null;
@@ -20,39 +19,6 @@ interface ImdbLinkModalProps {
  *
  * Empty input clears the saved URL.
  */
-/**
- * Best guess at this movie's IMDb id, via TMDb. Prefers the library's own
- * TMDb match for the open file (accurate, includes manual corrections);
- * falls back to a TMDb title+year search.
- */
-async function guessImdbId(
-  currentFile: string | null,
-  title: string | null,
-  year: number | null,
-): Promise<string | null> {
-  let tmdbId: number | null = null;
-  if (currentFile) {
-    try {
-      const rows = await libraryIpc.listItems();
-      tmdbId = rows.find((r) => r.file.path === currentFile)?.identity.tmdb_id ?? null;
-    } catch {
-      /* library off / unavailable */
-    }
-  }
-  if (tmdbId == null && title) {
-    const results = await tmdbIpc.search(title);
-    const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-    const best =
-      results.find((r) => norm(r.title) === norm(title) && (year == null || r.release_year === year)) ??
-      results.find((r) => year != null && r.release_year === year) ??
-      results[0];
-    tmdbId = best?.tmdb_id ?? null;
-  }
-  if (tmdbId == null) return null;
-  const d = await tmdbIpc.details(tmdbId);
-  return d.imdb_id && /^tt\d+$/.test(d.imdb_id) ? d.imdb_id : null;
-}
-
 /** Brave search URL. Spaces → "+", everything else percent-encoded, and
  *  no raw "&" (the backend opener goes through `cmd /c start`). */
 function braveSearchUrl(title: string, year: number | null): string {

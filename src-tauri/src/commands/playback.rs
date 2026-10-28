@@ -523,3 +523,9 @@ pub fn set_stereo_mode(
     let vf = crate::playback::stereo::vf_for(l, &mode);
     player.set_stereo_filter(vf.as_deref())
 }
+
+/// Movie Info → File Info: path, dimensions, FPS, duration, codecs, size.
+#[tauri::command]
+pub fn get_file_info(player: State<'_, MpvPlayer>) -> serde_json::Value {
+    player.file_info()
+}

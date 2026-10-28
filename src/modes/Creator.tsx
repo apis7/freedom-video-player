@@ -11,6 +11,7 @@ import { ProfilePickerModal } from "../components/ProfilePickerModal";
 import { TypedConfirmModal } from "../components/TypedConfirmModal";
 import { addSubtitleFlow } from "../utils/addSubtitleFlow";
 import { subtitlesIpc } from "../ipc";
+import { ParentsGuideModal } from "../components/ParentsGuideModal";
 import { ImdbLinkModal } from "../components/ImdbLinkModal";
 import { SearchAndFlagModal } from "../components/SearchAndFlagModal";
 import { FindInSubsBar } from "../components/FindInSubsBar";
@@ -60,6 +61,11 @@ function colorForSnip(snip: Snip): string {
 
 /* ───────────────────────── Mode root ───────────────────────── */
 
+/** File path whose detected profile was already auto-loaded into the
+ *  Creator. Module scope so it survives the Creator unmounting when the
+ *  user switches tabs. */
+let autoLoadedForFile: string | null = null;
+
 export function CreatorMode() {
   const currentFile = useAppStore((s) => s.currentFile);
   const videoAreaRef = useRef<HTMLDivElement>(null);
@@ -75,6 +81,7 @@ export function CreatorMode() {
   const [showPicker, setShowPicker] = useState(false);
   const [showClearAllConfirm, setShowClearAllConfirm] = useState(false);
   const [showImdbModal, setShowImdbModal] = useState(false);
+  const [showParentsGuide, setShowParentsGuide] = useState(false);
   const [showGroupsModal, setShowGroupsModal] = useState(false);
   const imdbUrl = useAppStore((s) => s.imdbUrl);
   const [autoSnipState, setAutoSnipState] = useState<
@@ -121,6 +128,12 @@ export function CreatorMode() {
     const handler = () => setShowImdbModal(true);
     window.addEventListener("fvp:request-imdb-link", handler);
     return () => window.removeEventListener("fvp:request-imdb-link", handler);
+  }, []);
+
+  useEffect(() => {
+    const handler = () => setShowParentsGuide(true);
+    window.addEventListener("fvp:request-parents-guide", handler);
+    return () => window.removeEventListener("fvp:request-parents-guide", handler);
   }, []);
 
   // Ctrl+S — Save. Silent overwrite when lastSavedPath is set; otherwise
@@ -261,6 +274,12 @@ export function CreatorMode() {
   useEffect(() => {
     if (snipCount > 0) return;
     if (detectedProfiles.length === 0) return;
+    // At most ONCE per opened file. This effect re-runs every time the
+    // Creator mounts (switching tabs and back), and the detected profile
+    // is a snapshot from file-open time — re-loading it wiped edits made
+    // since (e.g. a freshly saved IMDb link while there were no snips yet).
+    if (!currentFile || autoLoadedForFile === currentFile) return;
+    autoLoadedForFile = currentFile;
     if (detectedProfiles.length === 1) {
       useAppStore.getState().loadProfileAsDraft(detectedProfiles[0]!.profile);
     } else {
@@ -695,6 +714,7 @@ export function CreatorMode() {
       {showImdbModal && (
         <ImdbLinkModal initial={imdbUrl} onClose={() => setShowImdbModal(false)} />
       )}
+      {showParentsGuide && <ParentsGuideModal onClose={() => setShowParentsGuide(false)} />}
       {showGroupsModal && (
         <SnipGroupsModal onClose={() => setShowGroupsModal(false)} />
       )}
@@ -938,6 +958,13 @@ function CreatorTopToolbar({
       <Sep />
       <MovieInfoButton />
       <ImdbLinkButton />
+      <button
+        onClick={() => window.dispatchEvent(new CustomEvent("fvp:request-parents-guide"))}
+        title="IMDb parents guide: severity, profanity cross-check against the subtitles, markers for quoted lines/times, and a checklist"
+        className="px-2 py-1 rounded text-[11px] cursor-pointer border border-fvp-border text-fvp-text hover:bg-fvp-surface2"
+      >
+        Parents guide
+      </button>
       <AuthorHandleIconButton />
       <Sep />
       <ToolbarButton

@@ -1,6 +1,7 @@
 import { useAppStore } from "../state/appStore";
 import { autoSnipIpc, type AutoSnipMatch } from "../ipc";
 import { truncateLabel } from "./constants";
+import { customTermMatches } from "./parentsGuide";
 import type { Flag } from "../state/types";
 import type { Snip, SnipAction } from "../ipc/types";
 
@@ -49,10 +50,20 @@ export async function runAutoSnip(videoPath: string): Promise<AutoSnipPlan> {
     autoSnipIpc.loadWhitelist(videoPath).catch(() => [] as string[]),
   ]);
   const whitelistSet = new Set(whitelist.map((w) => w.toLowerCase()));
-  const matches = rawMatches.filter(
+  const matches = withCustomTerms(rawMatches, videoPath).filter(
     (m) => !whitelistSet.has(m.keyword.toLowerCase()),
   );
   return summarize(matches);
+}
+
+/** Append matches for terms the user added from the IMDb Parents Guide
+ *  (per movie, flag-only), checked against the loaded subtitle entries. */
+function withCustomTerms(raw: AutoSnipMatch[], videoPath: string): AutoSnipMatch[] {
+  const subs = useAppStore.getState().subtitleEntries;
+  const extra = customTermMatches(videoPath, subs);
+  if (extra.length === 0) return raw;
+  const seen = new Set(raw.map((m) => `${m.start_ms}|${m.keyword.toLowerCase()}`));
+  return [...raw, ...extra.filter((m) => !seen.has(`${m.start_ms}|${m.keyword.toLowerCase()}`))];
 }
 
 /** Same as runAutoSnip but works on subtitle entries that have already been
@@ -68,7 +79,7 @@ export async function runAutoSnipOnEntries(
     autoSnipIpc.loadWhitelist(videoPath).catch(() => [] as string[]),
   ]);
   const whitelistSet = new Set(whitelist.map((w) => w.toLowerCase()));
-  const matches = rawMatches.filter(
+  const matches = withCustomTerms(rawMatches, videoPath).filter(
     (m) => !whitelistSet.has(m.keyword.toLowerCase()),
   );
   return summarize(matches);

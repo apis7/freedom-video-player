@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import clsx from "clsx";
 import { useAppStore } from "../state/appStore";
 import {
@@ -39,7 +40,121 @@ export function MovieInfoPanel({ mode }: Props) {
       <MapsRatings mode={mode} />
       <ExternalRatings mode={mode} />
       <SnipSummarySection rows={snipSummary} />
+      <FileInfoSection />
     </div>
+  );
+}
+
+/* ─────────────────────────── File Info ─────────────────────────── */
+
+interface FileInfo {
+  path: string | null;
+  width: number | null;
+  height: number | null;
+  display_width: number | null;
+  display_height: number | null;
+  fps: number | null;
+  duration_s: number | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+  container: string | null;
+  size_bytes: number | null;
+  video_bitrate: number | null;
+}
+
+/** "4K UHD" / "Full HD" / "HD" / "SD". Width OR height counts, so
+ *  scope-letterboxed 1920x800 still reads as Full HD. */
+function resolutionClass(w: number, h: number): { label: string; hd: boolean } {
+  if (w >= 3840 || h >= 2160) return { label: "4K UHD", hd: true };
+  if (w >= 2560 || h >= 1440) return { label: "QHD", hd: true };
+  if (w >= 1920 || h >= 1080) return { label: "Full HD (1080p)", hd: true };
+  if (w >= 1280 || h >= 720) return { label: "HD (720p)", hd: true };
+  return { label: "SD", hd: false };
+}
+
+function fmtDuration(s: number): string {
+  const t = Math.round(s);
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const sec = t % 60;
+  return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+
+function fmtSize(b: number): string {
+  if (b >= 1024 ** 3) return `${(b / 1024 ** 3).toFixed(2)} GB`;
+  return `${(b / 1024 ** 2).toFixed(1)} MB`;
+}
+
+function FileInfoSection() {
+  const currentFile = useAppStore((s) => s.currentFile);
+  const [info, setInfo] = useState<FileInfo | null>(null);
+  useEffect(() => {
+    if (!currentFile) return;
+    let cancelled = false;
+    void invoke<FileInfo>("get_file_info")
+      .then((i) => !cancelled && setInfo(i))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentFile]);
+
+  if (!currentFile) return null;
+  const path = info?.path ?? currentFile;
+  const sep = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+  const folder = sep >= 0 ? path.slice(0, sep) : "";
+  const name = sep >= 0 ? path.slice(sep + 1) : path;
+  const w = info?.width ?? 0;
+  const h = info?.height ?? 0;
+  const cls = w && h ? resolutionClass(w, h) : null;
+  const anamorphic =
+    info?.display_width && info.display_height && (info.display_width !== w || info.display_height !== h);
+
+  const Row = ({ k, v, mono }: { k: string; v: React.ReactNode; mono?: boolean }) => (
+    <div className="flex gap-3 py-0.5">
+      <div className="w-24 shrink-0 text-fvp-muted">{k}</div>
+      <div className={clsx("text-fvp-text min-w-0 break-all", mono && "font-mono text-[11px]")}>{v}</div>
+    </div>
+  );
+
+  return (
+    <section className="pt-4 border-t border-fvp-border">
+      <div className="text-[10px] uppercase tracking-wider text-fvp-muted mb-2">File Info</div>
+      <Row k="File name" v={name} mono />
+      <Row k="Folder" v={folder || "—"} mono />
+      <Row
+        k="Dimensions"
+        v={
+          w && h ? (
+            <>
+              {w} × {h}
+              {anamorphic && (
+                <span className="text-fvp-muted"> (displays as {info!.display_width} × {info!.display_height})</span>
+              )}
+              {cls && (
+                <span
+                  className={clsx(
+                    "ml-2 px-1.5 py-0.5 rounded text-[10px] font-semibold border",
+                    cls.hd ? "bg-fvp-ok/15 text-fvp-ok border-fvp-ok/40" : "bg-fvp-surface2 text-fvp-muted border-fvp-border",
+                  )}
+                >
+                  {cls.label}
+                </span>
+              )}
+            </>
+          ) : (
+            "—"
+          )
+        }
+      />
+      <Row k="Frame rate" v={info?.fps ? `${info.fps.toFixed(3).replace(/\.?0+$/, "")} fps` : "—"} />
+      <Row k="Duration" v={info?.duration_s ? fmtDuration(info.duration_s) : "—"} />
+      <Row
+        k="Format"
+        v={[info?.container, info?.video_codec, info?.audio_codec].filter(Boolean).join(" · ") || "—"}
+      />
+      <Row k="File size" v={info?.size_bytes ? fmtSize(info.size_bytes) : "—"} />
+    </section>
   );
 }
 

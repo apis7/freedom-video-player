@@ -1,6 +1,7 @@
 pub mod autosnip;
 pub mod diagnostics;
 pub mod library;
+pub mod parents_guide;
 pub mod peaks;
 pub mod playback;
 pub mod profile;

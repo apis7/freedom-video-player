@@ -516,6 +516,34 @@ impl MpvPlayer {
         .map_err(|e| format!("set video-aspect-override={mpv_value} failed: {e}"))
     }
 
+    /// Technical details of the open file for the Movie Info → File Info
+    /// section. Missing properties come back as None / 0.
+    pub fn file_info(&self) -> serde_json::Value {
+        let mpv = self.mpv.lock();
+        let s = |k: &str| mpv.get_property::<String>(k).ok().filter(|v| !v.is_empty());
+        let f = |k: &str| mpv.get_property::<f64>(k).ok().filter(|v| v.is_finite() && *v > 0.0);
+        let i = |k: &str| mpv.get_property::<i64>(k).ok().filter(|v| *v > 0);
+        let path = s("path");
+        let size = path
+            .as_deref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len());
+        serde_json::json!({
+            "path": path,
+            "width": i("width"),
+            "height": i("height"),
+            "display_width": i("dwidth"),
+            "display_height": i("dheight"),
+            "fps": f("container-fps").or_else(|| f("estimated-vf-fps")),
+            "duration_s": f("duration"),
+            "video_codec": s("video-codec"),
+            "audio_codec": s("audio-codec-name"),
+            "container": s("file-format"),
+            "size_bytes": size,
+            "video_bitrate": f("video-bitrate"),
+        })
+    }
+
     /// Apply (or clear, with None) the stereo-3D video filter. Software
     /// filters can't run on GPU-resident frames, so while a filter is
     /// active hardware decoding switches to its copy-back variant.

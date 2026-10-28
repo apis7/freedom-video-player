@@ -51,11 +51,30 @@ export function AutoSnipNoSubsModal({ videoPath, onClose }: NoSubsProps) {
   }, [inc, dec]);
   const filename = videoPath.split(/[\\/]/).pop() ?? "";
   const stem = filename.replace(/\.[^.]+$/, "");
-  const searchUrl = `https://www.opensubtitles.com/en/search-all/q-${encodeURIComponent(stem)}`;
+  // OpenSubtitles' old deep-search URLs (/en/search-all/q-…) now land on
+  // an error page, so open the homepage and put a clean search term on
+  // the clipboard for the user to paste into its search box.
+  const searchUrl = "https://www.opensubtitles.com/";
+  const { movieTitle, movieYear } = useAppStore.getState();
+  const searchTerm = movieTitle
+    ? `${movieTitle}${movieYear ? ` ${movieYear}` : ""}`
+    : stem.replace(/[._]+/g, " ").replace(/\s+/g, " ").trim();
   const openSearch = async () => {
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(searchTerm);
+      copied = true;
+    } catch {
+      /* clipboard unavailable — still open the site */
+    }
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("open_external_url", { url: searchUrl });
+      if (copied) {
+        useAppStore
+          .getState()
+          .showToast(`Copied "${searchTerm}" — paste it into the OpenSubtitles search box.`, "info", 5000);
+      }
     } catch {
       alert(`Couldn't open browser. URL:\n${searchUrl}`);
     }
@@ -103,7 +122,7 @@ export function AutoSnipNoSubsModal({ videoPath, onClose }: NoSubsProps) {
             onClick={() => void openSearch()}
             className="px-3 py-1.5 bg-fvp-bg border border-fvp-border text-fvp-text rounded hover:border-fvp-muted cursor-pointer"
           >
-            Search OpenSubtitles ↗
+            Open OpenSubtitles ↗
           </button>
           <button
             onClick={() => void pickSrt()}
@@ -143,6 +162,40 @@ export function AutoSnipPreviewModal({ matches, onClose }: PreviewProps) {
 
   const grouped = groupByCategory(matches);
   const categoryNames = Array.from(grouped.keys()).sort();
+
+  // IMDb Parents Guide (only if already fetched — never opens a browser
+  // here). Shows IMDb's severity per category and starts categories IMDb
+  // rates "None" unticked (likely false positives).
+  const [imdbSeverity, setImdbSeverity] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const pg = await import("../utils/parentsGuide");
+        const tt = await pg.resolveImdbIdForCurrent();
+        if (!tt) return;
+        const guide = await pg.fetchParentsGuide(tt, { cacheOnly: true });
+        if (cancelled) return;
+        const sev: Record<string, string> = {};
+        for (const cat of categoryNames) {
+          const s = pg.severityForWordlistCategory(guide, cat);
+          if (s) sev[cat] = s;
+        }
+        setImdbSeverity(sev);
+        setChecked((prev) => {
+          const next = new Set(prev);
+          for (const m of matches) if (sev[m.category] === "None") next.delete(keyOf(m));
+          return next;
+        });
+      } catch {
+        /* no cached guide — fine */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const toggle = (key: string) => {
     setChecked((prev) => {
@@ -227,6 +280,18 @@ export function AutoSnipPreviewModal({ matches, onClose }: PreviewProps) {
                     <span className="text-[10px] text-fvp-muted">
                       ({isSnipCat ? "flag + snip" : "flag only"})
                     </span>
+                    {imdbSeverity[cat] && (
+                      <span
+                        className="text-[10px] px-1 rounded border border-fvp-border text-fvp-muted"
+                        title={
+                          imdbSeverity[cat] === "None"
+                            ? "IMDb's parents guide rates this None — rows start unticked"
+                            : "IMDb parents-guide severity"
+                        }
+                      >
+                        IMDb: {imdbSeverity[cat]}
+                      </span>
+                    )}
                   </div>
                   <ul className="space-y-1 ml-6">
                     {items.map((m) => {

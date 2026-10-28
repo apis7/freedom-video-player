@@ -1,28 +1,52 @@
 import { useEffect } from "react";
-import {
-  getCurrentWebviewWindow,
-} from "@tauri-apps/api/webviewWindow";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { currentMonitor } from "@tauri-apps/api/window";
 import { LogicalPosition, LogicalSize } from "@tauri-apps/api/dpi";
 
-const KEY = "fvp.windowState.v1";
+const KEY = "fvp.windowState.v2";
+const LEGACY_KEY = "fvp.windowState.v1";
 const DEBOUNCE_MS = 500;
+const MIN_W = 800; // matches tauri.conf.json minWidth
+const MIN_H = 500; // matches tauri.conf.json minHeight
 
 interface WindowState {
   x: number;
   y: number;
+  /** INNER (client) size, logical px — what setSize() takes. */
   width: number;
   height: number;
+  maximized: boolean;
+}
+
+function isSane(s: Partial<WindowState> | null): s is WindowState {
+  return (
+    !!s &&
+    Number.isFinite(s.x) &&
+    Number.isFinite(s.y) &&
+    Number.isFinite(s.width) &&
+    Number.isFinite(s.height) &&
+    (s.width as number) >= MIN_W &&
+    (s.height as number) >= MIN_H &&
+    // Windows parks minimized windows at (-32000,-32000) physical.
+    (s.x as number) > -10000 &&
+    (s.y as number) > -10000
+  );
 }
 
 /**
- * Hand-rolled window position + size persistence using localStorage.
+ * Window position + size persistence (localStorage).
  *
- * Restores last-known geometry on mount (one-time application — user sees
- * a brief flicker if the window starts at default size first). Saves
- * geometry on resize/move, debounced 500ms so we don't write per pixel.
- *
- * Falls back silently if Tauri rejects the position/size calls (permission
- * issues, weird multi-monitor states, etc.).
+ * Bugs fixed vs v1:
+ *  - v1 saved while MINIMIZED (Windows reports pos -32000, size 158x26),
+ *    and while maximized/fullscreen. Now those states are never saved
+ *    as geometry (maximized is stored as a flag instead).
+ *  - v1 saved OUTER size but restored it via setSize (INNER size), so
+ *    the window grew by the frame size on every launch until it was
+ *    bigger than the screen. Now inner size is saved.
+ *  - Restore is clamped to the current monitor so the window always
+ *    lands fully on-screen.
+ *  - After restoring, the window is explicitly unminimized, shown and
+ *    focused so it can never start iconified.
  */
 export function useWindowStatePersist() {
   useEffect(() => {
@@ -31,47 +55,78 @@ export function useWindowStatePersist() {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const unlisteners: Array<() => void> = [];
 
-    // Restore — apply once on mount.
-    try {
-      const raw = window.localStorage.getItem(KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as WindowState;
-        if (
-          Number.isFinite(parsed.x) &&
-          Number.isFinite(parsed.y) &&
-          Number.isFinite(parsed.width) &&
-          Number.isFinite(parsed.height) &&
-          parsed.width > 200 &&
-          parsed.height > 150
-        ) {
-          void win
-            .setPosition(new LogicalPosition(parsed.x, parsed.y))
-            .catch(() => {});
-          void win
-            .setSize(new LogicalSize(parsed.width, parsed.height))
-            .catch(() => {});
-        }
+    const restore = async () => {
+      let saved: WindowState | null = null;
+      try {
+        localStorage.removeItem(LEGACY_KEY); // poisoned by the v1 bugs
+        const raw = localStorage.getItem(KEY);
+        const parsed = raw ? (JSON.parse(raw) as Partial<WindowState>) : null;
+        if (isSane(parsed)) saved = parsed;
+      } catch {
+        /* start with default geometry */
       }
-    } catch {
-      // localStorage unavailable / parse failed — start with default geometry.
-    }
+
+      try {
+        if (saved) {
+          const mon = await currentMonitor();
+          let { x, y, width, height } = saved;
+          if (mon) {
+            const sf = mon.scaleFactor || 1;
+            const mx = mon.position.x / sf;
+            const my = mon.position.y / sf;
+            const mw = mon.size.width / sf;
+            const mh = mon.size.height / sf;
+            // Leave room for title bar/borders + taskbar.
+            width = Math.min(width, mw - 16);
+            height = Math.min(height, mh - 60);
+            x = Math.min(Math.max(x, mx), mx + mw - width - 16);
+            y = Math.min(Math.max(y, my), my + mh - height - 60);
+          }
+          await win.setSize(new LogicalSize(width, height)).catch(() => {});
+          await win.setPosition(new LogicalPosition(x, y)).catch(() => {});
+          if (saved.maximized) await win.maximize().catch(() => {});
+        }
+      } catch {
+        /* ignore — window still shows at default geometry */
+      }
+
+      await win.unminimize().catch(() => {});
+      await win.show().catch(() => {});
+      await win.setFocus().catch(() => {});
+    };
 
     const save = async () => {
       if (cancelled) return;
       try {
-        const pos = await win.outerPosition();
-        const sz = await win.outerSize();
-        // Convert physical → logical pixels for consistency across DPI.
+        if (await win.isMinimized()) return;
+        if (await win.isFullscreen()) return;
+        const maximized = await win.isMaximized();
+        let prev: Partial<WindowState> | null = null;
+        try {
+          prev = JSON.parse(localStorage.getItem(KEY) || "null");
+        } catch {
+          prev = null;
+        }
+        if (maximized) {
+          // Keep the last normal geometry; only flip the flag.
+          if (isSane(prev)) {
+            localStorage.setItem(KEY, JSON.stringify({ ...prev, maximized: true }));
+          }
+          return;
+        }
         const scale = (await win.scaleFactor()) || 1;
+        const pos = await win.outerPosition();
+        const sz = await win.innerSize();
         const state: WindowState = {
           x: pos.x / scale,
           y: pos.y / scale,
           width: sz.width / scale,
           height: sz.height / scale,
+          maximized: false,
         };
-        window.localStorage.setItem(KEY, JSON.stringify(state));
+        if (isSane(state)) localStorage.setItem(KEY, JSON.stringify(state));
       } catch {
-        // Silent — nothing to do if the calls fail.
+        /* silent */
       }
     };
 
@@ -80,13 +135,16 @@ export function useWindowStatePersist() {
       timer = setTimeout(() => void save(), DEBOUNCE_MS);
     };
 
-    void win.onResized(debounced).then((fn) => {
-      if (cancelled) fn();
-      else unlisteners.push(fn);
-    });
-    void win.onMoved(debounced).then((fn) => {
-      if (cancelled) fn();
-      else unlisteners.push(fn);
+    void restore().then(() => {
+      if (cancelled) return;
+      void win.onResized(debounced).then((fn) => {
+        if (cancelled) fn();
+        else unlisteners.push(fn);
+      });
+      void win.onMoved(debounced).then((fn) => {
+        if (cancelled) fn();
+        else unlisteners.push(fn);
+      });
     });
 
     return () => {

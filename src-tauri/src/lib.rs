@@ -100,6 +100,12 @@ pub fn run() {
                     .ok_or_else(|| "main window not found".to_string())
             })?;
 
+            // Never start iconified/hidden (the frontend also re-asserts
+            // this after restoring saved geometry).
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+
             #[cfg(target_os = "windows")]
             let hwnd: Option<i64> = library::boot::phase("hwnd_extract", || {
                 let h = window

@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 
 # Add VS Installer dir to PATH so vcvars64.bat can find vswhere.exe
 $installerDir = "C:\Program Files (x86)\Microsoft Visual Studio\Installer"
-if (Test-Path $installerDir -and $env:PATH -notlike "*$installerDir*") {
+if ((Test-Path $installerDir) -and ($env:PATH -notlike "*$installerDir*")) {
   $env:PATH = "$installerDir;$env:PATH"
 }
 

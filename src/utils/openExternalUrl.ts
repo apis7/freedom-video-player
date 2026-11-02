@@ -13,6 +13,8 @@
  * the user whether to proceed. Subsequent opens to the same host are
  * silent until the app restarts.
  */
+import { askConfirm } from "./confirmDialog";
+
 const sessionApprovedHosts = new Set<string>();
 
 interface OpenOptions {
@@ -52,7 +54,7 @@ export async function openExternalUrl(
       `It came from a .free profile and may not be the link you expect.\n\n` +
       `Full URL:\n${url}\n\n` +
       `Open it in your browser anyway?`;
-    if (!confirm(confirmMsg)) return;
+    if (!(await askConfirm(confirmMsg, { title: "Open untrusted link?" }))) return;
     sessionApprovedHosts.add(host);
   }
 

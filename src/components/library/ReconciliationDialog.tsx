@@ -11,6 +11,7 @@ import { actlog } from "../../utils/actlog";
 import { formatBytes, formatRuntime } from "./libraryFormat";
 import { PreviewCutsModal } from "./PreviewCutsModal";
 import { openVideoPath } from "../../utils/openFileFlow";
+import { askConfirm } from "../../utils/confirmDialog";
 
 interface Props {
   pair: ProbablePair;
@@ -633,10 +634,10 @@ function ComparisonCard({
           📂 Show in Explorer
         </button>
         <button
-          onClick={() => {
+          onClick={async () => {
             const fileName = f.path.split(/[\\/]/).pop() ?? f.path;
             if (
-              !window.confirm(
+              !await askConfirm(
                 `Send "${fileName}" to the Recycle Bin AND remove it from the library?\n\nThe other side of this pair will remain.`,
               )
             )

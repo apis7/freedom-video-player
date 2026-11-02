@@ -114,7 +114,7 @@ export const AUDIO_REPLACE_DEFAULT_CROSSFADE_MS = 1500;
 
 export const MAX_BEEP_DURATION_MS = 3000;
 export const BEEP_DEFAULT_FREQ_HZ = 1000;
-export const BEEP_DEFAULT_LEVEL_DB = -22;
+export const BEEP_DEFAULT_LEVEL_DB = -33;
 
 export type SnipAction =
   | { type: "skip" }
@@ -208,6 +208,40 @@ export interface SnipGroup {
   name: string;
 }
 
+/** A timeline flag as stored in a .free file (snake_case, mirrors Rust). */
+export interface FlagDto {
+  ms: number;
+  name: string;
+  category: string;
+  keyword: string;
+  subtitle_text: string;
+  linked_snip_id: string | null;
+}
+
+/** App flag (camelCase) ⇄ file flag (snake_case). */
+export function flagsToDto(
+  flags: { ms: number; name: string; category: string; keyword: string; subtitleText: string; linkedSnipId: string | null }[],
+): FlagDto[] {
+  return flags.map((f) => ({
+    ms: Math.round(f.ms),
+    name: f.name.slice(0, 200),
+    category: f.category.slice(0, 200),
+    keyword: f.keyword.slice(0, 200),
+    subtitle_text: f.subtitleText.slice(0, 2000),
+    linked_snip_id: f.linkedSnipId,
+  }));
+}
+export function flagsFromDto(dto: FlagDto[] | undefined | null) {
+  return (dto ?? []).map((f) => ({
+    ms: f.ms,
+    name: f.name,
+    category: f.category ?? "",
+    keyword: f.keyword ?? "",
+    subtitleText: f.subtitle_text ?? "",
+    linkedSnipId: f.linked_snip_id ?? null,
+  }));
+}
+
 export interface Payload {
   fingerprint: Fingerprint;
   metadata: ProfileMetadata;
@@ -215,6 +249,8 @@ export interface Payload {
   groups: SnipGroup[];
   /** Optional in older .free files (Rust uses serde(default)). */
   markers: Marker[];
+  /** AutoSnip / Search-and-Flag flags. Absent in older files and when empty. */
+  flags?: FlagDto[];
   /** Append-only edit log keyed off the local Settings author handle.
    *  Optional in older .free files; new exports always include the
    *  current edit as the latest entry. */

@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import { useAppStore } from "../state/appStore";
-import { playback } from "../ipc";
-import { markUserNavigation } from "../utils/navGuard";
+import { fmtClock, jumpToSnip } from "../utils/jumpToSnip";
 
 interface Props {
   onClose: () => void;
@@ -30,6 +29,8 @@ export function UncategorizedSnipsModal({ onClose }: Props) {
         e.preventDefault();
         onClose();
       } else if (e.key === "Enter") {
+        // The focused Jump button handles Enter itself — don't jump twice.
+        if (e.target instanceof HTMLButtonElement) return;
         e.preventDefault();
         jumpToFirst();
       }
@@ -47,14 +48,18 @@ export function UncategorizedSnipsModal({ onClose }: Props) {
 
   const jumpToFirst = () => {
     const first = uncategorized[0];
-    if (!first) {
-      onClose();
-      return;
-    }
-    useAppStore.getState().selectSnip(first.id);
-    markUserNavigation();
-    void playback.seek(first.start_ms / 1000);
     onClose();
+    if (!first) return;
+    // After the modal closes, so the timeline/editor can react cleanly.
+    window.setTimeout(
+      () =>
+        jumpToSnip(
+          first,
+          `Uncategorized snip 1 of ${count} at ${fmtClock(first.start_ms)} — pick a category for it. ` +
+            `Ctrl+Tab jumps to the next one.`,
+        ),
+      0,
+    );
   };
 
   return (
@@ -67,7 +72,7 @@ export function UncategorizedSnipsModal({ onClose }: Props) {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="text-sm font-semibold text-fvp-text mb-2">
-          Can&apos;t save — uncategorized snips
+          Can&apos;t save — {count} uncategorized snip{count === 1 ? "" : "s"}
         </div>
         <div className="text-[12px] text-fvp-muted mb-3 leading-relaxed">
           {count} snip{count === 1 ? "" : "s"} {count === 1 ? "needs" : "need"} at

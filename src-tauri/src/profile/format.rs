@@ -31,6 +31,12 @@ pub struct Payload {
     /// older `.free` files (pre-marker schema) load with an empty list.
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// AutoSnip / Search-and-Flag flags on the timeline. Omitted when empty
+    /// so (a) older readers are unaffected and (b) re-serializing a signed
+    /// profile that predates flags produces identical bytes (signature
+    /// still verifies).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<Flag>,
     /// Append-only log of author edits — every save tacks on an entry if
     /// the (handle, day) tuple doesn't match the last one (dedup keeps
     /// the log short). Trivially altered by anyone with a text editor,
@@ -64,6 +70,22 @@ pub enum AuthorshipKind {
 pub struct Marker {
     pub ms: u64,
     pub name: String,
+}
+
+/// A timeline flag from AutoSnip / Search-and-Flag: "this subtitle line
+/// matched <keyword>". Optional link to the snip AutoSnip created for it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Flag {
+    pub ms: u64,
+    pub name: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub keyword: String,
+    #[serde(default)]
+    pub subtitle_text: String,
+    #[serde(default)]
+    pub linked_snip_id: Option<String>,
 }
 
 /// File-to-profile matching fingerprint (see directives.md "File-to-Profile matching").
@@ -290,7 +312,7 @@ fn default_beep_freq_hz() -> u32 {
     1000
 }
 fn default_beep_level_db() -> i32 {
-    -22
+    -33
 }
 fn default_mute_dialogue_mode() -> String {
     "auto".into()
@@ -525,6 +547,19 @@ impl FreeFile {
         for m in &p.markers {
             check_field_len("marker.name", &m.name, MAX_MARKER_NAME_LEN)?;
         }
+        if p.flags.len() > MAX_MARKERS_PER_PROFILE {
+            return Err(ValidationError::FieldTooLong {
+                field: "flags".to_string(),
+                actual: p.flags.len(),
+                max: MAX_MARKERS_PER_PROFILE,
+            });
+        }
+        for f in &p.flags {
+            check_field_len("flag.name", &f.name, MAX_MARKER_NAME_LEN)?;
+            check_field_len("flag.category", &f.category, MAX_CATEGORY_LEN)?;
+            check_field_len("flag.keyword", &f.keyword, MAX_CATEGORY_LEN)?;
+            check_field_len("flag.subtitle_text", &f.subtitle_text, MAX_SNIP_NOTE_LEN)?;
+        }
 
         // Authorship history.
         if p.authorship_history.len() > MAX_AUTHORSHIP_EVENTS {
@@ -758,6 +793,7 @@ impl FreeFile {
                 snips: Vec::new(),
                 groups: Vec::new(),
                 markers: Vec::new(),
+                flags: Vec::new(),
                 authorship_history: Vec::new(),
             },
         }

@@ -3,6 +3,7 @@ import { useAppStore } from "../state/appStore";
 import { playback } from "../ipc";
 import { recentlyNavigated } from "../utils/navGuard";
 import { beepPlayer } from "../utils/beepPlayer";
+import { audioReplaceEngine } from "../utils/audioReplaceEngine";
 import { MAX_BEEP_DURATION_MS } from "../ipc/types";
 import type { Snip, SnipAction } from "../ipc/types";
 
@@ -235,12 +236,14 @@ export function useProfileApplication() {
             what = "VIDEO: hold last frame as still image • AUDIO: plays through normally";
             break;
           case "audio_replace":
-            if (state.audioOverlayActive) {
+            if (audioReplaceEngine.handles(winner.id)) {
               what =
-                `VIDEO: plays through normally • AUDIO: libmpv overlay crossfade ` +
+                `VIDEO: plays through normally • AUDIO: replacement clip ` +
                 `(from_${a.from_before ? "before" : "after"}, offset=${a.offset_ms}ms, xfade=${a.crossfade_ms}ms)`;
             } else {
-              what = "VIDEO: jump past to end (overlay off — Skip fallback) • AUDIO: skipped along with video";
+              what =
+                `VIDEO: jump past to end (clip ${audioReplaceEngine.status(winner.id)} — Skip fallback) • ` +
+                "AUDIO: skipped along with video";
             }
             break;
           case "beep":
@@ -434,13 +437,16 @@ export function useProfileApplication() {
         winner.action.type === "audio_blur"
       ) {
         const a = winner.action;
-        if (!state.audioOverlayActive) {
+        if (a.type === "audio_replace" && audioReplaceEngine.handles(winner.id)) {
+          // The audio-replace engine plays the replacement clip and ducks
+          // the movie (useAudioReplaceEngine) — nothing to do here.
+        } else if (a.type === "audio_replace" || !state.audioOverlayActive) {
           if (a.type === "audio_replace") {
-            // Skip fallback for audio_replace.
+            // Skip fallback: clip not ready / unusable (see engine log).
             if (state.playing && !recentlyNavigated()) {
               if (ownership.current.lastSkipFromMs !== winner.start_ms) {
                 console.log(
-                  `[fvp:engine] 🔁 AUDIO-REPLACE (overlay off — Skip fallback) fired: ` +
+                  `[fvp:engine] 🔁 AUDIO-REPLACE (clip ${audioReplaceEngine.status(winner.id)} — Skip fallback) fired: ` +
                     `seek ${currentMs.toFixed(0)}ms → ${winner.end_ms}ms`,
                 );
                 try { await playback.seek(winner.end_ms / 1000); } catch {}

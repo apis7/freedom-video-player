@@ -3,6 +3,7 @@ mod commands;
 mod console_attach;
 mod fingerprint;
 mod library;
+mod net_share;
 #[macro_use]
 pub mod logging;
 mod peaks;
@@ -426,6 +427,9 @@ pub fn run() {
             commands::parents_guide::parents_guide_fetch,
             commands::playback::detect_stereo,
             commands::playback::get_file_info,
+            commands::playback::extract_audio_clip,
+            commands::playback::set_volume_gain,
+            commands::playback::audio_replace_log,
             commands::playback::set_stereo_layout_for_path,
             commands::playback::set_stereo_mode,
             commands::playback::set_volume,
@@ -591,6 +595,7 @@ pub fn run() {
             commands::profile::write_text_file,
             commands::autosnip::autosnip_run,
             commands::autosnip::autosnip_find_subtitles,
+            commands::autosnip::subtitle_candidates,
             commands::autosnip::open_external_url,
             commands::tmdb::tmdb_search,
             commands::tmdb::tmdb_movie_details,

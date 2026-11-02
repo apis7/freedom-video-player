@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useAppStore } from "../state/appStore";
+import { DEFAULT_CATEGORIES } from "../state/categories";
 
 const KEY = "fvp.settings.v1";
 const DEBOUNCE_MS = 400;
@@ -14,6 +15,7 @@ interface PersistedSettings {
   autoSnipPadAfterMs?: number;
   customHotkeys?: Record<string, string>;
   dontShowBeepShortenWarning?: boolean;
+  lastBeepLevelDb?: number | null;
   authorHandle?: string | null;
   playerShowProfileIcon?: boolean;
   playerShowPathOnStart?: boolean;
@@ -42,7 +44,11 @@ export function useSettingsPersist() {
           jumpPlayheadOnSnipSelect:
             parsed.jumpPlayheadOnSnipSelect ?? s.jumpPlayheadOnSnipSelect,
           libraryEnabled: parsed.libraryEnabled ?? s.libraryEnabled,
-          customCategories: parsed.customCategories ?? s.customCategories,
+          // Drop custom entries that are now built-in (e.g. "blasphemy"),
+          // so they don't show up twice.
+          customCategories: (parsed.customCategories ?? s.customCategories).filter(
+            (c) => !DEFAULT_CATEGORIES.includes(c),
+          ),
           autoSnipLanguage: parsed.autoSnipLanguage ?? s.autoSnipLanguage,
           autoSnipPadBeforeMs:
             parsed.autoSnipPadBeforeMs ?? s.autoSnipPadBeforeMs,
@@ -50,6 +56,7 @@ export function useSettingsPersist() {
           customHotkeys: parsed.customHotkeys ?? s.customHotkeys,
           dontShowBeepShortenWarning:
             parsed.dontShowBeepShortenWarning ?? s.dontShowBeepShortenWarning,
+          lastBeepLevelDb: parsed.lastBeepLevelDb ?? s.lastBeepLevelDb,
           authorHandle: parsed.authorHandle ?? s.authorHandle,
           playerShowProfileIcon:
             parsed.playerShowProfileIcon ?? s.playerShowProfileIcon,
@@ -78,6 +85,7 @@ export function useSettingsPersist() {
         state.autoSnipPadAfterMs !== prev.autoSnipPadAfterMs ||
         state.customHotkeys !== prev.customHotkeys ||
         state.dontShowBeepShortenWarning !== prev.dontShowBeepShortenWarning ||
+        state.lastBeepLevelDb !== prev.lastBeepLevelDb ||
         state.authorHandle !== prev.authorHandle ||
         state.playerShowProfileIcon !== prev.playerShowProfileIcon ||
         state.playerShowPathOnStart !== prev.playerShowPathOnStart ||
@@ -96,6 +104,7 @@ export function useSettingsPersist() {
         autoSnipPadAfterMs: state.autoSnipPadAfterMs,
         customHotkeys: state.customHotkeys,
         dontShowBeepShortenWarning: state.dontShowBeepShortenWarning,
+        lastBeepLevelDb: state.lastBeepLevelDb,
         authorHandle: state.authorHandle,
         playerShowProfileIcon: state.playerShowProfileIcon,
         playerShowPathOnStart: state.playerShowPathOnStart,

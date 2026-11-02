@@ -27,15 +27,26 @@ export interface ParentsGuide {
   categories: PgCategory[];
 }
 
+/** In-flight network fetches, so two requests for the same title share
+ *  one (the log showed duplicate simultaneous fetches). */
+const inflight = new Map<string, Promise<ParentsGuide>>();
+
 export function fetchParentsGuide(
   imdbId: string,
   opts: { force?: boolean; cacheOnly?: boolean } = {},
 ): Promise<ParentsGuide> {
-  return invoke<ParentsGuide>("parents_guide_fetch", {
-    imdbId,
-    force: opts.force ?? false,
-    cacheOnly: opts.cacheOnly ?? false,
-  });
+  const call = () =>
+    invoke<ParentsGuide>("parents_guide_fetch", {
+      imdbId,
+      force: opts.force ?? false,
+      cacheOnly: opts.cacheOnly ?? false,
+    });
+  if (opts.cacheOnly) return call();
+  const existing = inflight.get(imdbId);
+  if (existing) return existing;
+  const p = call().finally(() => inflight.delete(imdbId));
+  inflight.set(imdbId, p);
+  return p;
 }
 
 // ── Which movie? ────────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 pub mod audio_filter;
 pub mod audio_replace;
 pub mod stereo;
+pub mod clip;
 
 use libmpv2::{
     events::{Event, EventContext, PropertyData},
@@ -514,6 +515,16 @@ impl MpvPlayer {
             &["set", "video-aspect-override", mpv_value],
         )
         .map_err(|e| format!("set video-aspect-override={mpv_value} failed: {e}"))
+    }
+
+    /// Extra gain in dB on top of the user's volume (mpv `volume-gain`,
+    /// mpv ≥ 0.38). The audio-replace engine ducks the movie with this so
+    /// the user's own volume setting (and the volume UI) never changes.
+    pub fn set_volume_gain(&self, db: f64) -> Result<(), String> {
+        let mpv = self.mpv.lock();
+        let v = db.clamp(-96.0, 0.0);
+        mpv_command_array(mpv.ctx.as_ptr(), &["set", "volume-gain", &format!("{v:.2}")])
+            .map_err(|e| format!("set volume-gain={v}: {e}"))
     }
 
     /// Technical details of the open file for the Movie Info → File Info

@@ -37,8 +37,10 @@ export const HOTKEYS: HotkeySpec[] = [
   // ── Creator Mode ──
   { id: "marker-drop", label: "Drop marker at playhead", defaultKey: "b", scope: "creator" },
   { id: "snip-preview", label: "Preview selected snip", defaultKey: "Enter", scope: "creator" },
-  { id: "marker-prev", label: "Jump to previous marker", defaultKey: "[", scope: "creator" },
-  { id: "marker-next", label: "Jump to next marker", defaultKey: "]", scope: "creator" },
+  { id: "marker-prev", label: "Jump to previous marker / flag", defaultKey: "[", scope: "creator" },
+  { id: "marker-next", label: "Jump to next marker / flag", defaultKey: "]", scope: "creator" },
+  { id: "snip-prev", label: "Jump to previous snip (selects it)", defaultKey: "Shift+{", scope: "creator" },
+  { id: "snip-next", label: "Jump to next snip (selects it)", defaultKey: "Shift+}", scope: "creator" },
 ];
 
 /** Normalize a KeyboardEvent into a canonical "Ctrl+Shift+Alt+Key" string. */

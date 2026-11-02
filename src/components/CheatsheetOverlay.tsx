@@ -36,7 +36,10 @@ const CREATOR_ROWS: Row[] = [
   { keys: "Ctrl + click", action: "Toggle snip in selection" },
   { keys: "Shift + click", action: "Range select snips" },
   { keys: "Alt + drag", action: "Clone snip(s)" },
-  { keys: "Tab / Shift+Tab", action: "Jump between markers + flags" },
+  { keys: "Ctrl + drag", action: "Copy snip(s) (ghost shows drop spot)" },
+  { keys: "Tab / Shift+Tab", action: "Jump to next / previous marker or flag" },
+  { keys: "{ / }  (Shift + [ / ])", action: "Jump to previous / next snip (selects it)" },
+  { keys: "Ctrl+Tab / Ctrl+Shift+Tab", action: "Jump to next / previous snip that still needs a category" },
   { keys: "Ctrl + Z / Ctrl+Shift+Z", action: "Undo / Redo (100 steps)" },
   { keys: "Drag snip edge", action: "Resize the edge in real time" },
   { keys: "Click snip edge", action: "Activate for hotkey nudging" },
@@ -51,7 +54,7 @@ const CREATOR_ROWS: Row[] = [
   { keys: "Home / End", action: "Jump playhead to start / end" },
   { keys: "Page Up / Down", action: "Pan view by one window" },
   { keys: "B", action: "Drop marker at playhead" },
-  { keys: "[ / ]", action: "Jump to previous / next marker" },
+  { keys: "[ / ]", action: "Jump to previous / next marker or flag" },
   { keys: "Enter", action: "Preview selected snip (seeks 2s before, plays through)" },
   { keys: "Right-click marker", action: "Rename (clear name → delete)" },
   { keys: "Scroll / Ctrl+Scroll / Shift+Scroll", action: "Pan / Zoom / Vertical lane scroll" },
@@ -124,8 +127,15 @@ export function CheatsheetOverlay() {
             <Column key={p.title} title={p.title} rows={p.rows} />
           ))}
         </div>
-        <div className="mt-4 pt-3 border-t border-fvp-border text-[11px] text-fvp-muted">
-          Hotkey customization is available in Settings.
+        <div className="mt-4 pt-3 border-t border-fvp-border text-[11px] text-fvp-muted flex items-center justify-between gap-3">
+          <span>Hotkey customization is available in Settings.</span>
+          <button
+            onClick={() => window.dispatchEvent(new CustomEvent("fvp:start-hotkey-tour"))}
+            className="px-3 py-1.5 text-xs bg-fvp-accent text-white rounded hover:opacity-90"
+            title="Hands-on, step-by-step practice of the Profile Creator hotkeys"
+          >
+            ▶ Hotkey refresher tour (Profile Creator)
+          </button>
         </div>
       </div>
     </div>

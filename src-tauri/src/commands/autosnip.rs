@@ -29,6 +29,19 @@ pub fn autosnip_run_on_entries(
     autosnip::run_for_entries(&entries, lang_code.as_deref())
 }
 
+/// Ranked subtitle files for a video: its folder + Subs/Subtitles subfolders.
+#[tauri::command]
+pub async fn subtitle_candidates(video_path: String) -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        autosnip::subtitle_candidates(&PathBuf::from(video_path))
+            .into_iter()
+            .filter_map(|p| p.to_str().map(|s| s.to_string()))
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// Quick check: is there a subtitle file in the same folder?
 /// Returns Some(path-as-string) if found.
 #[tauri::command]

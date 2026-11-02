@@ -784,6 +784,12 @@ pub fn refresh_free_siblings_for_path(db: &LibraryDb, video_path: &str) -> Resul
 /// it. Also touches `missing_since` with the current unix time so the
 /// downstream missing-since temporal-correlation window starts now.
 pub fn mark_path_missing(db: &LibraryDb, path: &str) -> u32 {
+    // Never mark a file missing because its NETWORK SHARE is offline —
+    // the file isn't gone, the drive is just unreachable right now.
+    if !crate::net_share::reachable(path) {
+        crate::log!("library", "mark_path_missing: skipped (share offline) {path}");
+        return 0;
+    }
     let conn = db.lock();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

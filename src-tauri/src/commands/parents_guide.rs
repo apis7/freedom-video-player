@@ -22,7 +22,11 @@ use std::time::Duration;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 const SENTINEL_HOST: &str = "fvp-result.invalid";
-const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+/// Second (final) attempt — the bot-check cookie is usually set by now.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(40);
+/// First attempt — long enough for a normal load + bot check, short
+/// enough that the automatic retry happens before the user gives up.
+const FIRST_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(25);
 const CACHE_MAX_AGE_SECS: i64 = 30 * 24 * 3600;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -175,6 +179,88 @@ fn decode_b64url(s: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s).ok()
 }
 
+/// One scrape attempt in a fresh window. Returns the encoded payload.
+///
+/// The window is VISIBLE but parked far off-screen, never activated and not
+/// in the taskbar: Windows throttles hidden webviews (timers, rendering),
+/// which made IMDb's JS bot-check crawl past our timeout.
+async fn scrape_once(
+    app: &tauri::AppHandle,
+    url: &str,
+    attempt: u32,
+    timeout: Duration,
+) -> Result<String, String> {
+    let parsed: tauri::Url = url.parse().map_err(|e| format!("url: {e}"))?;
+    let (tx, rx) = mpsc::channel::<String>();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let label = format!("pg-scraper-{nanos}-{attempt}");
+    crate::log!("parents-guide", "fetching {url} (attempt {attempt}, off-screen window {label})");
+    let navs = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let navs_cb = navs.clone();
+
+    let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(parsed))
+        .title("FVP — fetching parents guide")
+        .visible(true)
+        .focused(false)
+        .decorations(false)
+        .skip_taskbar(true)
+        .position(-20000.0, -20000.0)
+        .inner_size(1200.0, 900.0)
+        .initialization_script(SCRAPER_JS)
+        .on_navigation(move |u| {
+            if u.host_str() == Some(SENTINEL_HOST) {
+                if let Some((_, d)) = u.query_pairs().find(|(k, _)| k == "d") {
+                    let _ = tx.send(d.into_owned());
+                }
+                return false; // cancel — never actually leave the page
+            }
+            let n = navs_cb.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n <= 6 {
+                crate::log!(
+                    "parents-guide",
+                    "  page load #{n}: {}{}",
+                    u.host_str().unwrap_or("?"),
+                    u.path()
+                );
+            }
+            // Only let this window wander around imdb.com (bot-check
+            // redirects stay on-domain).
+            matches!(u.host_str(), Some(h) if h == "imdb.com" || h.ends_with(".imdb.com"))
+        })
+        .build()
+        .map_err(|e| format!("open window: {e}"))?;
+
+    let t0 = std::time::Instant::now();
+    let got = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(timeout))
+        .await
+        .map_err(|e| format!("wait task: {e}"))?;
+    let _ = window.close();
+    match got {
+        Ok(e) => {
+            crate::log!(
+                "parents-guide",
+                "  got the page in {:.1} s after {} page load(s)",
+                t0.elapsed().as_secs_f64(),
+                navs.load(std::sync::atomic::Ordering::Relaxed)
+            );
+            Ok(e)
+        }
+        Err(_) => Err(format!(
+            "no result within {} s ({} page load(s) — {})",
+            timeout.as_secs(),
+            navs.load(std::sync::atomic::Ordering::Relaxed),
+            if navs.load(std::sync::atomic::Ordering::Relaxed) >= 2 {
+                "bot check probably still running"
+            } else {
+                "page never finished loading"
+            }
+        )),
+    }
+}
+
 /// Fetch (or load from cache) the IMDb Parents Guide for a title.
 #[tauri::command]
 pub async fn parents_guide_fetch(
@@ -205,38 +291,30 @@ pub async fn parents_guide_fetch(
     }
 
     let url = format!("https://www.imdb.com/title/{imdb_id}/parentalguide/");
-    let parsed: tauri::Url = url.parse().map_err(|e| format!("url: {e}"))?;
-    let (tx, rx) = mpsc::channel::<String>();
-    let label = format!("pg-scraper-{}", now);
-    crate::log!("parents-guide", "fetching {url} (hidden window {label})");
-
-    let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(parsed))
-        .title("FVP — fetching parents guide")
-        .visible(false)
-        .skip_taskbar(true)
-        .inner_size(1200.0, 900.0)
-        .initialization_script(SCRAPER_JS)
-        .on_navigation(move |u| {
-            if u.host_str() == Some(SENTINEL_HOST) {
-                if let Some((_, d)) = u.query_pairs().find(|(k, _)| k == "d") {
-                    let _ = tx.send(d.into_owned());
-                }
-                return false; // cancel — never actually leave the page
+    // IMDb's bot check: on a fresh visit (or once its cookie expires) the
+    // first load is a JS challenge that must finish before the real page
+    // appears. The pass is stored as a cookie, so a SECOND attempt sails
+    // through in ~4 s. Old behaviour: one 60 s attempt in a hidden window
+    // (Windows throttles hidden webviews, so the challenge often didn't
+    // finish) → "timed out", yet reopening worked. Now: an un-throttled
+    // off-screen window, and an automatic second attempt.
+    let mut encoded = None;
+    for attempt in 1..=2u32 {
+        let timeout = if attempt == 1 { FIRST_ATTEMPT_TIMEOUT } else { FETCH_TIMEOUT };
+        match scrape_once(&app, &url, attempt, timeout).await {
+            Ok(e) => {
+                encoded = Some(e);
+                break;
             }
-            // Only let this window wander around imdb.com (bot-check
-            // redirects stay on-domain).
-            matches!(u.host_str(), Some(h) if h == "imdb.com" || h.ends_with(".imdb.com"))
-        })
-        .build()
-        .map_err(|e| format!("open hidden window: {e}"))?;
-
-    let got = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(FETCH_TIMEOUT))
-        .await
-        .map_err(|e| format!("wait task: {e}"))?;
-    let _ = window.close();
-
-    let encoded = got.map_err(|_| {
-        "Timed out loading the IMDb page (no internet, or IMDb changed its layout).".to_string()
+            Err(e) => {
+                crate::log!("parents-guide", "{imdb_id}: attempt {attempt} failed: {e}");
+            }
+        }
+    }
+    let encoded = encoded.ok_or_else(|| {
+        "Couldn't load IMDb's parents guide after 2 tries (no internet, IMDb is blocking \
+         automated access right now, or its page layout changed). Try Refresh in a minute."
+            .to_string()
     })?;
     if encoded.len() > 4_000_000 {
         return Err("parents guide payload too large".into());

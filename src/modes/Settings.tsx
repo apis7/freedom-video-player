@@ -200,6 +200,13 @@ export function SettingsMode() {
           Ctrl+Z, Ctrl+A, arrows, etc.) stay hardcoded to avoid colliding
           with browser/OS shortcuts. Press <kbd className="px-1 py-0.5 bg-fvp-bg border border-fvp-border rounded font-mono">?</kbd> at any time for the full cheatsheet.
         </p>
+        <button
+          onClick={() => window.dispatchEvent(new CustomEvent("fvp:start-hotkey-tour"))}
+          className="mb-3 px-3 py-1.5 text-xs bg-fvp-accent text-white rounded hover:opacity-90"
+          title="A hands-on, step-by-step walkthrough of the Profile Creator hotkeys on a practice timeline"
+        >
+          ▶ Hotkey refresher tour (Profile Creator)
+        </button>
         <HotkeyEditor />
         <details className="mt-6">
           <summary className="text-[11px] text-fvp-muted cursor-pointer hover:text-fvp-text">

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useAppStore } from "../state/appStore";
 import { invoke } from "@tauri-apps/api/core";
 import { guessImdbId } from "../utils/parentsGuide";
+import { askConfirm } from "../utils/confirmDialog";
 
 interface ImdbLinkModalProps {
   initial: string | null;
@@ -80,7 +81,7 @@ export function ImdbLinkModal({ initial, onClose }: ImdbLinkModalProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const save = () => {
+  const save = async () => {
     const trimmed = value.trim();
     setError(null);
 
@@ -101,7 +102,7 @@ export function ImdbLinkModal({ initial, onClose }: ImdbLinkModalProps) {
 
     // Soft rule: warn if not the /parentalguide subpage.
     if (!/\/parentalguide(\/|\?|#|$)/i.test(trimmed)) {
-      const ok = window.confirm(
+      const ok = await askConfirm(
         "That looks like an IMDb link, but it's not pointing to the " +
           "/parentalguide subpage for a movie.\n\n" +
           "Are you sure this is the parental guide page?\n\n" +

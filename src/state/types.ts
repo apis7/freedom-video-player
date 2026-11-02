@@ -265,6 +265,8 @@ export interface AppState {
    *  without showing the confirmation popup. Suppressed via the "don't
    *  show this again" checkbox on the popup. Persisted in localStorage. */
   dontShowBeepShortenWarning: boolean;
+  /** Last beep level the user set (dB). New beeps start at this. Persisted. */
+  lastBeepLevelDb: number | null;
   /** Audio waveform peaks for the currently-loaded file. Null until the
    *  sidecar is loaded or built. Used by Creator's ghost waveform layer. */
   audioPeaks: import("../ipc/types").LoadedPeaks | null;
@@ -365,7 +367,8 @@ export interface AppActions {
    *  timeline edges (instead of clamping per-snip, which collapses the group
    *  at the boundary). Non-selected colliding snips get bumped. */
   setSnipsBatch: (updates: Array<{ id: string; start_ms: number; end_ms: number }>) => void;
-  duplicateSnips: (ids: string[]) => string[];
+  /** Clone snips; `offsetMs` shifts the clones (default: 500 ms stagger). */
+  duplicateSnips: (ids: string[], offsetMs?: number) => string[];
   clearSnips: () => void;
   setActiveSnipEdge: (edge: { snipId: string; edge: "start" | "end" } | null) => void;
   setTimelineView: (view: { startMs: number; endMs: number }) => void;

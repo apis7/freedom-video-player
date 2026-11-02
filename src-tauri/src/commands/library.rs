@@ -4015,6 +4015,11 @@ pub fn try_refind_core(
         "library",
         "try_refind: file_id={file_id} path={path} (was_missing={was_missing})"
     );
+    // Share offline → can't tell anything (and every stat would block
+    // ~20 s). Report still-missing without touching the filesystem.
+    if !crate::net_share::reachable(&path) {
+        return Ok(RefindResult::StillMissing);
+    }
     // Step 1: stat the original path.
     if std::path::Path::new(&path).exists() {
         if was_missing {

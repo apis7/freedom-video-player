@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useAppStore } from "../../state/appStore";
 import { libraryIpc, type LibraryRow } from "../../ipc/library";
 import { tmdbIpc, type TmdbTvSearchResult, type TmdbTvSeasonEpisode } from "../../ipc/tmdb";
+import { askConfirm } from "../../utils/confirmDialog";
 
 interface Props {
   seriesId: number;
@@ -532,7 +533,7 @@ export function AutoDetectSeasonsModal({
     if (userStatedValid && countMismatch) {
       // Per directive: weight the user's stated count heavily but confirm
       // when the detected count diverges. This is the confirmation gate.
-      const ok = window.confirm(
+      const ok = await askConfirm(
         `You said there are ${userStatedCount} season${userStatedCount === 1 ? "" : "s"}, ` +
           `but I detected ${detectedCount} from the ${method} pattern. ` +
           `\n\nApply the ${detectedCount}-season detection anyway, or cancel and switch methods?`,

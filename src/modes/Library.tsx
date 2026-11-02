@@ -66,6 +66,7 @@ import type {
   LibrarySettingsSnapshot,
   ProbablePair,
 } from "../ipc/library";
+import { askConfirm } from "../utils/confirmDialog";
 
 type ViewMode = "thumbnail" | "column";
 
@@ -1057,9 +1058,9 @@ export function LibraryMode() {
           {
             kind: "item",
             label: "Delete series (keeps the movies)",
-            onClick: () => {
+            onClick: async () => {
               if (
-                !window.confirm(
+                !await askConfirm(
                   `Delete series "${s.series_name}"? Movies stay in the library; they'll just be ungrouped.`,
                 )
               )
@@ -1853,7 +1854,7 @@ export function LibraryMode() {
               }
             })();
           }}
-          onRunFullMetadataRefresh={() => {
+          onRunFullMetadataRefresh={async () => {
             actlog("tools", "run full metadata refresh");
             const posterTargets = Array.from(
               new Set(
@@ -1896,7 +1897,7 @@ export function LibraryMode() {
               );
             }
             if (
-              !window.confirm(
+              !await askConfirm(
                 `Full Metadata Refresh will queue:\n\n• ${summary.join("\n• ")}\n\nBoth pass through one-at-a-time throttles. Progress shows at the bottom. You can keep using the app while it runs.`,
               )
             )
@@ -1987,6 +1988,15 @@ export function LibraryMode() {
                     : ""),
               );
               setFiltersExpanded(false);
+              // A search typed to FIND a movie (e.g. to drag it into a
+              // collection) must not silently carry into the collection /
+              // series view — with the filter panel collapsed it made the
+              // group look like it only had the searched-for movie. Other
+              // filters (genre, rating, …) are deliberate and stay; the
+              // "N hidden by filters" bar flags them.
+              if (filters.searchText.trim()) {
+                setFilters((f) => ({ ...f, searchText: "" }));
+              }
               setActiveScope(s);
             }}
             rows={rows}
@@ -1997,14 +2007,14 @@ export function LibraryMode() {
                 showToast("Rescan queued", "info", 1500),
               );
             }}
-            onRemoveBrokenLinks={() => {
+            onRemoveBrokenLinks={async () => {
               const brokenCount = rows.filter((r) => r.file.is_missing).length;
               if (brokenCount === 0) {
                 showToast("No broken links to remove.", "info", 2500);
                 return;
               }
               if (
-                !window.confirm(
+                !await askConfirm(
                   `Remove ${brokenCount} broken library entr${brokenCount === 1 ? "y" : "ies"} (files that no longer exist on disk)?\n\nNothing is deleted from disk — this only drops the library rows.`,
                 )
               )
@@ -2122,7 +2132,18 @@ export function LibraryMode() {
           }}
         >
           {activeScope.kind !== "all" && (
-            <ScopeIndicator scope={activeScope} count={filteredRows.length} />
+            <ScopeIndicator
+              scope={activeScope}
+              count={filteredRows.length}
+              total={
+                rows.filter((r) =>
+                  activeScope.kind === "collection"
+                    ? r.collections.some((c) => c.collection_id === activeScope.id)
+                    : r.series?.series_id === activeScope.id,
+                ).length
+              }
+              onClearFilters={() => setFilters(EMPTY_FILTERS)}
+            />
           )}
           {activeScope.kind === "series" && activeScope.id != null && (
             <SeriesScopeBar
@@ -2801,18 +2822,33 @@ function EmptyState({
 function ScopeIndicator({
   scope,
   count,
+  total,
+  onClearFilters,
 }: {
   scope: ActiveScope;
+  /** Items shown (after filters / Family View). */
   count: number;
+  /** Items in the collection/series regardless of filters. */
+  total: number;
+  onClearFilters: () => void;
 }) {
   const kindLabel = scope.kind === "collection" ? "Collection" : "Series";
+  const hidden = Math.max(0, total - count);
   return (
     <div className="px-4 py-1.5 bg-fvp-accent/10 border-b border-fvp-accent/40 flex items-center gap-2 text-[11px]">
       <span className="text-fvp-accent font-semibold">{kindLabel}:</span>
       <span className="text-fvp-text">{scope.name}</span>
       <span className="text-fvp-muted">
-        ({count} item{count === 1 ? "" : "s"})
+        ({hidden > 0 ? `showing ${count} of ${total}` : `${count} item${count === 1 ? "" : "s"}`})
       </span>
+      {hidden > 0 && (
+        <span className="ml-2 flex items-center gap-2 px-2 py-0.5 rounded bg-fvp-warn/15 border border-fvp-warn/40 text-fvp-warn">
+          {hidden} hidden by the current filters / search / Family View
+          <button onClick={onClearFilters} className="underline hover:text-fvp-text">
+            Clear filters
+          </button>
+        </span>
+      )}
     </div>
   );
 }

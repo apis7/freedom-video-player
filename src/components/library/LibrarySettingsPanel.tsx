@@ -13,6 +13,7 @@ import {
   type WatchedFolder,
 } from "../../ipc/library";
 import { WatchHomeFolderPrompt } from "./WatchHomeFolderPrompt";
+import { askConfirm } from "../../utils/confirmDialog";
 // PinPromptModal usage moved to FamilyViewPinSection.
 
 /**
@@ -91,7 +92,7 @@ export function LibrarySettingsPanel() {
     }
   };
   const removeFolder = async (f: WatchedFolder) => {
-    const deleteItems = window.confirm(
+    const deleteItems = await askConfirm(
       `Remove "${f.path}" from the library?\n\n` +
         `OK to also drop its indexed items from the library DB.\n` +
         `Cancel to just stop watching (items stay indexed).`,
@@ -488,13 +489,13 @@ function SnapshotBackupSection() {
                 {(e.size_bytes / 1024 / 1024).toFixed(1)} MB
               </span>
               <button
-                onClick={() => {
+                onClick={async () => {
                   // Restore is a NEXT-LAUNCH operation because the
                   // live SQLite handle prevents a hot swap. Confirm
                   // first since the user is about to overwrite their
                   // current library (the boot path stashes the
                   // pre-restore DB as a safety net regardless).
-                  const ok = window.confirm(
+                  const ok = await askConfirm(
                     `Restore from ${e.filename}?\n\n` +
                       `This will OVERWRITE your current library with this snapshot when FVP next launches.\n\n` +
                       `Your current library will be saved as library-pre-restore-<timestamp>.db in the same folder, so you can roll the restore back manually if needed.\n\n` +
@@ -687,7 +688,7 @@ function LibraryNetworkingSection({
   };
   const clearHomeFolder = async () => {
     if (
-      !window.confirm(
+      !await askConfirm(
         "Clear the home folder setting? Files on the share are left intact; this install just stops pointing at it.",
       )
     )
@@ -712,7 +713,7 @@ function LibraryNetworkingSection({
   };
   const rotate = async () => {
     if (
-      !window.confirm(
+      !await askConfirm(
         "Rotate the auth token? Any Clients currently connected to this Host will need to re-read the new token from the home folder (happens automatically on their next launch).",
       )
     )
@@ -984,7 +985,7 @@ function SyncModeSection() {
 
   const pullNow = async () => {
     if (
-      !window.confirm(
+      !await askConfirm(
         "Pull from share now? This will replace your LOCAL library state with what's on the share on next launch. " +
           "Any local edits since your last push will be lost. (Use this when a fresh device accidentally pushed an empty DB and you need to re-pull the real library.)",
       )

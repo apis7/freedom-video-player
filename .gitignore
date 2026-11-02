@@ -47,3 +47,5 @@ md_files/
 # TMDb read-access token — embedded into the binary via include_str!
 # but not committed to the public repo.
 src-tauri/.tmdb_token
+# Archimedes project files (directive, notes, metadata)
+_arc/

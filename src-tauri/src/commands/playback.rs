@@ -1,7 +1,6 @@
 use crate::playback::audio_filter::{
     build as build_effect_overlay, EffectGraph, EffectInputs,
 };
-use crate::playback::audio_replace::{build as build_overlay, OverlayGraph, OverlayInputs};
 use crate::library::LibraryDb;
 use crate::playback::{AudioDevice, Chapter, MpvPlayer, PlayerState, SubtitleTrack};
 use crate::profile::format::{Snip, SnipAction};
@@ -21,6 +20,13 @@ pub fn open_file(
     // instead of letting the user try again on the same dead path).
     // load_file does its own existence check and returns a nice error,
     // but only after we've already updated the DB.
+    //
+    // Network share offline? Fail fast (≤1.5 s) instead of freezing the
+    // main thread ~20 s on the SMB timeout — and do NOT flag the file
+    // missing: it isn't gone, the drive is just unreachable.
+    if !crate::net_share::reachable(&path) {
+        return Err(crate::net_share::offline_message(&path));
+    }
     if !std::path::Path::new(&path).exists() {
         let flagged = crate::library::index::mark_path_missing(&db, &path);
         if flagged > 0 {
@@ -350,41 +356,14 @@ pub fn apply_audio_overlay(
     })?;
     crate::log!("overlay", "target file: {path}");
 
-    // Per the directive: audio_replace wins when both kinds are present
-    // in a profile. The effect-filter path only runs when there are no
-    // audio_replace snips. Documented as a v1 limitation — a future
-    // unified builder can integrate both, but mixing types in a single
-    // profile is rare in practice.
-    if ar_count > 0 {
-        let graph = build_overlay(OverlayInputs {
-            file_path: &path,
-            file_duration_ms,
-            snips: &snips,
-        });
-        return match graph {
-            OverlayGraph::Graph(g) => {
-                crate::log!(
-                    "overlay",
-                    "audio_replace graph built ({} bytes) — applying",
-                    g.len()
-                );
-                player.apply_lavfi_complex(&g)?;
-                crate::log!("overlay", "apply_audio_overlay OK (audio_replace overlay engaged)");
-                Ok(true)
-            }
-            OverlayGraph::None => {
-                crate::log!(
-                    "overlay",
-                    "no usable audio_replace snips after validation — clearing overlay"
-                );
-                player.apply_lavfi_complex("")?;
-                Ok(false)
-            }
-        };
-    }
+    // Audio-replace snips are NO LONGER part of this filter graph — they
+    // play as pre-rendered clips via the frontend audio-replace engine
+    // (see extract_audio_clip). They used to take over the graph and
+    // switch off every Remove-Dialogue / Audio-Blur / Crop snip in the
+    // same profile; now the effect graph is built regardless.
+    let _ = ar_count;
 
-    // No audio_replace snips — try the effect-filter graph (mute_dialogue
-    // and/or audio_blur).
+    // Effect-filter graph (mute_dialogue / audio_blur / crop_video).
     if eff_count > 0 {
         let g = build_effect_overlay(EffectInputs {
             file_duration_ms,
@@ -528,4 +507,42 @@ pub fn set_stereo_mode(
 #[tauri::command]
 pub fn get_file_info(player: State<'_, MpvPlayer>) -> serde_json::Value {
     player.file_info()
+}
+
+// ── Audio-replace engine support ─────────────────────────────────────────
+
+/// Cut `[start, end)` seconds of `path`'s audio to WAV bytes (16-bit
+/// stereo) with a separate decoder. Returned raw (ArrayBuffer in JS).
+#[tauri::command]
+pub async fn extract_audio_clip(
+    path: String,
+    start: f64,
+    end: f64,
+) -> Result<tauri::ipc::Response, String> {
+    let t0 = std::time::Instant::now();
+    let p = path.clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        crate::playback::clip::extract_wav(&p, start, end)
+    })
+    .await
+    .map_err(|e| format!("clip task: {e}"))??;
+    crate::log!(
+        "audio-replace",
+        "clip {start:.2}–{end:.2} s cut in {:?} ({} KB)",
+        t0.elapsed(),
+        bytes.len() / 1024
+    );
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Duck the movie's audio by `db` (≤ 0) without touching the user volume.
+#[tauri::command]
+pub fn set_volume_gain(player: State<'_, MpvPlayer>, db: f64) -> Result<(), String> {
+    player.set_volume_gain(db)
+}
+
+/// Frontend → terminal log line for the audio-replace engine.
+#[tauri::command]
+pub fn audio_replace_log(msg: String) {
+    crate::log!("audio-replace", "{}", msg.chars().take(400).collect::<String>());
 }

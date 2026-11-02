@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { AppActions, AppState } from "./types";
 import type { FreeFile, Snip } from "../ipc/types";
+import { flagsFromDto } from "../ipc/types";
 import { DEFAULT_CATEGORIES } from "./categories";
 
 const MAX_LANES = 10;
@@ -25,6 +26,30 @@ function findLowestFreeLane(
     if (!occupied.has(i)) return i;
   }
   return 0; // overflow
+}
+
+/** Lanes for a whole snip list. Keeps each saved lane that is still
+ *  collision-free; anything missing or overlapping gets the lowest free lane.
+ *  Used when loading drafts (whose lanes may be absent or stale). */
+export function packLanes(
+  snips: Snip[],
+  saved: Record<string, number> = {},
+): Record<string, number> {
+  const sorted = [...snips].sort((a, b) => a.start_ms - b.start_ms);
+  const lanes: Record<string, number> = {};
+  for (const sn of sorted) {
+    const want = saved[sn.id];
+    const clash =
+      want === undefined ||
+      sorted.some(
+        (o) =>
+          o.id !== sn.id &&
+          lanes[o.id] === want &&
+          !(o.end_ms <= sn.start_ms || o.start_ms >= sn.end_ms),
+      );
+    lanes[sn.id] = clash ? findLowestFreeLane(sorted, lanes, sn.start_ms, sn.end_ms, sn.id) : want;
+  }
+  return lanes;
 }
 
 /** After a snip has been moved/resized, push any OTHER snips that now overlap
@@ -142,6 +167,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
   audioOverlayActive: false,
   playDirection: "forward",
   dontShowBeepShortenWarning: false,
+  lastBeepLevelDb: null,
   currentFileFingerprint: null,
   safetyBanner: null,
   authorHandle: null,
@@ -391,7 +417,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
       }
       return { snips: newSnips, snipLanes: workingLanes };
     }),
-  duplicateSnips: (ids) => {
+  duplicateSnips: (ids, offsetMs) => {
     const newIds: string[] = [];
     if (ids.length === 0) return newIds;
     const state = useAppStore.getState();
@@ -403,7 +429,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
       let lastId: string | null = null;
       // Clone each source snip with a tiny stagger (so the playhead+duplicate
       // doesn't sit perfectly on top of the original).
-      const STAGGER_MS = 500;
+      const STAGGER_MS = offsetMs ?? 500;
       sourceSnips.forEach((src) => {
         const clone: Snip = {
           ...src,
@@ -578,6 +604,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
       return {
         snips,
         markers: profile.payload.markers ?? [],
+        flags: flagsFromDto(profile.payload.flags),
         snipLanes: lanes,
         past: [],
         future: [],
@@ -652,8 +679,12 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
   removeFlag: (ms) =>
     set((s) => {
       // If the flag has a linked snip, remove the snip too (cascade).
+      // Keep the snip if another (merged AutoSnip) flag still uses it.
       const f = s.flags.find((x) => x.ms === ms);
-      const newSnips = f?.linkedSnipId
+      const stillUsed =
+        !!f?.linkedSnipId &&
+        s.flags.some((x) => x.ms !== ms && x.linkedSnipId === f.linkedSnipId);
+      const newSnips = f?.linkedSnipId && !stillUsed
         ? s.snips.filter((sn) => sn.id !== f.linkedSnipId)
         : s.snips;
       const newLanes: Record<string, number> = {};

@@ -85,7 +85,9 @@ fn maybe_tick(db: &LibraryDb) -> Result<bool, String> {
         return Ok(false);
     };
     let home = std::path::Path::new(&home_str);
-    if !home.is_dir() {
+    // Fast reachability check first — `is_dir()` on an offline share
+    // blocks ~20 s, which stretched the 1-minute tick to ~81 s.
+    if !crate::net_share::reachable(&home_str) || !home.is_dir() {
         // Network share unreachable. Don't error noisily; next tick
         // will retry. Log once at debug level.
         crate::log!(

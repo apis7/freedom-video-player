@@ -133,7 +133,7 @@ async function handleDrop(paths: string[]): Promise<void> {
   }
 
   if (hasUnsavedWork()) {
-    if (!confirmDiscardUnsaved("Opening the dropped file")) return;
+    if (!(await confirmDiscardUnsaved("Opening the dropped file"))) return;
   }
 
   await openVideoPath(dropped);

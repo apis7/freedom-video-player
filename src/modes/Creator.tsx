@@ -11,6 +11,12 @@ import { ProfilePickerModal } from "../components/ProfilePickerModal";
 import { TypedConfirmModal } from "../components/TypedConfirmModal";
 import { addSubtitleFlow } from "../utils/addSubtitleFlow";
 import { subtitlesIpc } from "../ipc";
+import { audioReplaceEngine, audioReplaceGeometry, audioReplaceProblem, resolveAudioReplacePlan } from "../utils/audioReplaceEngine";
+import { useArGhost } from "../utils/arGhost";
+import { RecentsButton } from "../components/RecentsButton";
+import { pushRecentFile } from "../utils/recentFiles";
+import { revealFileInExplorer } from "../utils/revealFile";
+import { CategorizePrompt } from "../components/CategorizePrompt";
 import { ParentsGuideModal } from "../components/ParentsGuideModal";
 import { ImdbLinkModal } from "../components/ImdbLinkModal";
 import { SearchAndFlagModal } from "../components/SearchAndFlagModal";
@@ -29,7 +35,6 @@ import {
   AutoSnipNoSubsModal,
   AutoSnipPreviewModal,
 } from "../components/AutoSnipModals";
-import { runAutoSnip } from "../utils/autoSnipFlow";
 import type { AutoSnipMatch } from "../ipc";
 import { openFileFlow } from "../utils/openFileFlow";
 import { useVideoAreaReporter } from "../hooks/useVideoAreaReporter";
@@ -53,6 +58,7 @@ import { sanitizeForDisplay } from "../utils/sanitize";
 /* ───────────────────────── Categories ───────────────────────── */
 
 import { DEFAULT_CATEGORIES, CATEGORY_COLOR } from "../state/categories";
+import { askConfirm } from "../utils/confirmDialog";
 
 function colorForSnip(snip: Snip): string {
   if (snip.categories.length === 0) return "#8a8f9c";
@@ -129,6 +135,13 @@ export function CreatorMode() {
     window.addEventListener("fvp:request-imdb-link", handler);
     return () => window.removeEventListener("fvp:request-imdb-link", handler);
   }, []);
+
+  // Profile Creator "Recents" list — separate from the Player's. A file
+  // counts as soon as it's open here (opened in the Creator, or carried
+  // over from the Player when switching modes).
+  useEffect(() => {
+    if (currentFile) pushRecentFile(currentFile, "creator");
+  }, [currentFile]);
 
   useEffect(() => {
     const handler = () => setShowParentsGuide(true);
@@ -215,7 +228,10 @@ export function CreatorMode() {
       setAutoSnipState({ stage: "running" });
       const { runAutoSnipOnEntries } = await import("../utils/autoSnipFlow");
       try {
-        const plan = await runAutoSnip(file);
+        // Scan the subtitles that are LOADED (what the user sees on the
+        // video + timeline) — not whatever .srt the backend would find on
+        // its own, which could be a different file.
+        const plan = await runAutoSnipOnEntries(entriesNow, file);
         if (plan.matches.length === 0) {
           useAppStore
             .getState()
@@ -411,13 +427,13 @@ export function CreatorMode() {
             ? `Delete ${state.selectedSnipIds.length} selected snips`
             : "Delete selected snip",
         disabled: state.selectedSnipIds.length === 0,
-        onClick: () => {
+        onClick: async () => {
           const ids = state.selectedSnipIds;
           if (ids.length === 0) return;
           // Confirm bulk deletes — undo works, but losing 10+ snips by accident is bad UX.
           if (ids.length > 10) {
             if (
-              !window.confirm(
+              !await askConfirm(
                 `Delete ${ids.length} selected snips?\n\nYou can undo with Ctrl+Z.`,
               )
             ) {
@@ -613,6 +629,13 @@ export function CreatorMode() {
       { kind: "separator" },
       {
         kind: "item",
+        label: "Show file in Explorer",
+        title: cf ?? undefined,
+        disabled: !cf,
+        onClick: () => cf && revealFileInExplorer(cf),
+      },
+      {
+        kind: "item",
         label: "Hotkey cheatsheet…",
         hotkey: "?",
         onClick: () => useAppStore.setState({ cheatsheetVisible: true }),
@@ -715,6 +738,7 @@ export function CreatorMode() {
         <ImdbLinkModal initial={imdbUrl} onClose={() => setShowImdbModal(false)} />
       )}
       {showParentsGuide && <ParentsGuideModal onClose={() => setShowParentsGuide(false)} />}
+      <CategorizePrompt />
       {showGroupsModal && (
         <SnipGroupsModal onClose={() => setShowGroupsModal(false)} />
       )}
@@ -805,8 +829,8 @@ function RenameMarkerModal({
     return () => dec();
   }, [inc, dec]);
   const dirty = name !== marker.name;
-  const tryClose = () => {
-    if (dirty && !window.confirm("Discard unsaved marker name change?")) return;
+  const tryClose = async () => {
+    if (dirty && !await askConfirm("Discard unsaved marker name change?")) return;
     onCancel();
   };
   return (
@@ -1361,6 +1385,7 @@ function SnipDetailPanel() {
           <ActionPicker
             value={snip.action}
             snipDurationMs={snip.end_ms - snip.start_ms}
+            snipId={snip.id}
             onChange={(action) => {
               const dur = snip.end_ms - snip.start_ms;
               console.log(
@@ -1539,10 +1564,12 @@ function TimeInput({ value, onChange }: { value: number; onChange: (ms: number) 
 function ActionPicker({
   value,
   snipDurationMs,
+  snipId,
   onChange,
 }: {
   value: SnipAction;
   snipDurationMs: number;
+  snipId?: string;
   onChange: (a: SnipAction) => void;
 }) {
   const current = value.type;
@@ -1575,7 +1602,8 @@ function ActionPicker({
                 onChange({
                   type: "beep",
                   freq_hz: BEEP_DEFAULT_FREQ_HZ,
-                  level_db: BEEP_DEFAULT_LEVEL_DB,
+                  // Start at the level the user last dialed in.
+                  level_db: useAppStore.getState().lastBeepLevelDb ?? BEEP_DEFAULT_LEVEL_DB,
                 });
               } else if (t === "mute_dialogue") {
                 onChange({
@@ -1620,6 +1648,7 @@ function ActionPicker({
         <AudioReplaceSettings
           value={value}
           snipDurationMs={snipDurationMs}
+          snipId={snipId}
           onChange={onChange}
         />
       )}
@@ -1704,6 +1733,7 @@ function BeepSettings({
   };
   const setLevel = (level_db: number) => {
     const clamped = Math.max(-40, Math.min(0, Math.round(level_db)));
+    useAppStore.setState({ lastBeepLevelDb: clamped });
     onChange({ ...value, level_db: clamped });
   };
 
@@ -1748,7 +1778,7 @@ function BeepSettings({
           className="w-full accent-fvp-accent"
         />
         <div className="text-[10px] text-fvp-muted leading-tight">
-          -22 dB is subtle (default). Anything above ~-12 dB is broadcast-loud
+          -33 dB is the default; new beeps use the last level you set. Anything above ~-12 dB is broadcast-loud
           and uncomfortable in a quiet room.
         </div>
       </div>
@@ -1925,17 +1955,19 @@ function AudioBlurSettings({
  * range with an offset slider (clamped so the source can't overlap the snip
  * itself), and tune the crossfade length.
  *
- * NOTE: the Apply Engine currently degrades audio_replace to Skip — the
- * settings here ARE persisted in the .free file and will be honored once
- * true audio overlay lands (requires ffmpeg / lavfi-complex work).
+ * Plays via the audio-replace engine (utils/audioReplaceEngine.ts): the
+ * replacement clip is pre-rendered from the chosen side of the snip and
+ * crossfaded in while the movie is ducked.
  */
 function AudioReplaceSettings({
   value,
   snipDurationMs,
+  snipId,
   onChange,
 }: {
   value: Extract<SnipAction, { type: "audio_replace" }>;
   snipDurationMs: number;
+  snipId?: string;
   onChange: (a: SnipAction) => void;
 }) {
   // Bound for how far the source can slide AWAY from the snip. Generous
@@ -1979,6 +2011,20 @@ function AudioReplaceSettings({
   const setCrossfade = (xfMs: number) => {
     const clamped = Math.max(0, Math.min(5000, xfMs));
     onChange({ ...value, crossfade_ms: clamped });
+  };
+
+  // Timeline ghost while a slider is being adjusted (see AudioReplaceGhost).
+  const showGhost = useArGhost((s) => s.show);
+  const hideGhostSoon = useArGhost((s) => s.hideSoon);
+  const ghostOn = () => {
+    if (snipId) showGhost(snipId);
+  };
+  const ghostHandlers = {
+    onPointerDown: ghostOn,
+    onPointerUp: hideGhostSoon,
+    onFocus: ghostOn,
+    onBlur: hideGhostSoon,
+    onKeyUp: hideGhostSoon,
   };
 
   const offsetSecs = value.offset_ms / 1000;
@@ -2030,7 +2076,11 @@ function AudioReplaceSettings({
           max={sliderMax}
           step={0.1}
           value={offsetSecs}
-          onChange={(e) => setOffset(Math.round(parseFloat(e.target.value) * 1000))}
+          onChange={(e) => {
+            ghostOn();
+            setOffset(Math.round(parseFloat(e.target.value) * 1000));
+          }}
+          {...ghostHandlers}
           className="w-full accent-fvp-accent"
         />
         <div className="text-[10px] text-fvp-muted leading-tight">
@@ -2054,19 +2104,105 @@ function AudioReplaceSettings({
           max={5000}
           step={100}
           value={value.crossfade_ms}
-          onChange={(e) => setCrossfade(parseInt(e.target.value, 10))}
+          onChange={(e) => {
+            ghostOn();
+            setCrossfade(parseInt(e.target.value, 10));
+          }}
+          {...ghostHandlers}
           className="w-full accent-fvp-accent"
         />
       </div>
 
-      <div className="text-[10px] text-fvp-muted leading-snug bg-fvp-bg/60 border border-fvp-border/50 rounded px-2 py-1.5">
-        ⚠ Audio-replace playback is currently <strong>disabled</strong> —
-        the live-overlay implementation hit dead-ends (libavfilter PTS-sync
-        issues with shifted source streams) and we've bookmarked it for a
-        future redesign. Your direction / offset / crossfade settings ARE
-        saved in the .free file and will start working once overlay lands.
-        For now, audio-replace snips play as Skip (jump past the snip).
-      </div>
+      <AudioReplaceStatus
+        snipId={snipId}
+        value={value}
+        onFlip={() => setDirection(!value.from_before)}
+      />
+    </div>
+  );
+}
+
+/**
+ * Live "will this work?" readout for an audio-replace snip: source range,
+ * whether it fits (inside the file, not overlapping another snip, snip ≤ 5 s),
+ * a one-click direction flip when it doesn't, and the engine's clip status.
+ */
+function AudioReplaceStatus({
+  snipId,
+  value,
+  onFlip,
+}: {
+  snipId?: string;
+  value: Extract<SnipAction, { type: "audio_replace" }>;
+  onFlip: () => void;
+}) {
+  const snips = useAppStore((s) => s.snips);
+  const durationMs = useAppStore((s) => Math.round(s.duration * 1000));
+  const snip = snipId ? snips.find((s) => s.id === snipId) : undefined;
+  // Re-render a few times while the clip prepares so the status updates.
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => bump((n) => n + 1), 700);
+    return () => window.clearInterval(t);
+  }, []);
+  if (!snip) return null;
+  const s = { ...snip, action: value };
+  // What the engine will ACTUALLY do (it auto-shortens the crossfade or
+  // flips direction when the settings as-is would hit another snip).
+  const plan = resolveAudioReplacePlan(s, snips, durationMs);
+  const problem = plan.action ? null : (plan as { problem: string }).problem;
+  const autoNote = plan.action && "note" in plan ? plan.note : null;
+  const used = plan.action ?? value;
+  const g = audioReplaceGeometry(used, s.start_ms, s.end_ms);
+  void audioReplaceProblem;
+  const fmt = (ms: number) => {
+    const t = Math.max(0, ms) / 1000;
+    return `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
+  };
+  // Would the other direction work?
+  const flipped = { ...s, action: { ...value, from_before: !value.from_before, offset_ms: 0 } };
+  const flipWorks = audioReplaceProblem(flipped, snips, durationMs) === null;
+  const status = audioReplaceEngine.status(snip.id);
+
+  return (
+    <div
+      className={clsx(
+        "text-[10px] leading-snug rounded px-2 py-1.5 border",
+        problem ? "bg-fvp-warn/10 border-fvp-warn/40 text-fvp-warn" : "bg-fvp-ok/10 border-fvp-ok/30 text-fvp-text",
+      )}
+    >
+      {problem ? (
+        <>
+          <div className="font-semibold mb-0.5">⚠ Plays as Skip: {problem}</div>
+          {flipWorks && !/longer than/.test(problem) && (
+            <button onClick={onFlip} className="mt-1 px-2 py-0.5 rounded border border-fvp-warn/50 hover:bg-fvp-warn/20">
+              Flip to “{value.from_before ? "After" : "Before"} snip”
+            </button>
+          )}
+        </>
+      ) : (
+        <>
+          <div>
+            ✓ Replaces the snip&apos;s audio with {fmt(g.srcStartMs)}–{fmt(g.srcEndMs)} (crossfaded over{" "}
+            {(used.crossfade_ms / 1000).toFixed(2).replace(/0$/, "")} s on each side) while the video plays on.
+          </div>
+          {autoNote && (
+            <div className="mt-0.5 text-fvp-accent">
+              Auto-adjusted: {autoNote}. Change the settings above to choose differently.
+            </div>
+          )}
+          <div className="text-fvp-muted mt-0.5">
+            Clip:{" "}
+            {status === "ready"
+              ? "ready ✓"
+              : status === "preparing"
+                ? "preparing…"
+                : status === "error"
+                  ? "couldn't be prepared — plays as Skip (see log)"
+                  : "prepares after you stop editing"}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -2299,6 +2435,7 @@ function VideoPreviewArea({
           rect + handles, so the rest of the video area still receives
           clicks normally. */}
       {hasFile && <CropOverlay />}
+      {hasFile && !loading && <ActiveSnipBadge />}
       {/* Loading takes precedence over no-file (same precedence as
           Player Mode). Black overlay + spinner masks the libmpv HWND
           during the attach gap, killing the white flash. */}
@@ -2316,6 +2453,7 @@ function VideoPreviewArea({
               >
                 Open file…
               </button>
+              <RecentsButton list="creator" />
             </div>
           </div>
         )
@@ -2328,6 +2466,8 @@ function VideoPreviewArea({
 
 const LABEL_COL_PX = 44;
 const RESIZE_HANDLE_PX = 5;
+/** Grab tolerance (px) around snip edges when the press lands on empty lane. */
+const EDGE_GRAB_PX = 7;
 const LANE_HEIGHT_PX = 22;
 const VISIBLE_LANES = 5; // snip area shows ~5 lanes before scrolling
 const MIN_VIEW_MS = 1000; // can't zoom in tighter than 1 second
@@ -2499,6 +2639,54 @@ function TimelinePanel() {
     window.addEventListener("mouseup", onUp);
   };
 
+  /** Snip edge within EDGE_GRAB_PX of the pointer, in the lane under it. */
+  const nearestSnipEdge = (
+    clientX: number,
+    clientY: number,
+  ): { snip: Snip; edge: "start" | "end" } | null => {
+    const layer = snipLayerRef.current?.getBoundingClientRect();
+    if (!layer || layer.width <= 0 || viewDurationMs <= 0) return null;
+    const lane = Math.floor((clientY - layer.top) / LANE_HEIGHT_PX);
+    const xOf = (ms: number) => layer.left + ((ms - view.startMs) / viewDurationMs) * layer.width;
+    let best: { snip: Snip; edge: "start" | "end"; dist: number } | null = null;
+    for (const sn of snips) {
+      if ((snipLanes[sn.id] ?? 0) !== lane) continue;
+      const xs = xOf(sn.start_ms);
+      const xe = xOf(sn.end_ms);
+      for (const [edge, x] of [["start", xs], ["end", xe]] as const) {
+        const dist = Math.abs(clientX - x);
+        if (dist > EDGE_GRAB_PX) continue;
+        // Tiny snip: both edges in range — pick by which side of the middle.
+        const pick =
+          xe - xs < EDGE_GRAB_PX * 2 ? (clientX < (xs + xe) / 2 ? "start" : "end") : edge;
+        if (!best || dist < best.dist) best = { snip: sn, edge: pick, dist };
+      }
+    }
+    return best ? { snip: best.snip, edge: best.edge } : null;
+  };
+
+  // Show ↔ cursor over the magnetic edge zone, so it's clear a press there
+  // resizes rather than creates.
+  const nearestEdgeRef = useRef(nearestSnipEdge);
+  nearestEdgeRef.current = nearestSnipEdge;
+  useEffect(() => {
+    const el = snipLayerRef.current;
+    if (!el) return;
+    const onMove = (ev: MouseEvent) => {
+      if (ev.buttons !== 0) return;
+      const t = ev.target as HTMLElement;
+      const onEmpty = !t.closest("[data-snip-block]");
+      el.style.cursor = onEmpty && nearestEdgeRef.current(ev.clientX, ev.clientY) ? "ew-resize" : "";
+    };
+    const onLeave = () => (el.style.cursor = "");
+    el.addEventListener("mousemove", onMove);
+    el.addEventListener("mouseleave", onLeave);
+    return () => {
+      el.removeEventListener("mousemove", onMove);
+      el.removeEventListener("mouseleave", onLeave);
+    };
+  }, []);
+
   const handleSnipLayerMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
     // Gate on currentFile, not just totalDurationMs — state.duration can be
@@ -2506,6 +2694,17 @@ function TimelinePanel() {
     // creating a snip makes no sense (and has no fingerprint to anchor to).
     if (!useAppStore.getState().currentFile || totalDurationMs <= 0) return;
     if ((e.target as HTMLElement).dataset.snipBlock || (e.target as HTMLElement).dataset.snipHandle) return;
+
+    // Magnetic edges. Short snips (AutoSnip words, ~1 s) are only a few px
+    // wide at normal zoom, so a grab "on the edge" usually lands on empty
+    // lane and used to drag-create a new snip. If the press is within
+    // EDGE_GRAB_PX of a snip edge in the clicked lane, resize that edge.
+    const grabbed = nearestSnipEdge(e.clientX, e.clientY);
+    if (grabbed) {
+      handleEdgeMouseDown(grabbed.snip, grabbed.edge)(e);
+      return;
+    }
+
     e.preventDefault();
     const startMs = msFromX(e.clientX);
     const startClientX = e.clientX;
@@ -3181,9 +3380,14 @@ const SnipLayer = React.forwardRef<
       void playback.seek(snip.start_ms / 1000);
       return;
     }
-    // Ctrl-only = toggle in/out of selection.
+    // Ctrl-only: click = toggle in/out of selection; drag = copy-drag
+    // (ghost follows the mouse, copy is dropped on release).
     if (e.ctrlKey || e.metaKey) {
-      state.toggleSnipSelection(snip.id);
+      const ids =
+        state.selectedSnipIds.includes(snip.id) && state.selectedSnipIds.length > 0
+          ? state.selectedSnipIds
+          : [snip.id];
+      startCopyDrag(ids, e.clientX, () => state.toggleSnipSelection(snip.id));
       return;
     }
     // Shift = range select.
@@ -3217,6 +3421,42 @@ const SnipLayer = React.forwardRef<
 
     // Already in selection — drag the entire selection together.
     startMoveDrag(state.selectedSnipIds, e.clientX);
+  };
+
+  const [copyGhost, setCopyGhost] = useState<{ ids: string[]; dx: number } | null>(null);
+
+  const startCopyDrag = (ids: string[], startClientX: number, onClick: () => void) => {
+    const src = useAppStore.getState().snips.filter((sn) => ids.includes(sn.id));
+    if (src.length === 0) return;
+    const minStart = Math.min(...src.map((p) => p.start_ms));
+    const maxEnd = Math.max(...src.map((p) => p.end_ms));
+    const startMs = msFromX(startClientX);
+    let dragged = false;
+    let dx = 0;
+    const onMove = (ev: MouseEvent) => {
+      if (!dragged && Math.abs(ev.clientX - startClientX) < 3) return;
+      dragged = true;
+      dx = msFromX(ev.clientX) - startMs;
+      if (dx < 0) dx = Math.max(dx, -minStart);
+      if (dx > 0 && totalDurationMs > 0) dx = Math.min(dx, totalDurationMs - maxEnd);
+      dx = Math.round(dx);
+      setCopyGhost({ ids: src.map((p) => p.id), dx });
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setCopyGhost(null);
+      if (!dragged) {
+        onClick();
+        return;
+      }
+      if (dx === 0) return;
+      const st = useAppStore.getState();
+      st.commitToHistory();
+      st.duplicateSnips(src.map((p) => p.id), dx);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
   };
 
   const startMoveDrag = (ids: string[], startClientX: number) => {
@@ -3358,6 +3598,33 @@ const SnipLayer = React.forwardRef<
               </div>
             );
           })}
+          <AudioReplaceGhost snips={snips} viewStartMs={viewStartMs} viewDurationMs={viewDurationMs} />
+          {/* Ctrl+drag copy ghost — where the copy will land. */}
+          {copyGhost &&
+            viewDurationMs > 0 &&
+            snips
+              .filter((sn) => copyGhost.ids.includes(sn.id))
+              .map((sn) => {
+                const lane = snipLanes[sn.id] ?? 0;
+                const left = ((sn.start_ms + copyGhost.dx - viewStartMs) / viewDurationMs) * 100;
+                const width = ((sn.end_ms - sn.start_ms) / viewDurationMs) * 100;
+                return (
+                  <div
+                    key={`ghost-${sn.id}`}
+                    className="absolute rounded border-2 border-dashed border-white pointer-events-none z-30 flex items-center justify-center"
+                    style={{
+                      left: `${left}%`,
+                      width: `${Math.max(width, 0.2)}%`,
+                      top: lane * LANE_HEIGHT_PX + 2,
+                      height: LANE_HEIGHT_PX - 4,
+                      backgroundColor: colorForSnip(sn),
+                      opacity: 0.55,
+                    }}
+                  >
+                    <span className="text-[9px] font-bold text-white drop-shadow whitespace-nowrap">+ copy</span>
+                  </div>
+                );
+              })}
           {dragPct && (
             <div
               className="absolute rounded bg-fvp-accent/60 border border-fvp-accent pointer-events-none"
@@ -3377,6 +3644,70 @@ const SnipLayer = React.forwardRef<
     </div>
   );
 });
+
+/**
+ * Timeline "ghost" for an audio-replace snip while its Source-offset /
+ * Crossfade slider is being adjusted:
+ *   - BLUE box  = where the replacement audio is taken from (with its own
+ *                 fade-in/out slopes at the ends),
+ *   - ORANGE shape = where it plays: ramps up over the crossfade before the
+ *                 snip, full over the snip, ramps down after it.
+ * Works for both "Before snip" and "After snip". Purely visual
+ * (pointer-events: none), clipped to the snip lane.
+ */
+function AudioReplaceGhost({
+  snips,
+  viewStartMs,
+  viewDurationMs,
+}: {
+  snips: Snip[];
+  viewStartMs: number;
+  viewDurationMs: number;
+}) {
+  const ghostId = useArGhost((s) => s.snipId);
+  if (!ghostId || viewDurationMs <= 0) return null;
+  const snip = snips.find((s) => s.id === ghostId);
+  if (!snip || snip.action.type !== "audio_replace") return null;
+  const g = audioReplaceGeometry(snip.action, snip.start_ms, snip.end_ms);
+  const pct = (ms: number) => ((ms - viewStartMs) / viewDurationMs) * 100;
+  const L = Math.max(1, g.srcEndMs - g.srcStartMs);
+  const ramp = (g.X / L) * 100; // fade share of each shape's width (same for both)
+  const shape = `0,100 ${ramp},14 ${100 - ramp},14 100,100`;
+  const box = (startMs: number, endMs: number) => ({
+    left: `${pct(startMs)}%`,
+    width: `${Math.max(0.2, pct(endMs) - pct(startMs))}%`,
+  });
+  const outside = g.srcStartMs < 0;
+
+  return (
+    <div className="absolute inset-0 overflow-hidden pointer-events-none z-20">
+      {/* Where the replacement audio comes FROM */}
+      <div
+        className={clsx(
+          "absolute top-0 bottom-0 border-2 border-dashed rounded-sm",
+          outside ? "border-fvp-err/80 bg-fvp-err/10" : "border-sky-400/90 bg-sky-400/15",
+        )}
+        style={box(g.srcStartMs, g.srcEndMs)}
+      >
+        <svg className="absolute inset-0 w-full h-full" viewBox="0 0 100 100" preserveAspectRatio="none">
+          <polygon points={shape} fill="rgba(56,189,248,0.25)" stroke="rgba(56,189,248,0.9)" strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
+        </svg>
+        <span className="absolute top-0.5 left-1 text-[9px] font-semibold text-sky-200 whitespace-nowrap drop-shadow">
+          replacement audio
+        </span>
+      </div>
+      {/* Where it PLAYS — over the snip, crossfaded at both ends */}
+      <div className="absolute top-0 bottom-0" style={box(g.winStartMs, g.winEndMs)}>
+        <svg className="absolute inset-0 w-full h-full" viewBox="0 0 100 100" preserveAspectRatio="none">
+          <polygon points={shape} fill="rgba(251,146,60,0.22)" stroke="rgba(251,146,60,0.95)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+        </svg>
+        <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 text-[9px] font-semibold text-orange-200 whitespace-nowrap drop-shadow">
+          plays here ({(g.X / 1000).toFixed(1)} s fades)
+        </span>
+      </div>
+    </div>
+  );
+}
 
 function EdgeHandle({
   side,
@@ -3455,6 +3786,39 @@ function CreatorStatusBar() {
 }
 
 /* ───────────────────────── Helpers ───────────────────────── */
+
+/** Red "Snip: Skip" flag(s) at the bottom of the video for every snip the
+ *  playhead is inside — useful even when the effect is visible/audible
+ *  (or when A/B preview is off and nothing is being applied). */
+function ActiveSnipBadge() {
+  const positionMs = useAppStore((s) => Math.round(s.position * 1000));
+  const snips = useAppStore((s) => s.snips);
+  const abOn = useAppStore((s) => s.abToggleOn);
+  const active = snips.filter((sn) => positionMs >= sn.start_ms && positionMs < sn.end_ms);
+  if (active.length === 0) return null;
+  return (
+    // Bottom-RIGHT so it never covers the subtitles (bottom-centre).
+    <div className="absolute bottom-3 right-3 z-20 pointer-events-none flex flex-col items-end gap-1 max-w-[45%]">
+      {active.map((sn) => {
+        const left = Math.max(0, Math.ceil((sn.end_ms - positionMs) / 1000));
+        return (
+          <div
+            key={sn.id}
+            className="flex items-center gap-1.5 px-2 py-1 rounded bg-fvp-err/90 text-white text-[11px] font-semibold shadow-lg"
+          >
+            <span aria-hidden>⚑</span>
+            <span>Snip: {actionLabel(sn.action)}</span>
+            {sn.categories.length > 0 && (
+              <span className="font-normal opacity-90">· {sn.categories.join(", ")}</span>
+            )}
+            <span className="font-normal opacity-80">· {left}s left</span>
+            {!abOn && <span className="font-normal opacity-80">· not applied (A/B off)</span>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function actionLabel(a: SnipAction): string {
   return actionLabelByType(a.type);

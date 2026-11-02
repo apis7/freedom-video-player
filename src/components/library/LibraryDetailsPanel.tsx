@@ -12,6 +12,7 @@ import {
   looksLikeExtendedInTitle,
   stripExtendedFromTitle,
 } from "./titleDisplay";
+import { askConfirm } from "../../utils/confirmDialog";
 
 interface Props {
   /** Primary-selected row (drives the single-row view). */
@@ -190,7 +191,7 @@ function SingleRowPanel({
   const set3D = async (value: boolean) => {
     if (value && id.movie_title && looksLike3DInTitle(id.movie_title)) {
       const cleaned = strip3DFromTitle(id.movie_title);
-      const ok = window.confirm(
+      const ok = await askConfirm(
         `The title "${id.movie_title}" already has "3D" in it. ` +
           `Strip it so the new "(3D)" suffix is the only 3D marker?\n\n` +
           `OK → rename to "${cleaned}" then mark as 3D.\n` +
@@ -213,7 +214,7 @@ function SingleRowPanel({
   const setExtended = async (value: boolean) => {
     if (value && id.movie_title && looksLikeExtendedInTitle(id.movie_title)) {
       const cleaned = stripExtendedFromTitle(id.movie_title);
-      const ok = window.confirm(
+      const ok = await askConfirm(
         `The title "${id.movie_title}" already has an Extended/Director's Cut marker. ` +
           `Strip it so the new "(Extended)" suffix is the only marker?\n\n` +
           `OK → rename to "${cleaned}" then mark as Extended.\n` +
@@ -728,7 +729,7 @@ function BulkEditPanel({
   };
   const bulkClearThumbnail = async () => {
     if (
-      !window.confirm(
+      !await askConfirm(
         `Clear the custom thumbnail on ${identityIds.length} movies? Their TMDb poster (if any) will be used instead.`,
       )
     )

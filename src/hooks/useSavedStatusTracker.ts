@@ -23,6 +23,7 @@ export function useSavedStatusTracker() {
       const relevantChanged =
         state.snips !== prev.snips ||
         state.markers !== prev.markers ||
+        state.flags !== prev.flags ||
         state.groups !== prev.groups ||
         state.customCategories !== prev.customCategories ||
         state.imdbUrl !== prev.imdbUrl ||

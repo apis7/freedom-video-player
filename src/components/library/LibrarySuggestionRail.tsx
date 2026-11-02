@@ -80,8 +80,15 @@ export function LibrarySuggestionRail({ refreshToken, familyViewOn, onGroupsChan
 
   return (
     <div className="px-3 py-2 border-b border-fvp-border bg-fvp-bg">
-      <div className="text-[9px] uppercase tracking-wider text-fvp-muted mb-2">
-        Suggested
+      {/* Header: label left, auto-rotate countdown right (a timer, not a
+          button — so it lives up here instead of in the button row). */}
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-[9px] uppercase tracking-wider text-fvp-muted">Suggested</span>
+        {row && (
+          <span title="A new suggestion appears when this fills (every 5 minutes)">
+            <CountdownRing resetAt={rotateAnchor} durationMs={ROTATE_INTERVAL_MS} />
+          </span>
+        )}
       </div>
       {loading && !row && (
         <div className="text-fvp-muted text-[11px]">Picking…</div>
@@ -101,23 +108,37 @@ export function LibrarySuggestionRail({ refreshToken, familyViewOn, onGroupsChan
               cacheKey={row.identity.last_updated_at}
             />
           </button>
-          <div className="min-w-0 flex-1">
-            <div className="text-[11px] font-semibold text-fvp-text leading-tight line-clamp-2">
-              {row.identity.movie_title ??
-                row.file.path.split(/[\\/]/).pop() ??
-                "(untitled)"}
-            </div>
-            {row.identity.movie_year && (
-              <div className="text-[10px] text-fvp-muted">
-                {row.identity.movie_year}
+          <div className="min-w-0 flex-1 flex flex-col">
+            {/* Title + year, with "save for later" as a small icon at the
+                top-right — it acts on the movie, so it sits with the title. */}
+            <div className="flex items-start gap-1">
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-semibold text-fvp-text leading-tight line-clamp-2">
+                  {row.identity.movie_title ??
+                    row.file.path.split(/[\\/]/).pop() ??
+                    "(untitled)"}
+                </div>
+                {row.identity.movie_year && (
+                  <div className="text-[10px] text-fvp-muted">{row.identity.movie_year}</div>
+                )}
               </div>
-            )}
-            <div className="flex items-center gap-1 mt-1.5">
+              <button
+                onClick={() => setAddOpen(true)}
+                className="shrink-0 w-5 h-5 flex items-center justify-center text-[13px] leading-none font-semibold rounded border border-fvp-border text-fvp-muted hover:text-fvp-accent hover:border-fvp-accent"
+                title="Save for later — add to a collection (or create a new one)"
+                aria-label="Add to collection"
+              >
+                +
+              </button>
+            </div>
+            {/* Actions: one tidy row, equal heights, never wraps. */}
+            <div className="flex items-center gap-1 mt-auto pt-1.5 whitespace-nowrap">
               <button
                 onClick={() => void openVideoPath(row.file.path)}
-                className="text-[10px] px-1.5 py-0.5 bg-fvp-accent text-white rounded hover:opacity-90"
+                className="h-6 px-2 text-[10px] font-semibold bg-fvp-accent text-white rounded hover:opacity-90"
+                title="Play this"
               >
-                Play
+                ▶ Play
               </button>
               <button
                 onClick={() => {
@@ -125,10 +146,10 @@ export function LibrarySuggestionRail({ refreshToken, familyViewOn, onGroupsChan
                     .dismissSuggestion(row.identity.id)
                     .then(() => fetchNext("dismiss"));
                 }}
-                className="text-[10px] px-1.5 py-0.5 bg-fvp-bg border border-fvp-border text-fvp-muted hover:text-fvp-text rounded"
-                title="Don't suggest for 7 days"
+                className="h-6 px-2 text-[10px] bg-fvp-bg border border-fvp-border text-fvp-muted hover:text-fvp-text rounded"
+                title="Show another suggestion (don't suggest this one for 7 days)"
               >
-                Next →
+                Next
               </button>
               <button
                 onClick={() => {
@@ -136,24 +157,12 @@ export function LibrarySuggestionRail({ refreshToken, familyViewOn, onGroupsChan
                     .skipSuggestionForMonths(row.identity.id, 3)
                     .then(() => fetchNext("skip-3mo"));
                 }}
-                className="text-[11px] leading-none px-1.5 py-1 bg-fvp-bg border border-fvp-border text-fvp-muted hover:text-fvp-text rounded"
+                className="h-6 w-6 flex items-center justify-center text-[11px] leading-none bg-fvp-bg border border-fvp-border text-fvp-muted hover:text-fvp-text rounded"
                 title="Skip and don't suggest this movie for 3 months"
                 aria-label="Skip this suggestion for 3 months"
               >
                 ⏭
               </button>
-              <button
-                onClick={() => setAddOpen(true)}
-                className="text-[12px] leading-none font-semibold px-1.5 py-1 bg-fvp-bg border border-fvp-border text-fvp-muted hover:text-fvp-accent hover:border-fvp-accent rounded"
-                title="Save for later — add to a collection (or create a new one)"
-                aria-label="Add to collection"
-              >
-                +
-              </button>
-              <CountdownRing
-                resetAt={rotateAnchor}
-                durationMs={ROTATE_INTERVAL_MS}
-              />
             </div>
           </div>
         </div>

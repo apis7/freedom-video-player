@@ -14,6 +14,7 @@ export function snapshotKey(state: AppState): string {
   return JSON.stringify({
     snips: state.snips,
     markers: state.markers,
+    flags: state.flags,
     groups: state.groups,
     customCategories: state.customCategories,
     imdbUrl: state.imdbUrl,
@@ -40,6 +41,7 @@ export const EMPTY_SNAPSHOT: string = (() => {
   return JSON.stringify({
     snips: [],
     markers: [],
+    flags: [],
     groups: [],
     customCategories: [],
     imdbUrl: null,

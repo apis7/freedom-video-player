@@ -40,6 +40,7 @@ export async function addSubtitleFlow(): Promise<void> {
 
   try {
     await subtitlesIpc.add(picked);
+    rememberSubtitle(useAppStore.getState().currentFile!, picked);
     const filename = picked.split(/[\\/]/).pop() ?? picked;
     useAppStore
       .getState()
@@ -49,6 +50,7 @@ export async function addSubtitleFlow(): Promise<void> {
     try {
       const entries = await subtitlesIpc.parseFile(picked);
       useAppStore.setState({ subtitleEntries: entries });
+      entriesFrom = { video: useAppStore.getState().currentFile ?? "", src: picked };
     } catch {
       // Non-fatal — entries just won't show on the timeline.
     }
@@ -118,14 +120,15 @@ export async function refreshTracks(): Promise<void> {
  *  Idempotent — skips when subtitleEntries is already populated
  *  (avoids re-parsing on every refreshSubtitleTracks call). */
 async function parseAndStoreExternal(path: string): Promise<void> {
-  if (useAppStore.getState().subtitleEntries.length > 0) return;
   const videoPath = useAppStore.getState().currentFile;
   if (!videoPath) return;
+  if (entriesAreFrom(videoPath, path)) return;
   try {
     const entries = await subtitlesIpc.parseFile(path);
     // Guard against the file having changed during the async parse.
     if (useAppStore.getState().currentFile !== videoPath) return;
     useAppStore.setState({ subtitleEntries: entries });
+    entriesFrom = { video: videoPath, src: path };
   } catch {
     // Non-fatal — entries just won't show on the timeline.
   }
@@ -138,7 +141,7 @@ async function parseAndStoreExternal(path: string): Promise<void> {
 async function extractAndStoreEmbedded(trackId: number): Promise<void> {
   const videoPath = useAppStore.getState().currentFile;
   if (!videoPath) return;
-  if (useAppStore.getState().subtitleEntries.length > 0) return;
+  if (entriesAreFrom(videoPath, `embedded:${trackId}`)) return;
   if (useAppStore.getState().extractingSubtitles) return; // already running
 
   const showToast = useAppStore.getState().showToast;
@@ -152,6 +155,7 @@ async function extractAndStoreEmbedded(trackId: number): Promise<void> {
     const entries = await subtitlesIpc.extractEmbedded(videoPath, trackId);
     if (useAppStore.getState().currentFile !== videoPath) return;
     useAppStore.setState({ subtitleEntries: entries });
+    entriesFrom = { video: videoPath, src: `embedded:${trackId}` };
     if (entries.length > 0) {
       showToast(
         `Loaded ${entries.length} subtitle entries from embedded track ${trackId}.`,
@@ -170,4 +174,97 @@ async function extractAndStoreEmbedded(trackId: number): Promise<void> {
   } finally {
     useAppStore.setState({ extractingSubtitles: false });
   }
+}
+
+// ── Which subtitles the timeline entries came from ─────────────────────
+//
+// The Creator timeline / AutoSnip read `subtitleEntries`. They used to be
+// parsed only when EMPTY, so switching to another subtitle track left the
+// timeline showing the OLD file's lines. Track the source and re-parse
+// whenever the selected track changes.
+let entriesFrom: { video: string; src: string } | null = null;
+function entriesAreFrom(video: string, src: string): boolean {
+  return (
+    !!entriesFrom &&
+    entriesFrom.video === video &&
+    entriesFrom.src === src &&
+    useAppStore.getState().subtitleEntries.length > 0
+  );
+}
+
+// ── Remembered subtitle choice per video ───────────────────────────────
+
+const CHOICE_KEY = "fvp.subtitleChoice.v1";
+function readChoices(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(CHOICE_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+/** Remember the subtitle file the user picked for this video. */
+export function rememberSubtitle(videoPath: string, subPath: string): void {
+  const all = readChoices();
+  delete all[videoPath];
+  all[videoPath] = subPath;
+  const keys = Object.keys(all);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 500))) delete all[k];
+  try {
+    localStorage.setItem(CHOICE_KEY, JSON.stringify(all));
+  } catch {}
+}
+
+const sameFile = (a: string, b: string) => a.replace(/\//g, "\\").toLowerCase() === b.replace(/\//g, "\\").toLowerCase();
+
+/**
+ * Called once per file open (after libmpv has demuxed). Loads subtitles
+ * automatically:
+ *   1. The subtitle file the user picked for this video before (remembered).
+ *   2. Otherwise, when no track is selected and mpv auto-loaded nothing,
+ *      the best match in the video's folder or a Subs/Subtitles subfolder
+ *      (e.g. "Subs\2 Eng.srt").
+ * Then refreshes the track list + timeline entries.
+ */
+export async function autoLoadSubtitles(videoPath: string): Promise<void> {
+  const { showToast } = useAppStore.getState();
+  const still = () => useAppStore.getState().currentFile === videoPath;
+  try {
+    const tracks = await subtitlesIpc.tracks();
+    const remembered = readChoices()[videoPath];
+    const already = (p: string) => tracks.some((t) => t.external && !!t.external_filename && sameFile(t.external_filename, p));
+
+    let toLoad: string | null = null;
+    let why: "remembered" | "found" = "found";
+    if (remembered) {
+      if (!already(remembered)) {
+        toLoad = remembered;
+        why = "remembered";
+      }
+    } else if (!tracks.some((t) => t.selected) && !tracks.some((t) => t.external)) {
+      const cands = await subtitlesIpc.candidates(videoPath).catch(() => [] as string[]);
+      if (cands.length > 0) toLoad = cands[0]!;
+    }
+    if (toLoad && still()) {
+      try {
+        await subtitlesIpc.add(toLoad);
+        const sep = Math.max(videoPath.lastIndexOf("\\"), videoPath.lastIndexOf("/"));
+        const folder = videoPath.slice(0, sep + 1);
+        const shown = toLoad.startsWith(folder) ? toLoad.slice(folder.length) : toLoad;
+        showToast(
+          why === "remembered"
+            ? `Subtitles: ${shown} (your earlier choice)`
+            : `Subtitles loaded automatically: ${shown} — use the Subtitle menu to change`,
+          "info",
+          4500,
+        );
+      } catch (e) {
+        if (why === "remembered") {
+          showToast(`Couldn't load your saved subtitles (${toLoad}): ${e}`, "warn", 6000);
+        }
+      }
+    }
+  } catch {
+    /* libmpv not ready / no file */
+  }
+  if (still()) await refreshSubtitleTracks();
 }

@@ -1,6 +1,7 @@
 import { useAppStore } from "../state/appStore";
 import { playback, profileIpc } from "../ipc";
 import type { FreeFile } from "../ipc/types";
+import { flagsToDto } from "../ipc/types";
 import { snapshotKey } from "./snapshotKey";
 
 export interface ExportResult {
@@ -112,6 +113,7 @@ async function buildFreeFileFromState(): Promise<
       snips: state.snips,
       groups: state.groups,
       markers: state.markers,
+      flags: flagsToDto(state.flags),
       authorship_history: history,
     },
   };

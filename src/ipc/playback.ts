@@ -29,6 +29,12 @@ export const playback = {
   /** Override video aspect ratio. Pass empty string to clear (use native). */
   setAspectRatio: (value: string) =>
     invoke<void>("set_aspect_ratio", { value }),
+  /** Audio-replace engine: cut a time range of a file to WAV bytes. */
+  extractAudioClip: (path: string, start: number, end: number) =>
+    invoke<ArrayBuffer>("extract_audio_clip", { path, start, end }),
+  /** Duck the movie's audio (dB ≤ 0) without changing the user volume. */
+  setVolumeGain: (db: number) => invoke<void>("set_volume_gain", { db }),
+  audioReplaceLog: (msg: string) => invoke<void>("audio_replace_log", { msg }),
   setVolume: (volume: number) => invoke<void>("set_volume", { volume }),
   setMuted: (muted: boolean) => invoke<void>("set_muted", { muted }),
   setSpeed: (rate: number) => invoke<void>("set_speed", { rate }),

@@ -156,28 +156,38 @@ export function applyAutoSnipMatches(matches: AutoSnipMatch[]): {
   const padAfter = state.autoSnipPadAfterMs;
 
   const newFlags: Flag[] = [];
-  let snipsAdded = 0;
-  // We add snips one-by-one so addSnip can do lane assignment correctly
-  // against the accumulated state.
-  for (const m of matches) {
+  // Build snips first. Hits whose padded ranges touch or overlap (and share
+  // an action type) become ONE snip covering all of them — AutoSnip snips
+  // never encroach on each other. Every flag links to the snip covering it.
+  const built: Snip[] = [];
+  const sorted = [...matches].sort((a, b) => a.start_ms - b.start_ms);
+  for (const m of sorted) {
     let linkedSnipId: string | null = null;
     const action = bucketToAction(m.bucket);
     if (action) {
-      const id =
-        (globalThis.crypto?.randomUUID?.() as string | undefined) ??
-        `snip-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const snip: Snip = {
-        id,
-        start_ms: Math.max(0, m.start_ms - padBefore),
-        end_ms: m.end_ms + padAfter,
-        categories: [m.category],
-        action,
-        group_id: null,
-        note: `AutoSnip: "${m.keyword}" — ${m.text}`,
-      };
-      useAppStore.getState().addSnip(snip);
-      linkedSnipId = id;
-      snipsAdded++;
+      const start = Math.max(0, m.start_ms - padBefore);
+      const end = m.end_ms + padAfter;
+      const prev = [...built].reverse().find((b) => b.action.type === action.type);
+      if (prev && start <= prev.end_ms) {
+        prev.end_ms = Math.max(prev.end_ms, end);
+        if (!prev.categories.includes(m.category)) prev.categories.push(m.category);
+        prev.note = `${prev.note} · "${m.keyword}" — ${m.text}`;
+        linkedSnipId = prev.id;
+      } else {
+        const id =
+          (globalThis.crypto?.randomUUID?.() as string | undefined) ??
+          `snip-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        built.push({
+          id,
+          start_ms: start,
+          end_ms: end,
+          categories: [m.category],
+          action,
+          group_id: null,
+          note: `AutoSnip: "${m.keyword}" — ${m.text}`,
+        });
+        linkedSnipId = id;
+      }
     }
     newFlags.push({
       ms: m.start_ms,
@@ -188,6 +198,10 @@ export function applyAutoSnipMatches(matches: AutoSnipMatch[]): {
       linkedSnipId,
     });
   }
+  // Added one-by-one so addSnip assigns lanes against the accumulated state
+  // (merged snips can still overlap a user's own snips → separate lane).
+  for (const sn of built) useAppStore.getState().addSnip(sn);
+  const snipsAdded = built.length;
   useAppStore.getState().addFlags(newFlags);
   return { flagsAdded: newFlags.length, snipsAdded };
 }

@@ -1,10 +1,12 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { useAppStore } from "../state/appStore";
+import { useAppStore, packLanes } from "../state/appStore";
+import { DEFAULT_CATEGORIES } from "../state/categories";
 import { playback, profileIpc } from "../ipc";
 import { libraryIpc } from "../ipc/library";
+import { flagsFromDto } from "../ipc/types";
 import { loadDraftForFile } from "../hooks/useAutosaveDraft";
 import { hasUnsavedWork, confirmDiscardUnsaved } from "./unsavedWork";
-import { refreshSubtitleTracks } from "./addSubtitleFlow";
+import { autoLoadSubtitles } from "./addSubtitleFlow";
 import { pushRecentFile } from "./recentFiles";
 import { loadBookmarks } from "./bookmarks";
 import { buildQueueForFile } from "./queue";
@@ -63,7 +65,7 @@ export async function openFileFlow(): Promise<void> {
   openInProgress = true;
   try {
     if (hasUnsavedWork()) {
-      if (!confirmDiscardUnsaved("Opening another file")) return;
+      if (!(await confirmDiscardUnsaved("Opening another file"))) return;
     }
 
     const selected = await open({
@@ -346,7 +348,9 @@ export async function openVideoPath(
     // demux, then snapshot what's there.
     setTimeout(() => {
       if (useAppStore.getState().currentFile === selected) {
-        void refreshSubtitleTracks();
+        // Remembered / discovered subtitles (incl. Subs\ subfolders), then
+        // refresh the track list + timeline entries.
+        void autoLoadSubtitles(selected);
       }
     }, 1500);
 
@@ -422,6 +426,17 @@ export async function openVideoPath(
   }
 }
 
+function mergeCustomCategories(
+  draft: import("../hooks/useAutosaveDraft").DraftFile,
+): string[] {
+  const out = [...useAppStore.getState().customCategories];
+  const used = [...draft.customCategories, ...draft.snips.flatMap((s) => s.categories)];
+  for (const c of used) {
+    if (!DEFAULT_CATEGORIES.includes(c) && !out.includes(c)) out.push(c);
+  }
+  return out;
+}
+
 /** Apply a loaded draft to the store, warning if any snip extends past
  *  the current video's duration (likely a fingerprint mismatch). */
 function applyDraft(
@@ -440,8 +455,11 @@ function applyDraft(
   useAppStore.setState({
     snips: draft.snips,
     markers: draft.markers,
-    snipLanes: draft.snipLanes,
-    customCategories: draft.customCategories,
+    flags: flagsFromDto(draft.freeFile?.payload.flags),
+    // Autosave files don't store lanes — repack so snips never stack on
+    // one lane. Custom categories are global settings: merge, don't wipe.
+    snipLanes: packLanes(draft.snips, draft.snipLanes),
+    customCategories: mergeCustomCategories(draft),
     groups,
     imdbUrl,
     authorshipHistory,

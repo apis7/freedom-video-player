@@ -7,6 +7,7 @@ import {
   defaultFilenameFor,
 } from "../utils/exportProfile";
 import { profileIpc } from "../ipc";
+import { askConfirm } from "../utils/confirmDialog";
 
 interface ExportProfileModalProps {
   /** Pre-fill the filename input. Pass the video's stem (e.g. "Movie") for
@@ -70,9 +71,9 @@ export function ExportProfileModal({
   }, [currentFile, name]);
 
   const dirty = name !== defaultName;
-  const tryClose = () => {
+  const tryClose = async () => {
     if (busy) return;
-    if (dirty && !window.confirm("Discard this export and close?")) return;
+    if (dirty && !await askConfirm("Discard this export and close?")) return;
     onCancel();
   };
 
@@ -80,7 +81,7 @@ export function ExportProfileModal({
     if (busy) return;
     if (overwriteTarget) {
       if (
-        !window.confirm(
+        !await askConfirm(
           `A profile already exists at:\n${overwriteTarget}\n\nOverwrite it?`,
         )
       ) {

@@ -30,4 +30,6 @@ export const subtitlesIpc = {
     invoke<SubtitleEntry[]>("parse_subtitle_file", { path }),
   extractEmbedded: (videoPath: string, trackId: number) =>
     invoke<SubtitleEntry[]>("extract_embedded_subtitle", { videoPath, trackId }),
+  /** Ranked subtitle files for a video (its folder + Subs/Subtitles subfolders). */
+  candidates: (videoPath: string) => invoke<string[]>("subtitle_candidates", { videoPath }),
 };

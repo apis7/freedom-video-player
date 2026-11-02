@@ -12,6 +12,7 @@ import {
   type TmdbMovieDetails,
 } from "../ipc/types";
 import { buildSnipSummary } from "../utils/snipSummary";
+import { revealFileInExplorer } from "../utils/revealFile";
 import { TmdbAutoFillModal } from "./TmdbAutoFillModal";
 
 interface Props {
@@ -120,7 +121,26 @@ function FileInfoSection() {
   return (
     <section className="pt-4 border-t border-fvp-border">
       <div className="text-[10px] uppercase tracking-wider text-fvp-muted mb-2">File Info</div>
-      <Row k="File name" v={name} mono />
+      <Row
+        k="File name"
+        v={
+          <span className="inline-flex items-start gap-2">
+            <span className="break-all">{name}</span>
+            <button
+              onClick={() => revealFileInExplorer(path)}
+              title="Show file in Explorer"
+              aria-label="Show file in Explorer"
+              className="shrink-0 p-0.5 rounded border border-fvp-border text-fvp-muted hover:text-fvp-accent hover:border-fvp-accent font-sans"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
+                <path d="M1.5 4a1 1 0 0 1 1-1h3.2l1.5 1.5h6.3a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" />
+                <path d="M8 7.5v3M6.5 9 8 10.5 9.5 9" strokeLinecap="round" />
+              </svg>
+            </button>
+          </span>
+        }
+        mono
+      />
       <Row k="Folder" v={folder || "—"} mono />
       <Row
         k="Dimensions"

@@ -7,12 +7,11 @@ import type { Snip } from "../ipc/types";
  * Engages the libmpv lavfi-complex overlay for **Remove-Dialogue** and
  * **Audio-Blur** snips.
  *
- * Background — what's enabled vs. what's not (v1):
- *   - **audio_replace** is currently a Skip fallback (the apply engine
- *     jumps past the snip). The PTS-alignment problem in our original
- *     amix design isn't solved yet; until it is, audio_replace snips
- *     don't engage the overlay. THIS HOOK SKIPS PROFILES WHOSE SNIPS
- *     INCLUDE audio_replace so we don't ship a half-working graph.
+ * Background:
+ *   - **audio_replace** is NOT handled here — it plays as pre-rendered
+ *     clips via the audio-replace engine (utils/audioReplaceEngine.ts).
+ *     (The old in-graph asplit/amix design couldn't do "after" sources
+ *     and broke on seeks; it also used to disable this whole hook.)
  *   - **mute_dialogue / audio_blur** DO work — they derive entirely
  *     from the main audio stream with no shifted PTS. Backend
  *     audio_filter::build produces a graph that gates the main
@@ -100,7 +99,6 @@ function withReloadMask<T>(fn: () => Promise<T>, holdMs = 700): Promise<T> {
 }
 
 async function applyOrClear(snips: Snip[], durationSec: number): Promise<void> {
-  const hasAudioReplace = snips.some((s) => s.action.type === "audio_replace");
   const hasEffect = snips.some(
     (s) =>
       s.action.type === "mute_dialogue" ||
@@ -113,20 +111,9 @@ async function applyOrClear(snips: Snip[], durationSec: number): Promise<void> {
       s.action.type === "crop_video",
   );
 
-  // V1 limitation: if a profile mixes audio_replace WITH mute/blur,
-  // the audio_replace path wins on the backend (and is currently a
-  // Skip fallback). Don't engage the overlay at all in that case —
-  // engine's silence fallback handles the mute/blur snips.
-  if (hasAudioReplace) {
-    try {
-      await withReloadMask(() => playback.clearAudioOverlay());
-    } catch {
-      /* swallow */
-    }
-    useAppStore.setState({ audioOverlayActive: false });
-    return;
-  }
-
+  // Audio-replace snips are NOT part of this graph any more (they play via
+  // the audio-replace engine), so they no longer block Remove-Dialogue /
+  // Audio-Blur / Crop snips in the same profile. Only effect snips matter.
   if (!hasEffect) {
     try {
       await withReloadMask(() => playback.clearAudioOverlay());

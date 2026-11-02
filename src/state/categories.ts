@@ -9,6 +9,7 @@
  */
 export const DEFAULT_CATEGORIES = [
   "language",
+  "blasphemy",
   "sex",
   "violence",
   "boring",
@@ -18,6 +19,7 @@ export const DEFAULT_CATEGORIES = [
 
 export const CATEGORY_COLOR: Record<string, string> = {
   language: "#4f8cff",
+  blasphemy: "#2bb3a8",
   sex: "#f85149",
   violence: "#d29922",
   boring: "#8a8f9c",

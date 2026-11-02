@@ -185,7 +185,9 @@ export function ParentsGuideModal({ onClose }: { onClose: () => void }) {
           )}
           {load.state === "fetching" && (
             <div className="text-fvp-muted py-10 text-center">
-              Loading IMDb&apos;s parents guide ({load.tt}) in a hidden browser window — usually 5–15 seconds…
+              Loading IMDb&apos;s parents guide ({load.tt}) in a background browser window — usually 5–15
+              seconds. The first time in a while, IMDb runs a quick browser check first, so it can take up to
+              about a minute (FVP retries automatically).
             </div>
           )}
           {load.state === "error" && (

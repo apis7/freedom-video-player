@@ -68,6 +68,11 @@ fn run(db: LibraryDb) {
             continue;
         };
         let p = PathBuf::from(&path);
+        // Offline share: don't block ~20 s on the SMB timeout, back off.
+        if !crate::net_share::reachable(&path) {
+            std::thread::sleep(IDLE_DELAY);
+            continue;
+        }
         let layout = if p.is_file() {
             stereo::detect(&p).layout
         } else {

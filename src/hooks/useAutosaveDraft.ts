@@ -3,6 +3,7 @@ import { useAppStore } from "../state/appStore";
 import { profileIpc } from "../ipc";
 import type { Marker, HistorySnapshot } from "../state/types";
 import type { Snip, FreeFile, Fingerprint } from "../ipc/types";
+import { flagsToDto } from "../ipc/types";
 import { appendAuthorshipEvent } from "../utils/authorship";
 
 const DEBOUNCE_MS = 500;
@@ -72,6 +73,7 @@ export function useAutosaveDraft() {
       const changed =
         state.snips !== prev.snips ||
         state.markers !== prev.markers ||
+        state.flags !== prev.flags ||
         state.snipLanes !== prev.snipLanes ||
         state.customCategories !== prev.customCategories ||
         state.groups !== prev.groups ||
@@ -133,6 +135,7 @@ export function useAutosaveDraft() {
           snips: state.snips,
           groups: state.groups,
           markers: state.markers,
+          flags: flagsToDto(state.flags),
           authorship_history: history,
         },
       };

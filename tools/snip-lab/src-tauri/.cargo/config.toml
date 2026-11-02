@@ -1,0 +1,3 @@
+# Reuse FVP's vendored libmpv (headers + import lib + DLL).
+[env]
+MPV_SOURCE = { value = "../../../src-tauri/vendor/libmpv", relative = true }

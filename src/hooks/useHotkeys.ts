@@ -6,7 +6,9 @@ import { playback, subtitlesIpc } from "../ipc";
 import { openFileFlow } from "../utils/openFileFlow";
 import { queueNext, queuePrev } from "../utils/queue";
 import { markUserNavigation } from "../utils/navGuard";
+import { fmtClock, jumpToSnip } from "../utils/jumpToSnip";
 import { matchesHotkey } from "../state/hotkeys";
+import { askConfirm } from "../utils/confirmDialog";
 
 const VOL_STEP = 5;
 const SEEK_SMALL = 5;
@@ -157,9 +159,7 @@ export function useHotkeys() {
           }
         }
         const target = uncategorized[nextIdx]!;
-        state.selectSnip(target.id);
-        markUserNavigation();
-        void playback.seek(target.start_ms / 1000);
+        jumpToSnip(target, `Uncategorized snip ${nextIdx + 1} of ${uncategorized.length} at ${fmtClock(target.start_ms)}`);
         return;
       }
 
@@ -424,7 +424,7 @@ export function useHotkeys() {
         const ids = state.selectedSnipIds;
         if (
           ids.length > 10 &&
-          !window.confirm(`Delete ${ids.length} selected snips?\n\nYou can undo with Ctrl+Z.`)
+          !await askConfirm(`Delete ${ids.length} selected snips?\n\nYou can undo with Ctrl+Z.`)
         ) {
           return;
         }
@@ -517,25 +517,42 @@ export function useHotkeys() {
           return;
         }
       }
-      // Creator-mode marker jumps.
-      if (state.mode === "creator" && state.currentFile && state.markers.length > 0) {
-        if (matchesHotkey("marker-prev", e, hk)) {
+      // Creator-mode snip jumps ({ / }): playhead to the snip's start and
+      // select it, so Enter previews it right away.
+      if (state.mode === "creator" && state.currentFile) {
+        const isPrev = matchesHotkey("snip-prev", e, hk);
+        if (isPrev || matchesHotkey("snip-next", e, hk)) {
           e.preventDefault();
           const pos = state.position * 1000;
-          const prev = [...state.markers].reverse().find((m) => m.ms < pos - 100);
-          if (prev) {
-            markUserNavigation();
-            void playback.seek(prev.ms / 1000);
+          const sorted = [...state.snips].sort((a, b) => a.start_ms - b.start_ms);
+          const target = isPrev
+            ? [...sorted].reverse().find((s) => s.start_ms < pos - 100)
+            : sorted.find((s) => s.start_ms > pos + 100);
+          if (target) {
+            jumpToSnip(target);
+          } else {
+            state.showToast(isPrev ? "No earlier snip." : "No later snip.", "info", 1200);
           }
           return;
         }
-        if (matchesHotkey("marker-next", e, hk)) {
+      }
+      // Creator-mode marker + flag jumps ([ / ]) — same stops as Tab.
+      if (state.mode === "creator" && state.currentFile) {
+        const isPrev = matchesHotkey("marker-prev", e, hk);
+        if (isPrev || matchesHotkey("marker-next", e, hk)) {
           e.preventDefault();
           const pos = state.position * 1000;
-          const next = state.markers.find((m) => m.ms > pos + 100);
-          if (next) {
+          const stops = [...state.markers.map((m) => m.ms), ...state.flags.map((f) => f.ms)].sort(
+            (a, b) => a - b,
+          );
+          const target = isPrev
+            ? [...stops].reverse().find((ms) => ms < pos - 100)
+            : stops.find((ms) => ms > pos + 100);
+          if (target !== undefined) {
             markUserNavigation();
-            void playback.seek(next.ms / 1000);
+            void playback.seek(target / 1000);
+          } else if (stops.length === 0) {
+            state.showToast("No markers or flags yet (B drops a marker).", "info", 1800);
           }
           return;
         }

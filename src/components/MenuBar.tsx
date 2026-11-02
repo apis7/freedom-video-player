@@ -4,7 +4,7 @@ import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { playerController } from "../controller/playerController";
 import { openFileFlow } from "../utils/openFileFlow";
 import { actlog } from "../utils/actlog";
-import { addSubtitleFlow, refreshSubtitleTracks, refreshTracks } from "../utils/addSubtitleFlow";
+import { addSubtitleFlow, refreshSubtitleTracks, refreshTracks, rememberSubtitle } from "../utils/addSubtitleFlow";
 import { subtitlesIpc, tracksIpc, playback } from "../ipc";
 import * as adj from "../controller/playerAdjust";
 import { queueNext, queuePrev } from "../utils/queue";
@@ -594,7 +594,12 @@ function buildItemsFor(menu: string): MenuItem[] {
             onClick: () =>
               subtitlesIpc
                 .setTrack(t.id)
-                .then(() => refreshSubtitleTracks())
+                .then(() => {
+                  // Remember an external-file pick for next time this video opens.
+                  const cf = useAppStore.getState().currentFile;
+                  if (cf && t.external && t.external_filename) rememberSubtitle(cf, t.external_filename);
+                  return refreshSubtitleTracks();
+                })
                 .catch((err) =>
                   useAppStore.getState().showToast(`Set sub failed: ${err}`, "error"),
                 ),

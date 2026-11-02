@@ -16,6 +16,7 @@ import {
 } from "./dragKinds";
 import { diag } from "../../utils/uiErrorReporter";
 import { SmartTmdbReviewModal } from "./SmartTmdbReviewModal";
+import { askConfirm } from "../../utils/confirmDialog";
 
 export interface ActiveScope {
   kind: "all" | "collection" | "series";
@@ -210,7 +211,7 @@ export function CollectionsSeriesPanel({
   // ── Delete flow (with confirmation modal) ───────────────────────
   const deleteCollection = async (c: CollectionRow) => {
     if (
-      !window.confirm(
+      !await askConfirm(
         `Delete collection "${c.name}"?\n\nMovies stay in the library — only the collection grouping is removed.`,
       )
     )
@@ -228,7 +229,7 @@ export function CollectionsSeriesPanel({
   };
   const deleteSeries = async (s: SeriesRow) => {
     if (
-      !window.confirm(
+      !await askConfirm(
         `Delete series "${s.name}"?\n\nMovies stay in the library (they'll reappear in All Movies) — only the series grouping is removed.`,
       )
     )

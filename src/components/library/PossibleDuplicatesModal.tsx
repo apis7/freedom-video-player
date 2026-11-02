@@ -4,6 +4,7 @@ import { libraryIpc, type FuzzyDupPair, type LibraryRow } from "../../ipc/librar
 import { LibraryPoster } from "./LibraryPoster";
 import { displayTitle } from "./titleDisplay";
 import { formatBytes } from "./libraryFormat";
+import { askConfirm } from "../../utils/confirmDialog";
 
 interface Props {
   pairs: FuzzyDupPair[];
@@ -190,7 +191,7 @@ function CompareSide({
   }, [row.file.id]);
 
   const removeFromLibrary = async () => {
-    if (!window.confirm(`Remove "${displayTitle(row)}" from library?\nFile stays on disk.`))
+    if (!await askConfirm(`Remove "${displayTitle(row)}" from library?\nFile stays on disk.`))
       return;
     setBusy(true);
     try {
@@ -206,7 +207,7 @@ function CompareSide({
 
   const deleteFromDisk = async () => {
     if (
-      !window.confirm(
+      !await askConfirm(
         `Delete "${displayTitle(row)}" from disk?\nThis sends the file to the Recycle Bin (or permanently deletes if it's on a network share).`,
       )
     )

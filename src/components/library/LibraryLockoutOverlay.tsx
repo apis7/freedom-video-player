@@ -13,6 +13,7 @@ import {
   subscribeHostState,
   type HomeFolderDiagnosis,
 } from "../../ipc/library";
+import { askConfirm } from "../../utils/confirmDialog";
 
 const AUTO_REFRESH_MS = 120_000; // 2 minutes per directive
 
@@ -158,7 +159,7 @@ export function LibraryLockoutOverlay({
   const body = diagnosis?.summary ?? null;
 
   const switchToHost = async () => {
-    if (!window.confirm(
+    if (!await askConfirm(
       "Switch this device to Library Host mode?\n\n" +
         "This device will become the source of truth for the library DB. " +
         "Other devices on your network can then connect to it as Clients " +
@@ -179,7 +180,7 @@ export function LibraryLockoutOverlay({
   };
 
   const switchToSync = async () => {
-    if (!window.confirm(
+    if (!await askConfirm(
       "Switch this device to Sync mode?\n\n" +
         "Your library DB will live LOCALLY on this device, and mirror to " +
         "the home folder on your NAS every 5 minutes. Other devices that " +

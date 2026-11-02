@@ -5,6 +5,7 @@ import { TitleBar } from "./components/TitleBar";
 import { MenuBar } from "./components/MenuBar";
 import { StatusBar } from "./components/StatusBar";
 import { CheatsheetOverlay } from "./components/CheatsheetOverlay";
+import { HotkeyTourHost } from "./components/HotkeyTour";
 import { ToastOverlay } from "./components/Toast";
 import { BulkProgressBar } from "./components/BulkProgressBar";
 import { FullscreenTransitionIndicator } from "./components/FullscreenTransitionIndicator";
@@ -24,6 +25,7 @@ import { useMpvEventBridge } from "./hooks/useMpvEventBridge";
 import { useAutosaveDraft } from "./hooks/useAutosaveDraft";
 import { useLibraryMetadataPrefill } from "./hooks/useLibraryMetadataPrefill";
 import { useAudioReplaceOverlay } from "./hooks/useAudioReplaceOverlay";
+import { useAudioReplaceEngine } from "./hooks/useAudioReplaceEngine";
 import { useDimensionsProbe } from "./hooks/useDimensionsProbe";
 import { useFileDropTarget } from "./hooks/useFileDropTarget";
 import { useWindowStatePersist } from "./hooks/useWindowStatePersist";
@@ -53,6 +55,7 @@ export function App() {
   useHotkeys();
   useProfileApplication();
   useAudioReplaceOverlay();
+  useAudioReplaceEngine();
   useAutosaveDraft();
   useLibraryMetadataPrefill();
   useFileDropTarget();
@@ -202,12 +205,13 @@ export function App() {
           if (!hasUnsavedWork()) return; // wrapper destroys normally
           // Unsaved work — ask. If user cancels, keep window open.
           event.preventDefault();
-          if (confirmDiscardUnsaved("Closing the app")) {
+          void confirmDiscardUnsaved("Closing the app").then((ok) => {
+            if (!ok) return;
             void win.destroy().catch((err) => {
               // eslint-disable-next-line no-console
               console.error("destroy failed:", err);
             });
-          }
+          });
         } catch (err) {
           // eslint-disable-next-line no-console
           console.error("close-guard error, allowing close:", err);
@@ -248,6 +252,7 @@ export function App() {
       </main>
       {showStatusBar && <StatusBar />}
       <CheatsheetOverlay />
+      <HotkeyTourHost />
       <ToastOverlay />
       <BulkProgressBar />
       <FullscreenTransitionIndicator />

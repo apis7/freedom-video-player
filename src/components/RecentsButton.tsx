@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { getRecentEntries, type RecentEntry } from "../utils/recentFiles";
+import { getRecentEntries, type RecentEntry, type RecentsList } from "../utils/recentFiles";
 import { openVideoPath } from "../utils/openFileFlow";
 
-const MAX_AGE_DAYS = 10;
 const MAX_ENTRIES = 5;
+
+/** Per-list settings: how far back to look, and how to open an entry. */
+const CONFIG: Record<RecentsList, { days: number; ageText: string; verb: string }> = {
+  player: { days: 10, ageText: "10 days", verb: "played" },
+  creator: { days: 90, ageText: "3 months", verb: "edited in the Profile Creator" },
+};
 
 function basename(p: string): string {
   return p.split(/[\\/]/).pop() ?? p;
@@ -16,16 +21,20 @@ function ago(ts: number): string {
   const hrs = Math.round(mins / 60);
   if (hrs < 24) return `${hrs} hr ago`;
   const days = Math.round(hrs / 24);
-  return days === 1 ? "yesterday" : `${days} days ago`;
+  if (days === 1) return "yesterday";
+  if (days < 14) return `${days} days ago`;
+  const weeks = Math.round(days / 7);
+  return weeks < 9 ? `${weeks} weeks ago` : `${Math.round(days / 30)} months ago`;
 }
 
-/** "Recents" button for the empty Player screen: lists up to 5 files
- *  played in the last 10 days; clicking one opens it. */
-export function RecentsButton() {
+/** "Recents" button for an empty screen: up to 5 recent files from the
+ *  given list. Player: last 10 days, opens in the Player. Creator: last
+ *  3 months, opens in the Profile Creator (paused). */
+export function RecentsButton({ list = "player" }: { list?: RecentsList }) {
+  const cfg = CONFIG[list];
+  const load = () => getRecentEntries(cfg.days, MAX_ENTRIES, list);
   const [open, setOpen] = useState(false);
-  const [entries, setEntries] = useState<RecentEntry[]>(() =>
-    getRecentEntries(MAX_AGE_DAYS, MAX_ENTRIES),
-  );
+  const [entries, setEntries] = useState<RecentEntry[]>(load);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -51,11 +60,11 @@ export function RecentsButton() {
       <button
         disabled={empty}
         onClick={() => {
-          setEntries(getRecentEntries(MAX_AGE_DAYS, MAX_ENTRIES));
+          setEntries(load());
           setOpen((o) => !o);
         }}
         className="px-4 py-2 text-sm rounded border border-fvp-border text-fvp-text hover:bg-white/5 disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent"
-        title={empty ? `Nothing played in the last ${MAX_AGE_DAYS} days` : "Recently played"}
+        title={empty ? `Nothing ${cfg.verb} in the last ${cfg.ageText}` : `Recently ${cfg.verb}`}
       >
         Recents {open ? "▴" : "▾"}
       </button>
@@ -66,7 +75,10 @@ export function RecentsButton() {
               key={e.path}
               onClick={() => {
                 setOpen(false);
-                void openVideoPath(e.path);
+                void openVideoPath(
+                  e.path,
+                  list === "creator" ? { targetMode: "creator", autoPlay: false } : {},
+                );
               }}
               title={e.path}
               className="w-full px-3 py-2 flex items-baseline gap-3 hover:bg-white/10 text-left"

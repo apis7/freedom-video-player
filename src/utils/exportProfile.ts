@@ -1,4 +1,5 @@
 import { useAppStore } from "../state/appStore";
+import { withAutoActive } from "./profileMatches";
 import { playback, profileIpc } from "../ipc";
 import type { FreeFile } from "../ipc/types";
 import { flagsToDto } from "../ipc/types";
@@ -114,6 +115,8 @@ async function buildFreeFileFromState(): Promise<
       groups: state.groups,
       markers: state.markers,
       flags: flagsToDto(state.flags),
+      work_stop_ms: state.workStopMs,
+      completed_at: state.completedAt,
       authorship_history: history,
     },
   };
@@ -132,10 +135,7 @@ async function applyPostSaveSideEffects(savePath: string): Promise<void> {
   if (!state.currentFile) return;
   try {
     const matches = await profileIpc.scanFolderForProfiles(state.currentFile);
-    const detected = matches.map((m) => ({
-      ...m,
-      active: m.score.quality === "exact",
-    }));
+    const detected = withAutoActive(matches);
     useAppStore.setState({ detectedProfiles: detected });
   } catch {
     // Non-fatal — save succeeded.

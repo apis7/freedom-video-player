@@ -15,6 +15,15 @@ pub async fn tmdb_search(query: String) -> Result<Vec<TmdbSearchResult>, String>
         .map_err(|e| format!("tmdb search join: {e}"))?
 }
 
+/// Manual-picker search: title (up to 20 hits), "Title 2012" year filter,
+/// or a pasted TMDb / IMDb link or id.
+#[tauri::command]
+pub async fn tmdb_search_picker(query: String) -> Result<Vec<TmdbSearchResult>, String> {
+    tauri::async_runtime::spawn_blocking(move || tmdb::search_picker(&query))
+        .await
+        .map_err(|e| format!("tmdb search join: {e}"))?
+}
+
 #[tauri::command]
 pub async fn tmdb_movie_details(tmdb_id: u32) -> Result<TmdbMovieDetails, String> {
     tauri::async_runtime::spawn_blocking(move || tmdb::details(tmdb_id))

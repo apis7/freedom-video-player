@@ -19,10 +19,11 @@
  * AB-off there is the expected state, not a safety concern.
  */
 import { useAppStore } from "../state/appStore";
+import { bestProfileMatch } from "./profileMatches";
 
 const REOPEN_GUARD_MS = 1000;
 
-export function evaluateSafetyBanner(): void {
+export function evaluateSafetyBanner(opts: { afterScan?: boolean } = {}): void {
   const s = useAppStore.getState();
 
   // Only Player Mode. (Library/Settings the user isn't watching;
@@ -30,22 +31,31 @@ export function evaluateSafetyBanner(): void {
   if (s.mode !== "player") return;
   if (!s.currentFile) return;
 
-  // If a banner is already visible (within its 15s lifespan), don't
-  // re-trigger. Lets the user dismiss it once during an open + play
-  // sequence without it popping back up.
-  if (s.safetyBanner) {
-    const age = Date.now() - s.safetyBanner.shownAt;
-    if (age < 15_000 + REOPEN_GUARD_MS) return;
-  }
+  // Profile scan still running (slow on a NAS) — we can't know yet.
+  // The scan calls us with afterScan when it finishes.
+  if (s.profileScanPending && !opts.afterScan) return;
 
   // Are snips currently being applied to playback?
   const hasActiveProfile = s.detectedProfiles.some((p) => p.active);
   const snipsApplied = hasActiveProfile && s.abToggleOn;
-  if (snipsApplied) return; // All good — no banner.
+  if (snipsApplied) {
+    // All good. Clear any banner that was based on stale info.
+    if (s.safetyBanner) useAppStore.setState({ safetyBanner: null });
+    return;
+  }
 
   // Determine which banner to show.
   const hasDetectedProfile = s.detectedProfiles.length > 0;
   const kind = hasDetectedProfile ? "inactive-profile" : "no-profile";
+
+  // If a banner is already visible (within its 15s lifespan), don't
+  // re-trigger. Lets the user dismiss it once during an open + play
+  // sequence without it popping back up. (A banner of the WRONG kind
+  // is replaced.)
+  if (s.safetyBanner && s.safetyBanner.kind === kind) {
+    const age = Date.now() - s.safetyBanner.shownAt;
+    if (age < 15_000 + REOPEN_GUARD_MS) return;
+  }
 
   useAppStore.setState({
     safetyBanner: { kind, shownAt: Date.now() },
@@ -70,7 +80,8 @@ export function activateDetectedProfile(): void {
   // Activate the first / highest-quality detected profile (scanner
   // returns sorted best-match first). Leave any that were already
   // active alone.
-  const next = detected.map((p, i) => ({ ...p, active: p.active || i === 0 }));
+  const best = bestProfileMatch(detected);
+  const next = detected.map((p) => ({ ...p, active: p.active || p === best }));
   useAppStore.setState({
     detectedProfiles: next,
     abToggleOn: true,

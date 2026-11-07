@@ -47,6 +47,7 @@ export function ExportProfileModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [overwriteTarget, setOverwriteTarget] = useState<string | null>(null);
+  const [remember, setRemember] = useState(false);
 
   useEffect(() => {
     inc();
@@ -79,20 +80,19 @@ export function ExportProfileModal({
 
   const handleSave = async () => {
     if (busy) return;
-    if (overwriteTarget) {
-      if (
-        !await askConfirm(
-          `A profile already exists at:\n${overwriteTarget}\n\nOverwrite it?`,
-        )
-      ) {
-        return;
-      }
-    }
+    // This modal IS the overwrite confirmation (warning + "Overwrite"
+    // button) — no second dialog.
     setBusy(true);
     setError(null);
     const result = await exportCurrentProfile(name);
     setBusy(false);
     if (result.ok && result.path) {
+      if (remember && currentFile) {
+        const st = useAppStore.getState();
+        useAppStore.setState({
+          rememberedSaveTargets: { ...st.rememberedSaveTargets, [currentFile]: result.path },
+        });
+      }
       onSuccess(result.path);
     } else {
       setError(result.error ?? "Export failed.");
@@ -161,6 +161,17 @@ export function ExportProfileModal({
             <div className="text-fvp-warn">
               ⚠ A file with this name already exists — saving will overwrite it (a backup is kept).
             </div>
+          )}
+          {overwriteTarget && (
+            <label className="flex items-center gap-2 pt-1 text-fvp-text cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={remember}
+                onChange={(e) => setRemember(e.target.checked)}
+                className="accent-fvp-accent"
+              />
+              Remember my choice for this profile — Ctrl+S overwrites it without asking
+            </label>
           )}
         </div>
 

@@ -598,6 +598,7 @@ pub fn run() {
             commands::autosnip::subtitle_candidates,
             commands::autosnip::open_external_url,
             commands::tmdb::tmdb_search,
+            commands::tmdb::tmdb_search_picker,
             commands::tmdb::tmdb_movie_details,
             commands::tmdb::tmdb_tv_search,
             commands::tmdb::tmdb_tv_season,

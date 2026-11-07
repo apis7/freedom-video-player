@@ -22,6 +22,10 @@ export interface TmdbTvSeasonEpisode {
 export const tmdbIpc = {
   search: (query: string) =>
     invoke<TmdbSearchResult[]>("tmdb_search", { query }),
+  /** Manual pickers: up to 20 hits; also accepts "Title 2012" (year
+   *  filter) or a pasted TMDb / IMDb link or id. */
+  searchPicker: (query: string) =>
+    invoke<TmdbSearchResult[]>("tmdb_search_picker", { query }),
   details: (tmdbId: number) =>
     invoke<TmdbMovieDetails>("tmdb_movie_details", { tmdbId }),
   tvSearch: (query: string) =>

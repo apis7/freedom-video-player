@@ -7,6 +7,7 @@ import { StatusBar } from "./components/StatusBar";
 import { CheatsheetOverlay } from "./components/CheatsheetOverlay";
 import { HotkeyTourHost } from "./components/HotkeyTour";
 import { ToastOverlay } from "./components/Toast";
+import { DialogHost } from "./components/DialogHost";
 import { BulkProgressBar } from "./components/BulkProgressBar";
 import { FullscreenTransitionIndicator } from "./components/FullscreenTransitionIndicator";
 import { LoadTimeoutModal } from "./components/LoadTimeoutModal";
@@ -254,6 +255,7 @@ export function App() {
       <CheatsheetOverlay />
       <HotkeyTourHost />
       <ToastOverlay />
+      <DialogHost />
       <BulkProgressBar />
       <FullscreenTransitionIndicator />
       <LoadTimeoutModal />

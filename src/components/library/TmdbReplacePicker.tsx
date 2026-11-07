@@ -3,6 +3,7 @@ import { useAppStore } from "../../state/appStore";
 import { tmdbIpc } from "../../ipc/tmdb";
 import { libraryIpc } from "../../ipc/library";
 import type { TmdbSearchResult } from "../../ipc/types";
+import { TmdbManualHint } from "../TmdbManualHint";
 
 const SEARCH_DEBOUNCE_MS = 600;
 
@@ -75,7 +76,7 @@ export function TmdbReplacePicker({ identityId, initialQuery, onResolved }: Prop
     setBusy(true);
     setErr(null);
     try {
-      setResults(await tmdbIpc.search(q));
+      setResults(await tmdbIpc.searchPicker(q));
     } catch (e) {
       setErr(`${e}`);
       setResults([]);
@@ -150,10 +151,11 @@ export function TmdbReplacePicker({ identityId, initialQuery, onResolved }: Prop
                   onResolved();
                 }
               }}
-              placeholder="Search TMDb…"
+              placeholder="Title, Title 2012, or paste a TMDb / IMDb link…"
               className="w-full bg-fvp-bg border border-fvp-border focus:border-fvp-accent rounded pl-8 pr-2 py-1.5 text-sm text-fvp-text outline-none"
             />
           </div>
+          <TmdbManualHint query={query} />
         </header>
 
         <div className="overflow-y-auto px-2 py-2 flex-1">
@@ -167,7 +169,8 @@ export function TmdbReplacePicker({ identityId, initialQuery, onResolved }: Prop
           )}
           {!busy && results.length === 0 && !err && query.trim() && (
             <div className="text-[11px] text-fvp-muted text-center py-6">
-              No matches.
+              No matches. Try adding the year (e.g. “No 2012”), or use “Find it
+              on Google” above and paste the TMDb link.
             </div>
           )}
           {results.map((r) => (

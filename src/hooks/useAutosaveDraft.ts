@@ -74,6 +74,8 @@ export function useAutosaveDraft() {
         state.snips !== prev.snips ||
         state.markers !== prev.markers ||
         state.flags !== prev.flags ||
+        state.workStopMs !== prev.workStopMs ||
+        state.completedAt !== prev.completedAt ||
         state.snipLanes !== prev.snipLanes ||
         state.customCategories !== prev.customCategories ||
         state.groups !== prev.groups ||
@@ -136,6 +138,8 @@ export function useAutosaveDraft() {
           groups: state.groups,
           markers: state.markers,
           flags: flagsToDto(state.flags),
+          work_stop_ms: state.workStopMs,
+          completed_at: state.completedAt,
           authorship_history: history,
         },
       };

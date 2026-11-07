@@ -35,6 +35,7 @@ export function LoadTimeoutModal() {
       loadingTimedOut: false,
       currentFile: null,
       detectedProfiles: [],
+      profileScanPending: false,
     });
   };
 

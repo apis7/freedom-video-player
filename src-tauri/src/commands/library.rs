@@ -733,7 +733,8 @@ pub fn get_row_core(
             i.maps_unfiltered_tier, i.maps_unfiltered_summary,
             f.has_subtitle,
             i.is_3d,
-            i.is_extended
+            i.is_extended,
+            i.is_documentary
          FROM library_files f
          JOIN library_identities i ON i.id = f.identity_id
          WHERE f.id = ?1",
@@ -785,11 +786,12 @@ pub fn library_set_flags(
     non_family_friendly: Option<bool>,
     is_3d: Option<bool>,
     is_extended: Option<bool>,
+    is_documentary: Option<bool>,
 ) -> Result<(), String> {
     crate::log!(
         "library",
-        "set_flags id={identity_id} no_profile_necessary={:?} priority_for_profile={:?} non_family_friendly={:?} is_3d={:?} is_extended={:?}",
-        no_profile_necessary, priority_for_profile, non_family_friendly, is_3d, is_extended
+        "set_flags id={identity_id} no_profile_necessary={:?} priority_for_profile={:?} non_family_friendly={:?} is_3d={:?} is_extended={:?} is_documentary={:?}",
+        no_profile_necessary, priority_for_profile, non_family_friendly, is_3d, is_extended, is_documentary
     );
     let now = now_unix();
     let conn = db.lock();
@@ -822,6 +824,12 @@ pub fn library_set_flags(
             "UPDATE library_identities SET is_extended = ?1, last_updated_at = ?2 WHERE id = ?3",
             params![v as i64, now, identity_id],
         ).map_err(|e| format!("set is_extended: {e}"))?;
+    }
+    if let Some(v) = is_documentary {
+        conn.execute(
+            "UPDATE library_identities SET is_documentary = ?1, last_updated_at = ?2 WHERE id = ?3",
+            params![v as i64, now, identity_id],
+        ).map_err(|e| format!("set is_documentary: {e}"))?;
     }
     Ok(())
 }
@@ -4225,6 +4233,7 @@ pub fn library_remove_identity_metadata(
                manual_plot = 0,
                is_3d = 0,
                is_extended = 0,
+               is_documentary = 0,
                metadata_user_removed = 1,
                last_updated_at = ?3
          WHERE id = ?1
@@ -4798,7 +4807,8 @@ fn build_row(db: &LibraryDb, file_id: i64) -> Result<Option<LibraryRow>, String>
             i.maps_unfiltered_tier, i.maps_unfiltered_summary,
             f.has_subtitle,
             i.is_3d,
-            i.is_extended
+            i.is_extended,
+            i.is_documentary
          FROM library_files f
          JOIN library_identities i ON i.id = f.identity_id
          WHERE f.id = ?1",
@@ -6882,6 +6892,7 @@ fn row_from(r: &rusqlite::Row<'_>) -> (LibraryFile, LibraryIdentity) {
         maps_unfiltered_summary: r.get(47).ok(),
         is_3d: r.get::<_, i64>(49).unwrap_or_default() != 0,
         is_extended: r.get::<_, i64>(50).unwrap_or_default() != 0,
+        is_documentary: r.get::<_, i64>(51).unwrap_or_default() != 0,
     };
     (file, identity)
 }

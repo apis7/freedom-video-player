@@ -41,6 +41,8 @@ interface S {
   edge: { id: string; edge: "start" | "end" } | null;
   markers: number[];
   view: { s: number; e: number };
+  workStop: number | null;
+  complete: boolean;
   past: Snapshot[];
   future: Snapshot[];
 }
@@ -62,6 +64,8 @@ const initial = (): S => ({
   edge: null,
   markers: [40_000, 70_000],
   view: { s: 0, e: DUR },
+  workStop: null,
+  complete: false,
   past: [],
   future: [],
 });
@@ -112,8 +116,8 @@ interface Step {
   setup?: (s: S) => S;
   accept?: (e: K, s: S) => boolean;
   apply?: (s: S, e: K) => S;
-  /** Mouse step: click the target (optionally with Ctrl). */
-  click?: { ctrl?: boolean; apply: (s: S) => S };
+  /** Mouse step: click the target (optionally with Ctrl, or a right-click). */
+  click?: { ctrl?: boolean; right?: boolean; apply: (s: S) => S };
   done: (s: S) => string;
 }
 
@@ -426,6 +430,28 @@ function buildSteps(hk: Record<string, string>): Step[] {
       done: () => "Undone — the snip is back.",
     },
     {
+      title: "Mark where you stopped",
+      body:
+        "Taking a break? Right-click and choose Mark work stop here — a red WORK STOP bar marks where you left off. " +
+        "One per movie; when you reopen it, FVP offers to jump straight back there. (Right-click the bar to delete it.)",
+      keys: [["Right-click"]],
+      target: "lane",
+      setup: (s) => ({ ...noEdge(s), view: { s: 0, e: DUR }, selected: [], ms: 66_000, workStop: null, complete: false }),
+      click: { right: true, apply: (s) => ({ ...s, workStop: s.ms }) },
+      done: (s) => `Work stop marked at ${fmt(s.workStop ?? s.ms)}.`,
+    },
+    {
+      title: "Mark the profile complete",
+      body:
+        "Finished? Click Mark complete (next to Export). Every snip must have a category. It removes the work stop, " +
+        "saves the profile and becomes a green ✓ Complete badge — click that for a summary, or to un-mark it.",
+      keys: [["Click"]],
+      target: "complete",
+      setup: (s) => ({ ...noEdge(s), workStop: s.workStop ?? 66_000, complete: false }),
+      click: { apply: (s) => ({ ...s, complete: true, workStop: null }) },
+      done: () => "Profile complete — the work stop is gone and it's saved.",
+    },
+    {
       title: "The shortcut list",
       body: "? (Shift + /) opens the full keyboard-shortcut list any time — this tour starts from there too.",
       keys: [["?"]],
@@ -536,6 +562,11 @@ function HotkeyTour({ onClose }: { onClose: () => void }) {
   const onMockClick = (target: string, e: React.MouseEvent) => {
     if (!step?.click || locked) return;
     if (target !== step.target) return;
+    if (step.click.right && e.type !== "contextmenu") {
+      setFeedback({ kind: "hint", text: "Right-click this one." });
+      return;
+    }
+    if (!step.click.right && e.type === "contextmenu") return;
     if (step.click.ctrl && !e.ctrlKey) {
       setFeedback({ kind: "hint", text: "Hold Ctrl while you click." });
       return;
@@ -632,6 +663,7 @@ function FinishCard({ onRestart, onClose }: { onRestart: () => void; onClose: ()
   const extras: [string, string][] = [
     ["Shift + click", "Select a range of snips"],
     ["Alt + drag", "Clone snip(s) and drag the copies"],
+    ["Ctrl + drag", "Copy a snip — a ghost shows where it lands"],
     ["Drag a snip edge", "Resize it directly"],
     ["Scroll / Ctrl+scroll / Shift+scroll", "Pan / zoom / scroll lanes"],
     ["Middle-click drag", "Pan the timeline"],
@@ -702,6 +734,11 @@ function MockCreator({
   const T = (id: string) => ({
     "data-tour": id,
     onClick: (e: React.MouseEvent) => onClick(id, e),
+    onContextMenu: (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onClick(id, e);
+    },
   });
 
   return (
@@ -736,6 +773,15 @@ function MockCreator({
           <div>Selected: <span className="text-fvp-text">{s.selected.length ? s.selected.length + " snip(s)" : "none"}</span></div>
           <div>Active edge: <span className="text-fvp-text">{s.edge ? `snip ${s.edge.id.slice(1)} ${s.edge.edge}` : "none"}</span></div>
           <div>Markers: <span className="text-fvp-text">{s.markers.length}</span></div>
+          <div
+            {...T("complete")}
+            className={clsx(
+              "inline-block mt-1 mr-2 px-2 py-0.5 rounded border cursor-pointer",
+              s.complete ? "border-fvp-ok/60 bg-fvp-ok/15 text-fvp-ok font-semibold" : "border-fvp-border text-fvp-text",
+            )}
+          >
+            {s.complete ? "✓ Complete" : "☐ Mark complete"}
+          </div>
           <div
             {...T("help")}
             className="inline-block mt-2 px-2 py-0.5 rounded border border-fvp-border text-fvp-text"
@@ -773,6 +819,16 @@ function MockCreator({
               {fmt(s.view.s + span * f)}
             </span>
           ))}
+          {s.workStop != null && s.workStop >= s.view.s && s.workStop <= s.view.e && (
+            <span
+              className="absolute top-0 bottom-0 w-1 -translate-x-1/2 bg-red-500"
+              style={{ left: `${pct(s.workStop)}%` }}
+            >
+              <span className="absolute top-0.5 left-1.5 px-1 text-[8px] font-bold bg-red-600 text-white rounded-sm whitespace-nowrap">
+                ■ WORK STOP
+              </span>
+            </span>
+          )}
           {s.markers.map((mk) =>
             mk >= s.view.s && mk <= s.view.e ? (
               <span key={mk} className="absolute bottom-0 -translate-x-1/2 text-fvp-warn text-[10px] leading-none" style={{ left: `${pct(mk)}%` }}>

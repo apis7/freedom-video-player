@@ -251,6 +251,10 @@ export interface Payload {
   markers: Marker[];
   /** AutoSnip / Search-and-Flag flags. Absent in older files and when empty. */
   flags?: FlagDto[];
+  /** Creator "work stop" (where editing stopped). Absent when unset. */
+  work_stop_ms?: number | null;
+  /** Unix seconds when marked 100% complete. Absent when not complete. */
+  completed_at?: number | null;
   /** Append-only edit log keyed off the local Settings author handle.
    *  Optional in older .free files; new exports always include the
    *  current edit as the latest entry. */

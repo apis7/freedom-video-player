@@ -391,6 +391,13 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE library_identities ADD COLUMN stereo_layout TEXT;
     "#,
+    // ── v17 — Documentary flag ────────────────────────────────────────
+    //
+    // User-set (checkbox in the details panel) + Library filter. Like
+    // is_3d / is_extended, purely a per-identity attribute.
+    r#"
+    ALTER TABLE library_identities ADD COLUMN is_documentary INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 /// Thread-safe handle around a single `Connection`. SQLite's serialized

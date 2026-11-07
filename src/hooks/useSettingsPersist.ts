@@ -16,6 +16,7 @@ interface PersistedSettings {
   customHotkeys?: Record<string, string>;
   dontShowBeepShortenWarning?: boolean;
   lastBeepLevelDb?: number | null;
+  rememberedSaveTargets?: Record<string, string>;
   authorHandle?: string | null;
   playerShowProfileIcon?: boolean;
   playerShowPathOnStart?: boolean;
@@ -57,6 +58,7 @@ export function useSettingsPersist() {
           dontShowBeepShortenWarning:
             parsed.dontShowBeepShortenWarning ?? s.dontShowBeepShortenWarning,
           lastBeepLevelDb: parsed.lastBeepLevelDb ?? s.lastBeepLevelDb,
+          rememberedSaveTargets: parsed.rememberedSaveTargets ?? s.rememberedSaveTargets,
           authorHandle: parsed.authorHandle ?? s.authorHandle,
           playerShowProfileIcon:
             parsed.playerShowProfileIcon ?? s.playerShowProfileIcon,
@@ -86,6 +88,7 @@ export function useSettingsPersist() {
         state.customHotkeys !== prev.customHotkeys ||
         state.dontShowBeepShortenWarning !== prev.dontShowBeepShortenWarning ||
         state.lastBeepLevelDb !== prev.lastBeepLevelDb ||
+        state.rememberedSaveTargets !== prev.rememberedSaveTargets ||
         state.authorHandle !== prev.authorHandle ||
         state.playerShowProfileIcon !== prev.playerShowProfileIcon ||
         state.playerShowPathOnStart !== prev.playerShowPathOnStart ||
@@ -105,6 +108,7 @@ export function useSettingsPersist() {
         customHotkeys: state.customHotkeys,
         dontShowBeepShortenWarning: state.dontShowBeepShortenWarning,
         lastBeepLevelDb: state.lastBeepLevelDb,
+        rememberedSaveTargets: state.rememberedSaveTargets,
         authorHandle: state.authorHandle,
         playerShowProfileIcon: state.playerShowProfileIcon,
         playerShowPathOnStart: state.playerShowPathOnStart,

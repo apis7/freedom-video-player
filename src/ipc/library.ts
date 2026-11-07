@@ -80,6 +80,7 @@ export interface LibraryIdentity {
   no_profile_necessary: boolean;
   is_3d: boolean;
   is_extended: boolean;
+  is_documentary: boolean;
   manual_title: boolean;
   manual_year: boolean;
   manual_thumbnail: boolean;
@@ -197,6 +198,7 @@ export const libraryIpc = {
       nonFamilyFriendly?: boolean;
       is3d?: boolean;
       isExtended?: boolean;
+      isDocumentary?: boolean;
     },
   ) =>
     libInvoke<void>("set_flags", {
@@ -206,6 +208,7 @@ export const libraryIpc = {
       nonFamilyFriendly: flags.nonFamilyFriendly ?? null,
       is3d: flags.is3d ?? null,
       isExtended: flags.isExtended ?? null,
+      isDocumentary: flags.isDocumentary ?? null,
     }),
   setTags: (identityId: number, tags: string[]) =>
     libInvoke<void>("set_tags", { identityId, tags }),

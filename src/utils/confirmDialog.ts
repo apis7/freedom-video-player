@@ -1,35 +1,82 @@
-import { confirm as pluginConfirm } from "@tauri-apps/plugin-dialog";
+import { create } from "zustand";
 
 /**
- * Ask the user to confirm. ALWAYS await this.
+ * In-app, FVP-themed confirm / alert dialogs (rendered by <DialogHost/>).
+ * Nothing in FVP should open a native OS dialog for a yes/no or a notice.
  *
  * Why not `window.confirm`: in Tauri the dialog plugin replaces
  * window.confirm with an ASYNC function, so `if (!window.confirm(...))`
- * received a Promise (truthy) and never stopped — every "Are you sure?" in
- * FVP silently went ahead. This helper returns a real answer; any failure
- * (plugin error, permission) counts as Cancel, never as OK.
+ * received a Promise (truthy) and never stopped. askConfirm returns a real
+ * answer — ALWAYS await it.
  */
-export async function askConfirm(
+
+export interface DialogRequest {
+  id: number;
+  kind: "confirm" | "alert";
+  title: string;
+  message: string;
+  okLabel: string;
+  cancelLabel: string;
+  tone: "info" | "warning" | "error";
+  resolve: (ok: boolean) => void;
+}
+
+interface DialogQueue {
+  queue: DialogRequest[];
+  push: (r: DialogRequest) => void;
+  finish: (id: number, ok: boolean) => void;
+}
+
+let nextId = 1;
+
+export const useDialogQueue = create<DialogQueue>((set, get) => ({
+  queue: [],
+  push: (r) => set((s) => ({ queue: [...s.queue, r] })),
+  finish: (id, ok) => {
+    const r = get().queue.find((x) => x.id === id);
+    set((s) => ({ queue: s.queue.filter((x) => x.id !== id) }));
+    r?.resolve(ok);
+  },
+}));
+
+export function askConfirm(
   message: string,
   opts: { title?: string; okLabel?: string; cancelLabel?: string; kind?: "info" | "warning" | "error" } = {},
 ): Promise<boolean> {
-  try {
-    return await pluginConfirm(message, {
-      title: opts.title ?? "Freedom Video Player",
-      kind: opts.kind ?? "warning",
-      okLabel: opts.okLabel,
-      cancelLabel: opts.cancelLabel,
+  return new Promise((resolve) => {
+    useDialogQueue.getState().push({
+      id: nextId++,
+      kind: "confirm",
+      title: opts.title ?? "Are you sure?",
+      message,
+      okLabel: opts.okLabel ?? "OK",
+      cancelLabel: opts.cancelLabel ?? "Cancel",
+      tone: opts.kind ?? "warning",
+      resolve,
     });
-  } catch (e) {
-    console.error("askConfirm failed (treated as Cancel):", e);
-    return false;
-  }
+  });
+}
+
+/** Themed replacement for alert(). Resolves when dismissed. */
+export function showNotice(message: string, title = "Freedom Video Player"): Promise<void> {
+  return new Promise((resolve) => {
+    useDialogQueue.getState().push({
+      id: nextId++,
+      kind: "alert",
+      title,
+      message,
+      okLabel: "OK",
+      cancelLabel: "",
+      tone: "info",
+      resolve: () => resolve(),
+    });
+  });
 }
 
 /**
- * Safety net: make any remaining `window.confirm(...)` FAIL SAFE (= Cancel)
- * instead of the plugin's async version that reads as "OK". Logged loudly
- * so a missed call site shows up in the debug console.
+ * Safety net: any remaining `window.confirm(...)` FAILS SAFE (= Cancel),
+ * logged loudly so a missed call site shows up in the debug console; and
+ * `alert(...)` shows the themed notice instead of a native box.
  */
 export function installConfirmSafetyNet(): void {
   window.confirm = (message?: string) => {
@@ -38,5 +85,8 @@ export function installConfirmSafetyNet(): void {
         `Use askConfirm(). Message: ${String(message ?? "").slice(0, 120)}`,
     );
     return false;
+  };
+  window.alert = (message?: unknown) => {
+    void showNotice(String(message ?? ""));
   };
 }

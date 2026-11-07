@@ -17,6 +17,7 @@ import { RecentsButton } from "../components/RecentsButton";
 import { pushRecentFile } from "../utils/recentFiles";
 import { revealFileInExplorer } from "../utils/revealFile";
 import { CategorizePrompt } from "../components/CategorizePrompt";
+import { ProfileCompleteButton } from "../components/ProfileCompleteButton";
 import { ParentsGuideModal } from "../components/ParentsGuideModal";
 import { ImdbLinkModal } from "../components/ImdbLinkModal";
 import { SearchAndFlagModal } from "../components/SearchAndFlagModal";
@@ -80,6 +81,7 @@ export function CreatorMode() {
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null);
   const [ctxMarker, setCtxMarker] = useState<Marker | null>(null);
   const [ctxFlag, setCtxFlag] = useState<import("../state/types").Flag | null>(null);
+  const [ctxWorkStop, setCtxWorkStop] = useState(false);
   const [renamingMarker, setRenamingMarker] = useState<Marker | null>(null);
   const [exporting, setExporting] = useState(false);
   const [saveAsMode, setSaveAsMode] = useState(false);
@@ -170,10 +172,12 @@ export function CreatorMode() {
         setShowUncategorizedModal(true);
         return;
       }
-      // Silent overwrite when we know where to write.
-      if (s.lastSavedPath) {
+      // Silent overwrite when we know where to write: saved earlier this
+      // session, or the user ticked "remember my choice" for this video.
+      const target = s.lastSavedPath ?? s.rememberedSaveTargets[s.currentFile] ?? null;
+      if (target) {
         const { saveProfileToExactPath } = await import("../utils/exportProfile");
-        const result = await saveProfileToExactPath(s.lastSavedPath);
+        const result = await saveProfileToExactPath(target);
         if (result.ok && result.path) {
           const name = result.path.split(/[\\/]/).pop() ?? result.path;
           s.showToast(`Saved → ${name}`, "info", 2500);
@@ -517,6 +521,25 @@ export function CreatorMode() {
           state.clearMarkers();
         },
       },
+      {
+        kind: "item",
+        label: "Mark work stop here",
+        disabled: !cf,
+        title:
+          "Marks where you stopped working on this profile, so you know exactly " +
+          "where to pick back up next time. Saved with the profile; only one per " +
+          "movie (right-click it on the ruler to jump to it or delete it).",
+        onClick: () => void markWorkStop(),
+      },
+      ...(state.workStopMs != null
+        ? [
+            {
+              kind: "item" as const,
+              label: `Jump to work stop (${formatTime(state.workStopMs / 1000)})`,
+              onClick: () => jumpToWorkStop(),
+            },
+          ]
+        : []),
       { kind: "separator" },
       {
         kind: "item",
@@ -573,6 +596,19 @@ export function CreatorMode() {
           state.setTimelineView({ startMs: newStart, endMs: newStart + target });
         },
       },
+      ...(ctxWorkStop && state.workStopMs != null
+        ? [
+            { kind: "separator" as const },
+            {
+              kind: "item" as const,
+              label: `Delete work stop (${formatTime(state.workStopMs / 1000)})`,
+              onClick: () => {
+                state.commitToHistory();
+                useAppStore.setState({ workStopMs: null });
+              },
+            },
+          ]
+        : []),
       ...(ctxMarker
         ? [
             { kind: "separator" as const },
@@ -677,6 +713,8 @@ export function CreatorMode() {
           onClose={() => {
             setCtx(null);
             setCtxMarker(null);
+            setCtxFlag(null);
+            setCtxWorkStop(false);
           }}
         />
       )}
@@ -696,6 +734,7 @@ export function CreatorMode() {
       <RulerMarkerRightClickBridge
         onMarkerRightClick={setCtxMarker}
         onFlagRightClick={setCtxFlag}
+        onWorkStopRightClick={setCtxWorkStop}
       />
       {exporting && (
         <ExportProfileModal
@@ -739,6 +778,7 @@ export function CreatorMode() {
       )}
       {showParentsGuide && <ParentsGuideModal onClose={() => setShowParentsGuide(false)} />}
       <CategorizePrompt />
+      <WorkStopAnnouncer />
       {showGroupsModal && (
         <SnipGroupsModal onClose={() => setShowGroupsModal(false)} />
       )}
@@ -773,6 +813,66 @@ export function CreatorMode() {
   );
 }
 
+/* ───────────────────────── Work stop ───────────────────────── */
+
+/** File the "you have a work stop" toast was last shown for. */
+let workStopAnnouncedFor: string | null = null;
+
+async function markWorkStop(): Promise<void> {
+  const st = useAppStore.getState();
+  if (!st.currentFile) return;
+  const at = Math.round(st.position * 1000);
+  if (st.workStopMs != null) {
+    const ok = await askConfirm(
+      `Only one work stop is allowed per movie.
+
+` +
+        `Delete the one at ${formatTime(st.workStopMs / 1000)} and mark a new one at ${formatTime(at / 1000)}?`,
+      { title: "Replace work stop?", okLabel: "Replace", kind: "info" },
+    );
+    if (!ok) return;
+  }
+  const s2 = useAppStore.getState();
+  s2.commitToHistory();
+  workStopAnnouncedFor = s2.currentFile;
+  useAppStore.setState({ workStopMs: at });
+  s2.showToast(`Work stop marked at ${formatTime(at / 1000)}.`, "info", 2500);
+}
+
+/** Seek to the work stop and zoom the timeline to ~3 min around it. */
+function jumpToWorkStop(): void {
+  const st = useAppStore.getState();
+  const ms = st.workStopMs;
+  if (ms == null) return;
+  void playback.seek(ms / 1000);
+  const WINDOW_MS = 3 * 60_000;
+  const totalMs = Math.round(st.duration * 1000);
+  const span = totalMs > 0 ? Math.min(WINDOW_MS, totalMs) : WINDOW_MS;
+  let start = ms - span / 2;
+  if (totalMs > 0) start = Math.min(start, totalMs - span);
+  start = Math.max(0, start);
+  st.setTimelineView({ startMs: start, endMs: start + span });
+}
+
+/** On opening a movie that has a work stop, offer to jump to it. */
+function WorkStopAnnouncer() {
+  const currentFile = useAppStore((s) => s.currentFile);
+  const workStopMs = useAppStore((s) => s.workStopMs);
+  useEffect(() => {
+    if (!currentFile || workStopMs == null || workStopAnnouncedFor === currentFile) return;
+    workStopAnnouncedFor = currentFile;
+    void askConfirm(
+      `You marked a work stop at ${formatTime(workStopMs / 1000)} last time.
+
+Jump there and pick back up?`,
+      { title: "Pick up where you left off?", okLabel: "Jump to work stop", cancelLabel: "Not now", kind: "info" },
+    ).then((ok) => {
+      if (ok && useAppStore.getState().currentFile === currentFile) jumpToWorkStop();
+    });
+  }, [currentFile, workStopMs]);
+  return null;
+}
+
 /**
  * Invisible bridge: the RulerMarkers component fires a custom event when
  * right-clicked. We listen for it here and update CreatorMode's local state.
@@ -781,14 +881,17 @@ export function CreatorMode() {
 function RulerMarkerRightClickBridge({
   onMarkerRightClick,
   onFlagRightClick,
+  onWorkStopRightClick,
 }: {
   onMarkerRightClick: (m: Marker | null) => void;
   onFlagRightClick: (f: import("../state/types").Flag | null) => void;
+  onWorkStopRightClick: (v: boolean) => void;
 }) {
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail as { kind?: string; ms?: number } | null;
-      if (!detail) {
+      onWorkStopRightClick(detail?.kind === "workstop");
+      if (!detail || detail.kind === "workstop") {
         onMarkerRightClick(null);
         onFlagRightClick(null);
         return;
@@ -806,7 +909,7 @@ function RulerMarkerRightClickBridge({
     };
     window.addEventListener("fvp:marker-right-click", handler);
     return () => window.removeEventListener("fvp:marker-right-click", handler);
-  }, [onMarkerRightClick, onFlagRightClick]);
+  }, [onMarkerRightClick, onFlagRightClick, onWorkStopRightClick]);
   return null;
 }
 
@@ -929,6 +1032,7 @@ function CreatorTopToolbar({
       >
         Export…
       </ToolbarButton>
+      <ProfileCompleteButton hasFile={hasFile} />
       <Sep />
       <ToolbarButton
         title="AutoSnip — scan subtitles for flagged words, drop flags + auto-snips"
@@ -2924,6 +3028,7 @@ function RulerMarkers({
 }) {
   const markers = useAppStore((s) => s.markers);
   const flags = useAppStore((s) => s.flags);
+  const workStopMs = useAppStore((s) => s.workStopMs);
   const viewDurationMs = viewEndMs - viewStartMs;
   if (viewDurationMs <= 0) return null;
   // Flags and markers render IDENTICALLY (per spec — flags are just
@@ -2944,8 +3049,35 @@ function RulerMarkers({
       text: f.subtitleText,
     })),
   ];
+  const ws = workStopMs;
+  const wsInView = ws != null && ws >= viewStartMs && ws <= viewEndMs;
   return (
     <>
+      {wsInView && (
+        <div
+          className="absolute top-0 bottom-0 pointer-events-none z-10"
+          style={{ left: `${((ws - viewStartMs) / viewDurationMs) * 100}%` }}
+        >
+          <div
+            onClick={(e) => {
+              e.stopPropagation();
+              void playback.seek(ws / 1000);
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onContextMenu={() => {
+              window.dispatchEvent(
+                new CustomEvent("fvp:marker-right-click", { detail: { kind: "workstop", ms: ws } }),
+              );
+            }}
+            className="absolute top-0 bottom-0 w-1.5 -translate-x-1/2 cursor-pointer pointer-events-auto bg-red-500 hover:bg-red-400"
+            title={`Work stop · ${formatTime(ws / 1000)}
+Where you stopped working on this profile. Click to jump · right-click to delete.`}
+          />
+          <div className="absolute top-1/2 -translate-y-1/2 left-2 px-1 py-px text-[9px] font-bold tracking-wide bg-red-600 text-white rounded-sm whitespace-nowrap pointer-events-none">
+            ■ WORK STOP
+          </div>
+        </div>
+      )}
       {items.map((item, idx) => {
         if (item.ms < viewStartMs || item.ms > viewEndMs) return null;
         const pct = ((item.ms - viewStartMs) / viewDurationMs) * 100;

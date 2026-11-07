@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { bestProfileMatch } from "../../utils/profileMatches";
 import { useAppStore } from "../../state/appStore";
 import { libraryIpc, type LibraryRow } from "../../ipc/library";
 import { profileIpc } from "../../ipc";
@@ -82,8 +83,7 @@ export function PreviewCutsModal({ keeperRow, sourceRow, onClose }: Props) {
           const matches = await profileIpc.scanFolderForProfiles(
             keeperRow.file.path,
           );
-          const best = matches.find((m) => m.score.quality === "exact")
-            ?? matches[0];
+          const best = bestProfileMatch(matches);
           if (best) {
             if (cancelled) return;
             setProfile(best.profile);
@@ -97,8 +97,7 @@ export function PreviewCutsModal({ keeperRow, sourceRow, onClose }: Props) {
           const matches = await profileIpc.scanFolderForProfiles(
             sourceRow.file.path,
           );
-          const best = matches.find((m) => m.score.quality === "exact")
-            ?? matches[0];
+          const best = bestProfileMatch(matches);
           if (best) {
             if (cancelled) return;
             setProfile(best.profile);

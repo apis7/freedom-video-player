@@ -227,6 +227,18 @@ mod tests {
     use crate::autosnip::srt::SubtitleEntry;
 
     #[test]
+    fn god_matches_whole_word_only() {
+        for t in ["God!", "Thank God.", "oh God, no", "GOD help us"] {
+            assert!(word_matches(&t.to_lowercase(), "god"), "{t}");
+        }
+        assert!(word_matches(&"for God's sake".to_lowercase(), "god's"));
+        for t in ["my godmother", "a real godsend", "The Godfather", "a goddess", "godly", "ungodly", "Godzilla"] {
+            assert!(!word_matches(&t.to_lowercase(), "god"), "{t}");
+            assert!(!word_matches(&t.to_lowercase(), "god's"), "{t}");
+        }
+    }
+
+    #[test]
     fn whole_word_match_only() {
         let text = "she had a passion for it".to_lowercase();
         assert!(!word_matches(&text, "ass"));

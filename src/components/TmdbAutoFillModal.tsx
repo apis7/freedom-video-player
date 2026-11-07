@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useAppStore } from "../state/appStore";
 import { tmdbIpc } from "../ipc";
 import type { TmdbSearchResult, TmdbMovieDetails } from "../ipc/types";
+import { TmdbManualHint } from "./TmdbManualHint";
 
 interface Props {
   /** Pre-fills the search box; usually the current movie title or
@@ -54,9 +55,10 @@ export function TmdbAutoFillModal({ initialQuery, onPicked, onCancel }: Props) {
     setResults([]);
     setLoading("search");
     try {
-      const hits = await tmdbIpc.search(q);
+      const hits = await tmdbIpc.searchPicker(q);
       setResults(hits);
-      if (hits.length === 0) setError("No matches on TMDb for that query.");
+      if (hits.length === 0)
+        setError("No matches. Try adding the year (e.g. “No 2012”), or paste the movie's TMDb / IMDb link.");
     } catch (err) {
       setError(`Search failed: ${err}`);
     } finally {
@@ -105,7 +107,7 @@ export function TmdbAutoFillModal({ initialQuery, onPicked, onCancel }: Props) {
                 void runSearch(query);
               }
             }}
-            placeholder="Movie title…"
+            placeholder="Title, Title 2012, or paste a TMDb / IMDb link…"
             className="flex-1 bg-fvp-bg border border-fvp-border focus:border-fvp-accent rounded px-2 py-1.5 text-sm text-fvp-text outline-none"
           />
           <button
@@ -115,6 +117,10 @@ export function TmdbAutoFillModal({ initialQuery, onPicked, onCancel }: Props) {
           >
             {loading === "search" ? "Searching…" : "Search"}
           </button>
+        </div>
+
+        <div className="-mt-1 mb-3">
+          <TmdbManualHint query={query} />
         </div>
 
         {error && (

@@ -179,6 +179,32 @@ fn decode_b64url(s: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s).ok()
 }
 
+/// Make the scraper window impossible to see or click, while Windows still
+/// treats it as a shown window (hidden webviews get throttled and IMDb's
+/// bot-check never finishes): fully transparent layered window, click-through,
+/// never activates, no taskbar/Alt-Tab entry. Belt-and-braces with the
+/// off-screen position, which Windows doesn't always honour.
+fn make_invisible(window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE,
+            LWA_ALPHA, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        };
+        if let Ok(h) = window.hwnd() {
+            let hwnd = h.0 as windows_sys::Win32::Foundation::HWND;
+            unsafe {
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let add = (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize;
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | add);
+                SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
+}
+
 /// One scrape attempt in a fresh window. Returns the encoded payload.
 ///
 /// The window is VISIBLE but parked far off-screen, never activated and not
@@ -203,7 +229,9 @@ async fn scrape_once(
 
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(parsed))
         .title("FVP — fetching parents guide")
-        .visible(true)
+        // Built hidden, made fully transparent + click-through, THEN shown
+        // (see make_invisible) — so it can never flash on screen.
+        .visible(false)
         .focused(false)
         .decorations(false)
         .skip_taskbar(true)
@@ -226,12 +254,17 @@ async fn scrape_once(
                     u.path()
                 );
             }
-            // Only let this window wander around imdb.com (bot-check
-            // redirects stay on-domain).
-            matches!(u.host_str(), Some(h) if h == "imdb.com" || h.ends_with(".imdb.com"))
+            // Only let this window wander around imdb.com — plus Amazon's
+            // sign-in check, which IMDb bounces through and back. Blocking
+            // that redirect left the page stuck until the timeout.
+            matches!(u.host_str(), Some(h)
+                if h == "imdb.com" || h.ends_with(".imdb.com")
+                || h == "amazon.com" || h.ends_with(".amazon.com"))
         })
         .build()
         .map_err(|e| format!("open window: {e}"))?;
+    make_invisible(&window);
+    let _ = window.show();
 
     let t0 = std::time::Instant::now();
     let got = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(timeout))

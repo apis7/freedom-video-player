@@ -116,4 +116,23 @@ export function useMpvEventBridge() {
       if (unlisten) unlisten();
     };
   }, []);
+
+  // NAS-dropout auto-recovery status (backend reloads the file in place).
+  useEffect(() => {
+    let off: UnlistenFn | null = null;
+    let cancelled = false;
+    void listen<{ state: string; message: string }>("playback:stream-recovery", (e) => {
+      const { state, message } = e.payload;
+      const kind = state === "failed" ? "error" : "info";
+      const ms = state === "waiting" ? 300000 : state === "reloading" ? 15000 : 5000;
+      useAppStore.getState().showToast(message, kind, ms);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else off = fn;
+    });
+    return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, []);
 }

@@ -212,6 +212,10 @@ export interface AppState {
   /** AutoSnip-generated flags. Same visual + nav as markers; distinct in
    *  storage so we can re-run / clear AutoSnip without nuking user markers. */
   flags: Flag[];
+  /** Creator "work stop": where the author stopped editing (ms). One max. */
+  workStopMs: number | null;
+  /** Unix seconds when the profile was marked 100% complete; null = not. */
+  completedAt: number | null;
   /** Undo history (LIFO). Each snapshot captures undoable state. */
   past: HistorySnapshot[];
   /** Redo stack (LIFO). */
@@ -237,6 +241,10 @@ export interface AppState {
     kind: "inactive-profile" | "no-profile";
     shownAt: number;
   } | null;
+  /** True from file-open until the `.free` folder scan finishes. The
+   *  safety banner waits for it — otherwise "No profile" flashes up on a
+   *  slow (NAS) scan even though a profile exists. */
+  profileScanPending: boolean;
   /** Author handle the user has chosen to be attributed on profiles they
    *  create. `null` means anonymous — exported `.free` files will record
    *  edits without a handle. Persisted in localStorage. */
@@ -267,6 +275,9 @@ export interface AppState {
   dontShowBeepShortenWarning: boolean;
   /** Last beep level the user set (dB). New beeps start at this. Persisted. */
   lastBeepLevelDb: number | null;
+  /** video path → .free path the user said "remember my choice" for:
+   *  Ctrl+S overwrites it silently, even in a later session. Persisted. */
+  rememberedSaveTargets: Record<string, string>;
   /** Audio waveform peaks for the currently-loaded file. Null until the
    *  sidecar is loaded or built. Used by Creator's ghost waveform layer. */
   audioPeaks: import("../ipc/types").LoadedPeaks | null;
@@ -332,6 +343,8 @@ export interface HistorySnapshot {
   markers: Marker[];
   flags: Flag[];
   snipLanes: Record<string, number>;
+  /** Optional: older in-session snapshots predate it. */
+  workStopMs?: number | null;
 }
 
 export interface AppActions {

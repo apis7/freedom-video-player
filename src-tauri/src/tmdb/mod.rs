@@ -178,6 +178,157 @@ pub fn search_with_year(
     Ok(mapped)
 }
 
+/// Results shown in the manual pickers — TMDb's top 5 isn't enough for
+/// common-word titles ("No" 2012 ranks far below the top 5).
+const PICKER_LIMIT: usize = 20;
+
+/// Search used by the manual "find on TMDb" pickers. Accepts, besides a
+/// plain title:
+///   - a TMDb movie URL (`themoviedb.org/movie/110398-no`) or bare id / `tmdb:110398`
+///   - an IMDb URL or id (`tt2059255`) — resolved via TMDb's /find
+///   - a title with a trailing year (`No 2012`, `No (2012)`) → year filter
+/// and returns up to PICKER_LIMIT hits.
+pub fn search_picker(input: &str) -> Result<Vec<TmdbSearchResult>, String> {
+    let s = input.trim();
+    if s.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Some(id) = parse_tmdb_movie_id(s) {
+        return details(id).map(|d| vec![details_to_result(&d)]);
+    }
+    if let Some(tt) = parse_imdb_id(s) {
+        return find_by_imdb(&tt);
+    }
+    let (title, year) = split_trailing_year(s);
+    let mut hits = search_with_year_limit(title, year, PICKER_LIMIT)?;
+    if hits.is_empty() && year.is_some() {
+        // The year may be part of the title ("1917", "2012") — retry plain.
+        hits = search_with_year_limit(s, None, PICKER_LIMIT)?;
+    }
+    Ok(hits)
+}
+
+fn details_to_result(d: &TmdbMovieDetails) -> TmdbSearchResult {
+    TmdbSearchResult {
+        tmdb_id: d.tmdb_id,
+        title: d.title.clone(),
+        original_title: d.title.clone(),
+        release_year: d.release_year,
+        overview: d.overview.clone(),
+        poster_url: d.poster_url.clone(),
+    }
+}
+
+/// `themoviedb.org/movie/110398-no?…`, `tmdb:110398`, or bare digits.
+fn parse_tmdb_movie_id(s: &str) -> Option<u32> {
+    let lower = s.to_ascii_lowercase();
+    if let Some(i) = lower.find("themoviedb.org/") {
+        let rest = &lower[i..];
+        let j = rest.find("/movie/")?;
+        let digits: String = rest[j + 7..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        return digits.parse().ok();
+    }
+    // Bare digits need the `tmdb:` prefix — titles like "1917" / "300"
+    // are all digits too.
+    let bare = lower.strip_prefix("tmdb:")?.trim();
+    if !bare.is_empty() && bare.len() <= 9 && bare.chars().all(|c| c.is_ascii_digit()) {
+        return bare.parse().ok();
+    }
+    None
+}
+
+/// `tt1234567` anywhere in the input (IMDb URL or bare id).
+fn parse_imdb_id(s: &str) -> Option<String> {
+    let lower = s.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while let Some(p) = lower[i..].find("tt") {
+        let start = i + p;
+        let digits: String = lower[start + 2..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        if digits.len() >= 7 && before_ok {
+            return Some(format!("tt{digits}"));
+        }
+        i = start + 2;
+    }
+    None
+}
+
+/// "No 2012" / "No (2012)" → ("No", Some(2012)).
+fn split_trailing_year(s: &str) -> (&str, Option<u32>) {
+    let t = s.trim_end_matches(|c: char| c == ')' || c == ']' || c.is_whitespace());
+    if t.len() < 6 || !t.is_char_boundary(t.len() - 4) {
+        return (s, None);
+    }
+    let (head, tail) = t.split_at(t.len() - 4);
+    let year: Option<u32> = tail.parse().ok().filter(|y| (1880..=2100).contains(y));
+    let Some(y) = year else { return (s, None) };
+    let title = head.trim_end_matches(|c: char| c == '(' || c == '[' || c.is_whitespace());
+    if title.is_empty() || !head.ends_with(|c: char| c == '(' || c == '[' || c.is_whitespace()) {
+        return (s, None);
+    }
+    (title, Some(y))
+}
+
+fn find_by_imdb(tt: &str) -> Result<Vec<TmdbSearchResult>, String> {
+    #[derive(Deserialize)]
+    struct FindResp {
+        #[serde(default)]
+        movie_results: Vec<RawSearchHit>,
+    }
+    let tok = tmdb_token();
+    let url = format!("{BASE_URL}/find/{tt}");
+    let raw: FindResp = ureq::get(&url)
+        .set("Authorization", &format!("Bearer {tok}"))
+        .set("Accept", "application/json")
+        .query("external_source", "imdb_id")
+        .timeout(std::time::Duration::from_secs(10))
+        .call()
+        .map_err(|e| format!("TMDb find request failed: {e}"))?
+        .into_json()
+        .map_err(|e| format!("TMDb find response wasn't JSON: {e}"))?;
+    Ok(raw.movie_results.into_iter().map(map_hit).collect())
+}
+
+fn map_hit(h: RawSearchHit) -> TmdbSearchResult {
+    TmdbSearchResult {
+        tmdb_id: h.id,
+        title: h.title,
+        original_title: h.original_title,
+        release_year: extract_year(&h.release_date),
+        overview: h.overview,
+        poster_url: h.poster_path.as_deref().map(|p| poster_url(p, "w185")),
+    }
+}
+
+fn search_with_year_limit(
+    query: &str,
+    year: Option<u32>,
+    limit: usize,
+) -> Result<Vec<TmdbSearchResult>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tok = tmdb_token();
+    let url = format!("{BASE_URL}/search/movie");
+    let mut req = ureq::get(&url)
+        .set("Authorization", &format!("Bearer {tok}"))
+        .set("Accept", "application/json")
+        .query("query", q)
+        .query("include_adult", "false")
+        .timeout(std::time::Duration::from_secs(10));
+    if let Some(y) = year {
+        req = req.query("year", &y.to_string());
+    }
+    let raw: RawSearchResponse = req
+        .call()
+        .map_err(|e| format!("TMDb search request failed: {e}"))?
+        .into_json()
+        .map_err(|e| format!("TMDb search response wasn't JSON: {e}"))?;
+    Ok(raw.results.into_iter().take(limit).map(map_hit).collect())
+}
+
 pub fn details(tmdb_id: u32) -> Result<TmdbMovieDetails, String> {
     let tok = tmdb_token();
     let url = format!("{BASE_URL}/movie/{tmdb_id}");

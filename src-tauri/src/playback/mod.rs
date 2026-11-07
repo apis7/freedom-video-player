@@ -2,6 +2,7 @@ pub mod audio_filter;
 pub mod audio_replace;
 pub mod stereo;
 pub mod clip;
+mod stream_recovery;
 
 use libmpv2::{
     events::{Event, EventContext, PropertyData},
@@ -299,8 +300,11 @@ impl MpvPlayer {
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_for_thread = shutdown.clone();
         let app_for_thread = app.clone();
+        let mpv = Arc::new(Mutex::new(mpv));
+        let mpv_for_thread = mpv.clone();
 
         let event_thread = std::thread::spawn(move || {
+            let mut stale = stream_recovery::StaleDetector::default();
             while !shutdown_for_thread.load(Ordering::SeqCst) {
                 match thread_event_ctx.wait_event(0.25) {
                     Some(Ok(ev)) => {
@@ -308,6 +312,11 @@ impl MpvPlayer {
                         // demuxer/codec/init errors when loadfile fails.
                         if let Event::LogMessage { prefix, level, text, .. } = &ev {
                             crate::log!("mpv", "{level} {prefix}: {}", text.trim_end());
+                            // Network file went stale (NAS blip) → reload it
+                            // in place once the share answers again.
+                            if stale.on_log(text) {
+                                stream_recovery::spawn(mpv_for_thread.clone(), app_for_thread.clone());
+                            }
                         }
                         if matches!(ev, Event::Shutdown) {
                             break;
@@ -325,7 +334,7 @@ impl MpvPlayer {
         });
 
         Ok(Self {
-            mpv: Arc::new(Mutex::new(mpv)),
+            mpv,
             event_thread: Mutex::new(Some(event_thread)),
             shutdown,
             app,

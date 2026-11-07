@@ -37,6 +37,14 @@ pub struct Payload {
     /// still verifies).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flags: Vec<Flag>,
+    /// Creator "work stop" — where the author stopped editing, so they
+    /// know where to pick back up. At most one. Omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_stop_ms: Option<u64>,
+    /// Unix seconds when the author marked this profile 100% complete.
+    /// Omitted when not complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<u64>,
     /// Append-only log of author edits — every save tacks on an entry if
     /// the (handle, day) tuple doesn't match the last one (dedup keeps
     /// the log short). Trivially altered by anyone with a text editor,
@@ -794,6 +802,8 @@ impl FreeFile {
                 groups: Vec::new(),
                 markers: Vec::new(),
                 flags: Vec::new(),
+                work_stop_ms: None,
+                completed_at: None,
                 authorship_history: Vec::new(),
             },
         }

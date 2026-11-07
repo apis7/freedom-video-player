@@ -173,7 +173,8 @@ function SingleRowPanel({
       | "priorityForProfile"
       | "nonFamilyFriendly"
       | "is3d"
-      | "isExtended",
+      | "isExtended"
+      | "isDocumentary",
     value: boolean,
   ) => {
     try {
@@ -466,6 +467,12 @@ function SingleRowPanel({
           checked={id.is_extended}
           onChange={(v) => void setExtended(v)}
         />
+        <FlagToggle
+          label="Documentary"
+          tip="Marks this title as a documentary — use the Documentary filter to show or hide them."
+          checked={id.is_documentary}
+          onChange={(v) => void setFlag("isDocumentary", v)}
+        />
       </div>
 
       <div className="p-3 space-y-1 text-[11px]">
@@ -635,6 +642,10 @@ function BulkEditPanel({
     identities.map((r) => r.identity.non_family_friendly),
     true,
   );
+  const docTri = deriveTriState(
+    identities.map((r) => r.identity.is_documentary),
+    true,
+  );
   const priorityTri = deriveTriState(
     identities.map((r) => r.identity.priority_for_profile),
     true,
@@ -689,7 +700,7 @@ function BulkEditPanel({
   };
 
   const setFlagAll = async (
-    key: "noProfileNecessary" | "priorityForProfile" | "nonFamilyFriendly",
+    key: "noProfileNecessary" | "priorityForProfile" | "nonFamilyFriendly" | "isDocumentary",
     value: boolean,
   ) => {
     await applyToAll(`Set ${key}=${value}`, (idn) =>
@@ -819,6 +830,11 @@ function BulkEditPanel({
           label="Non-family-friendly"
           state={nffTri}
           onChange={(v) => void setFlagAll("nonFamilyFriendly", v)}
+        />
+        <TriFlag
+          label="Documentary"
+          state={docTri}
+          onChange={(v) => void setFlagAll("isDocumentary", v)}
         />
       </div>
 

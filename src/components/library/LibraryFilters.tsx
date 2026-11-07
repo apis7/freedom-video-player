@@ -69,6 +69,8 @@ export interface LibraryFilterState {
    *  (matches "Extended", "Director's Cut", "Final Cut", "Theatrical
    *  Cut", "Unrated", "Uncut" in the filename). */
   isExtended: PresenceFilter;
+  /** Documentary flag (user-set). */
+  isDocumentary: PresenceFilter;
 }
 
 export const EMPTY_FILTERS: LibraryFilterState = {
@@ -94,6 +96,7 @@ export const EMPTY_FILTERS: LibraryFilterState = {
   broken: "any",
   duplicates: "any",
   isExtended: "any",
+  isDocumentary: "any",
 };
 
 function presenceTest(value: boolean, filter: PresenceFilter): boolean {
@@ -314,6 +317,10 @@ export function applyFilters(
       if (!presenceTest(flagged, filters.isExtended)) return false;
     }
 
+    if (filters.isDocumentary !== "any") {
+      if (!presenceTest(!!row.identity.is_documentary, filters.isDocumentary)) return false;
+    }
+
     return true;
   });
 }
@@ -386,7 +393,8 @@ export function LibraryFilters({
     filters.is3d !== "any" ||
     filters.broken !== "any" ||
     filters.duplicates !== "any" ||
-    filters.isExtended !== "any";
+    filters.isExtended !== "any" ||
+    filters.isDocumentary !== "any";
 
   // Animate open/close instead of popping. Opening: mount collapsed, then
   // expand on the next frame. Closing: collapse, unmount after the
@@ -648,6 +656,11 @@ export function LibraryFilters({
               label="Extended Edition"
               value={filters.isExtended}
               onChange={(v) => onChange({ ...filters, isExtended: v })}
+            />
+            <PresenceMini
+              label="Documentary"
+              value={filters.isDocumentary}
+              onChange={(v) => onChange({ ...filters, isDocumentary: v })}
             />
           </div>
         </Section>

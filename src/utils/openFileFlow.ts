@@ -1,4 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
+import { withAutoActive } from "./profileMatches";
 import { useAppStore, packLanes } from "../state/appStore";
 import { DEFAULT_CATEGORIES } from "../state/categories";
 import { playback, profileIpc } from "../ipc";
@@ -219,6 +220,7 @@ export async function openVideoPath(
     loadingTimedOut: false,
     autosaveErrorShown: false,
     detectedProfiles: [],
+    profileScanPending: true,
     snips: [],
     selectedSnipId: null,
     selectedSnipIds: [],
@@ -226,6 +228,8 @@ export async function openVideoPath(
     snipLanes: {},
     markers: [],
     flags: [],
+    workStopMs: null,
+    completedAt: null,
     past: [],
     future: [],
     skipThatPendingStartMs: null,
@@ -390,10 +394,7 @@ export async function openVideoPath(
         await new Promise((r) => setTimeout(r, 1200));
         if (useAppStore.getState().currentFile !== selected) return;
         const matches = await profileIpc.scanFolderForProfiles(selected);
-        const detected = matches.map((m) => ({
-          ...m,
-          active: m.score.quality === "exact",
-        }));
+        const detected = withAutoActive(matches);
         const activeCount = detected.filter((d) => d.active).length;
         console.log(
           `[fvp:open] profile scan returned ${matches.length} match(es), ` +
@@ -406,15 +407,18 @@ export async function openVideoPath(
           })),
         );
         if (useAppStore.getState().currentFile === selected) {
-          useAppStore.setState({ detectedProfiles: detected });
+          useAppStore.setState({ detectedProfiles: detected, profileScanPending: false });
           // Now that scan finished, evaluate whether to surface the
           // safety banner. Triggered AFTER scan so detectedProfiles
-          // reflects reality.
+          // reflects reality (and corrects any banner shown earlier).
           const { evaluateSafetyBanner } = await import("./safetyBanner");
-          evaluateSafetyBanner();
+          evaluateSafetyBanner({ afterScan: true });
         }
       } catch (err) {
         console.error("[fvp:open] scan_folder_for_profiles FAILED:", err);
+        if (useAppStore.getState().currentFile === selected) {
+          useAppStore.setState({ profileScanPending: false });
+        }
       }
     })();
   } catch (err) {
@@ -456,6 +460,8 @@ function applyDraft(
     snips: draft.snips,
     markers: draft.markers,
     flags: flagsFromDto(draft.freeFile?.payload.flags),
+    workStopMs: draft.freeFile?.payload.work_stop_ms ?? null,
+    completedAt: draft.freeFile?.payload.completed_at ?? null,
     // Autosave files don't store lanes — repack so snips never stack on
     // one lane. Custom categories are global settings: merge, don't wipe.
     snipLanes: packLanes(draft.snips, draft.snipLanes),

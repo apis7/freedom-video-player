@@ -767,6 +767,7 @@ fn call_set_flags(db: &LibraryDb, args: Value) -> Result<Value, String> {
         ("non_family_friendly", arg_opt_bool(&args, "non_family_friendly")),
         ("is_3d", arg_opt_bool(&args, "is_3d")),
         ("is_extended", arg_opt_bool(&args, "is_extended")),
+        ("is_documentary", arg_opt_bool(&args, "is_documentary")),
     ];
     for (col, val) in pairs {
         if let Some(v) = val {

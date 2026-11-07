@@ -1,0 +1,16 @@
+# Hotkey tour coverage
+
+Tour: `src/components/HotkeyTour.tsx` (Profile Creator only, mock UI — mode `stage-set`).
+
+| Feature / screen | Tour step (title) | Real code | Mode | Last synced |
+|---|---|---|---|---|
+| Playback keys (play, seek, frame step, start/end, mute, subs, A/B) | Play / Pause … Profile preview (A/B) | `src/hooks/useHotkeys.ts` | stage-set | 2026-11-07 |
+| Markers & flags (drop, jump) | Drop a marker · Jump between markers & flags | `src/modes/Creator.tsx` | stage-set | 2026-11-07 |
+| Snip jump, select, multi-select, select all, preview | Jump between snips … Preview the selected snip | `src/modes/Creator.tsx` | stage-set | 2026-11-07 |
+| Edge activate / nudge / release | Activate a snip edge … Release the edge | `src/modes/Creator.tsx` | stage-set | 2026-11-07 |
+| Zoom / fit / zoom-to-snip / pan | Zoom in / out … Pan the view | `src/modes/Creator.tsx` | stage-set | 2026-11-07 |
+| Delete, undo / redo | Delete · Undo / Redo | `src/state/appStore.ts` | stage-set | 2026-11-07 |
+| Work stop | Mark where you stopped | `src/modes/Creator.tsx` (markWorkStop) | stage-set | 2026-11-07 |
+| Mark profile complete + summary | Mark the profile complete | `src/components/ProfileCompleteButton.tsx` | stage-set | 2026-11-07 |
+| Ctrl+drag copy, magnetic edges | — (finish card lists mouse moves; not a step) | `src/modes/Creator.tsx` | — | — |
+| Shortcut list | The shortcut list | `src/components/CheatsheetOverlay.tsx` | stage-set | 2026-11-07 |

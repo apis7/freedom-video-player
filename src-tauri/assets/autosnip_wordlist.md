@@ -116,6 +116,12 @@ gawd
 holy mother of god, mother of god
 bejesus
 
+## blasphemy-possible : flag
+# "God" on its own — FLAG only (no auto-snip), since it's often reverent
+# ("thank God", "God bless"). Whole-word match: "godmother", "godsend",
+# "godfather", "goddess", "godly" etc. are NOT flagged.
+god, god's
+
 
 
 ## violence : flag

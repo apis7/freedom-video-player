@@ -89,6 +89,7 @@ pub fn subtitle_candidates(video_path: &Path) -> Vec<std::path::PathBuf> {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("")
+        .trim()
         .to_lowercase();
 
     let mut dirs = vec![folder.to_path_buf()];
@@ -114,7 +115,8 @@ pub fn subtitle_candidates(video_path: &Path) -> Vec<std::path::PathBuf> {
             if !SUB_EXTS.contains(&ext.to_lowercase().as_str()) {
                 continue;
             }
-            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+            // Trimmed: "Movie (2008) .mp4" must still pair with "Movie (2008).srt".
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").trim().to_lowercase();
             let tokens: Vec<&str> = stem
                 .split(|c: char| !c.is_ascii_alphanumeric())
                 .filter(|t| !t.is_empty())
@@ -152,8 +154,7 @@ pub fn run_for_video(
 ) -> Result<Vec<AutoSnipMatch>, String> {
     let subs_path = find_subtitle_file(video_path)
         .ok_or_else(|| "no subtitle file found".to_string())?;
-    let content = std::fs::read_to_string(&subs_path)
-        .map_err(|e| format!("read {}: {e}", subs_path.display()))?;
+    let content = srt::read_text_file(&subs_path)?;
     let subs = srt::parse(&content).map_err(|e| format!("parse srt: {e}"))?;
     let wl = wordlist::parse_for(lang_code.unwrap_or("en"));
     Ok(matches(&wl, &subs))

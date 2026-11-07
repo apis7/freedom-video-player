@@ -33,6 +33,7 @@ import { LibraryThumbnailView } from "../components/library/LibraryThumbnailView
 import {
   LibraryFilters,
   EMPTY_FILTERS,
+  describeActiveFilters,
   applyFilters,
   type LibraryFilterState,
 } from "../components/library/LibraryFilters";
@@ -48,6 +49,7 @@ import { GooglePosterModal } from "../components/library/GooglePosterModal";
 import { FmrSummaryBadge } from "../components/library/FmrSummaryBadge";
 import { AnalyticsDashboard } from "../components/library/AnalyticsDashboard";
 import { FreeformNotesModal } from "../components/library/FreeformNotesModal";
+import { WishlistModal } from "../components/library/WishlistModal";
 import { AutoDetectSeriesModal } from "../components/library/AutoDetectSeriesModal";
 import { BrokenFileModal } from "../components/library/BrokenFileModal";
 import { AutoDetectSeasonsModal } from "../components/library/AutoDetectSeasonsModal";
@@ -143,6 +145,16 @@ export function LibraryMode() {
   const [filters, setFilters] = useState<LibraryFilterState>(EMPTY_FILTERS);
   const [prefs, setPrefs] = useState<LibraryUiPrefs>(loadPrefs);
   const [selectedFileIds, setSelectedFileIds] = useState<Set<number>>(new Set());
+  // A new search is a new context — drop the old selection so it can't
+  // silently narrow later actions (e.g. Roulette spinning only 2 movies).
+  const lastSearchRef = useRef<string | null>(null);
+  useEffect(() => {
+    const q = filters.searchText.trim();
+    if (lastSearchRef.current !== null && lastSearchRef.current !== q) {
+      setSelectedFileIds((prev) => (prev.size ? new Set() : prev));
+    }
+    lastSearchRef.current = q;
+  }, [filters.searchText]);
   const [primarySelectedId, setPrimarySelectedId] = useState<number | null>(null);
   const [scanProgress, setScanProgress] = useState<{
     folder_id: number;
@@ -166,6 +178,8 @@ export function LibraryMode() {
     items: MenuItem[];
   } | null>(null);
   const [rouletteOpen, setRouletteOpen] = useState(false);
+  /** Roulette "spin the whole library instead" override (ignores selection/scope). */
+  const [rouletteAll, setRouletteAll] = useState(false);
   // Bumps every time the list changes — child rails use it to refetch.
   const [listRefreshToken, setListRefreshToken] = useState(0);
   const [librarySettings, setLibrarySettings] =
@@ -182,6 +196,7 @@ export function LibraryMode() {
   const [familyExplainerOpen, setFamilyExplainerOpen] = useState(false);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [freeformNotesOpen, setFreeformNotesOpen] = useState(false);
+  const [wishlistOpen, setWishlistOpen] = useState(false);
   const [autoSeriesOpen, setAutoSeriesOpen] = useState(false);
   const [autoSeasonsOpen, setAutoSeasonsOpen] = useState<{
     seriesId: number;
@@ -1779,6 +1794,7 @@ export function LibraryMode() {
         <button
           onClick={() => {
             actlog("header", "open Roulette");
+            setRouletteAll(false);
             setRouletteOpen(true);
           }}
           disabled={rows.length === 0}
@@ -1834,6 +1850,10 @@ export function LibraryMode() {
           onOpenFreeformNotes={() => {
             actlog("tools", "open freeform notes");
             setFreeformNotesOpen(true);
+          }}
+          onOpenWishlist={() => {
+            actlog("tools", "open wishlist");
+            setWishlistOpen(true);
           }}
           onOpenDetectSeries={() => {
             actlog("tools", "open detect-series");
@@ -2391,8 +2411,16 @@ export function LibraryMode() {
         //   3. Fallback: the whole library (already-filtered for the
         //      view, which includes Family Mode masking)
         let poolRows: LibraryRow[];
-        if (selectedFileIds.size > 0) {
+        let poolLabel: string;
+        let filterNote: string | undefined;
+        let wholeLibrary = false;
+        if (rouletteAll) {
+          poolRows = rows;
+          poolLabel = "the whole library";
+          wholeLibrary = true;
+        } else if (selectedFileIds.size > 0) {
           poolRows = rows.filter((r) => selectedFileIds.has(r.file.id));
+          poolLabel = `your ${poolRows.length} selected movie${poolRows.length === 1 ? "" : "s"}`;
         } else if (
           activeScope.kind === "series" &&
           activeScope.id != null
@@ -2400,6 +2428,7 @@ export function LibraryMode() {
           poolRows = rows.filter(
             (r) => r.series?.series_id === activeScope.id,
           );
+          poolLabel = "this series";
         } else if (
           activeScope.kind === "collection" &&
           activeScope.id != null
@@ -2407,14 +2436,30 @@ export function LibraryMode() {
           poolRows = rows.filter((r) =>
             r.collections.some((c) => c.collection_id === activeScope.id),
           );
+          poolLabel = "this collection";
         } else {
           poolRows = filteredRows;
+          const active = describeActiveFilters(filters);
+          if (active.length > 0) {
+            poolLabel = `${poolRows.length} filtered movie${poolRows.length === 1 ? "" : "s"}`;
+            filterNote = `Filtered by: ${active.join(", ")}`;
+          } else {
+            poolLabel = "the whole library";
+          }
         }
-        const poolFileIds = poolRows.map((r) => r.file.id);
+        if (familyViewOn) filterNote = filterNote ? `${filterNote} · Family View on` : "Family View on";
+        const narrowed = !rouletteAll && poolLabel !== "the whole library";
+        // Whole library → empty list (backend picks from everything,
+        // still honouring Family View).
+        const poolFileIds = wholeLibrary ? [] : poolRows.map((r) => r.file.id);
         return (
           <MovieRouletteModal
+            key={rouletteAll ? "all" : "pool"}
             fileIds={poolFileIds}
             poolRows={poolRows}
+            poolLabel={poolLabel}
+            filterNote={filterNote}
+            onSpinWholeLibrary={narrowed ? () => setRouletteAll(true) : undefined}
             familyViewOn={familyViewOn}
             onClose={() => setRouletteOpen(false)}
           />
@@ -2506,6 +2551,7 @@ export function LibraryMode() {
       {freeformNotesOpen && (
         <FreeformNotesModal onClose={() => setFreeformNotesOpen(false)} />
       )}
+      {wishlistOpen && <WishlistModal onClose={() => setWishlistOpen(false)} />}
       {analyticsOpen && (
         <AnalyticsDashboard
           rows={rows}
@@ -2656,6 +2702,7 @@ function LibraryToolsMenu({
   onRunPossibleDuplicates,
   onRunFullMetadataRefresh,
   onOpenFreeformNotes,
+  onOpenWishlist,
 }: {
   onRunDuplicates: () => void;
   onRunUpgrades: () => void;
@@ -2664,6 +2711,7 @@ function LibraryToolsMenu({
   onRunPossibleDuplicates: () => void;
   onRunFullMetadataRefresh: () => void;
   onOpenFreeformNotes: () => void;
+  onOpenWishlist: () => void;
 }) {
   const [open, setOpen] = useState(false);
   // Close on Esc + outside-click.
@@ -2731,6 +2779,7 @@ function LibraryToolsMenu({
             "A general scratchpad for organizing your thoughts and profile-creation efforts in FVP. Autosaves whatever you type; stays on this machine.",
             onOpenFreeformNotes,
           )}
+          {item("🎯 Wishlist", "Checklist of movies to get — add titles, tick them off when you have them. Autosaves.", onOpenWishlist)}
         </div>
       )}
     </div>

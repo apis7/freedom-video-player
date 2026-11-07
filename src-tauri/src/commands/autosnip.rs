@@ -55,7 +55,7 @@ pub fn autosnip_find_subtitles(video_path: String) -> Option<String> {
 #[tauri::command]
 pub async fn parse_subtitle_file(path: String) -> Result<Vec<SubtitleEntry>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let content = std::fs::read_to_string(&path)
+        let content = autosnip::srt::read_text_file(std::path::Path::new(&path))
             .map_err(|e| format!("Couldn't read subtitle file {path}: {e}"))?;
         autosnip::srt::parse(&content).map_err(|e| format!("Couldn't parse subtitle file: {e}"))
     })

@@ -90,6 +90,8 @@ pub struct LibraryFile {
     /// .srt or an embedded subtitle track in the container. Maintained
     /// during the indexer's refresh pass.
     pub has_subtitle: Option<bool>,
+    /// Cached: the sibling .free is marked 100% complete (Creator).
+    pub profile_complete: bool,
 }
 
 /// The shape the frontend Library list works with — joins file + identity

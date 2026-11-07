@@ -53,6 +53,8 @@ export interface LibraryFile {
   drift_warning: boolean;
   has_free_sibling: boolean | null;
   has_subtitle: boolean | null;
+  /** The sibling .free is marked 100% complete (Creator → Mark complete). */
+  profile_complete: boolean;
 }
 
 export interface LibraryIdentity {

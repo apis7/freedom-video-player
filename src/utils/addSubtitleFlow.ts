@@ -51,8 +51,18 @@ export async function addSubtitleFlow(): Promise<void> {
       const entries = await subtitlesIpc.parseFile(picked);
       useAppStore.setState({ subtitleEntries: entries });
       entriesFrom = { video: useAppStore.getState().currentFile ?? "", src: picked };
-    } catch {
-      // Non-fatal — entries just won't show on the timeline.
+    } catch (err) {
+      // Playback can still show them (mpv reads more formats), but the
+      // Subs row and AutoSnip need the parsed lines — say so, don't hide it.
+      console.error("[subs] parse failed:", err);
+      useAppStore
+        .getState()
+        .showToast(
+          `The subtitles play, but FVP couldn't read their text (AutoSnip and the Subs row need it):
+${err}`,
+          "error",
+          9000,
+        );
     }
   } catch (err) {
     useAppStore

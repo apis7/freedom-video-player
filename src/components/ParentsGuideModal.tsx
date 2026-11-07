@@ -183,13 +183,7 @@ export function ParentsGuideModal({ onClose }: { onClose: () => void }) {
               Couldn&apos;t work out which movie this is. Set the movie title (Movie Info) or add the IMDb link, then try again.
             </div>
           )}
-          {load.state === "fetching" && (
-            <div className="text-fvp-muted py-10 text-center">
-              Loading IMDb&apos;s parents guide ({load.tt}) in a background browser window — usually 5–15
-              seconds. The first time in a while, IMDb runs a quick browser check first, so it can take up to
-              about a minute (FVP retries automatically).
-            </div>
-          )}
+          {load.state === "fetching" && <FetchingGuide tt={load.tt} />}
           {load.state === "error" && (
             <div className="py-8 text-center">
               <div className="text-fvp-err mb-3">{load.error}</div>
@@ -553,6 +547,26 @@ function AddTermsDialog({
             Add {toSave.length || ""} term{toSave.length === 1 ? "" : "s"}
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** Animated "working on it" state while the background fetch runs. */
+function FetchingGuide({ tt }: { tt: string }) {
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setSecs((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  return (
+    <div className="py-10 flex flex-col items-center gap-3 text-center">
+      <span className="inline-block w-8 h-8 border-[3px] border-fvp-border border-t-fvp-accent rounded-full animate-spin" />
+      <div className="text-fvp-text text-sm font-semibold">Fetching IMDb&apos;s parents guide…</div>
+      <div className="text-fvp-muted tabular-nums">{secs}s · {tt}</div>
+      <div className="text-fvp-muted max-w-md leading-relaxed">
+        Usually 5–15 seconds. The first time in a while, IMDb runs a quick browser check, so it can take up to
+        about a minute (FVP retries automatically).
       </div>
     </div>
   );

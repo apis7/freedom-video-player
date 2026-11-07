@@ -525,6 +525,15 @@ fn has_free_next_to(video: &Path) -> bool {
 /// None for any field when the file is unreadable, has no MAPS block,
 /// or the JSON parse fails. Cheap on local + network drives because
 /// `.free` files are tiny (single-digit KB).
+/// Is this .free marked 100% complete (payload.completed_at set)?
+fn free_is_complete(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .map(|v| v.get("payload").and_then(|p| p.get("completed_at")).is_some_and(|c| !c.is_null()))
+        .unwrap_or(false)
+}
+
 fn read_maps_from_free(path: &Path) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
@@ -592,7 +601,8 @@ pub fn refresh_free_siblings(db: &LibraryDb, folder_id: i64) -> Result<(), Strin
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                 by_dir.entry(parent.to_path_buf()).or_default().push((
                     *id,
-                    stem.to_lowercase(),
+                    // Trimmed: "Movie 2008 .mp4" pairs with "Movie 2008.free".
+                    stem.trim().to_lowercase(),
                     path.to_path_buf(),
                 ));
             }
@@ -618,7 +628,7 @@ pub fn refresh_free_siblings(db: &LibraryDb, folder_id: i64) -> Result<(), Strin
                 let Some(name_stem) = p.file_stem().and_then(|s| s.to_str()) else {
                     continue;
                 };
-                let lower = name_stem.to_lowercase();
+                let lower = name_stem.trim().to_lowercase();
                 if ext.eq_ignore_ascii_case("free") {
                     if lower.ends_with(".fvp-autosave") {
                         continue;
@@ -663,6 +673,15 @@ pub fn refresh_free_siblings(db: &LibraryDb, folder_id: i64) -> Result<(), Strin
             )
             .map_err(|e| format!("update has_subtitle: {e}"))?;
 
+            // "Profile complete" — read from the .free itself.
+            let complete: i64 = free_path.as_deref().map(free_is_complete).unwrap_or(false) as i64;
+            tx.execute(
+                "UPDATE library_files SET profile_complete = ?1
+                 WHERE id = ?2 AND profile_complete != ?1",
+                params![complete, file_id],
+            )
+            .map_err(|e| format!("update profile_complete: {e}"))?;
+
             // MAPS ingestion: when a .free exists, read its metadata
             // block once and cache to library_identities.
             if let Some(free_p) = free_path {
@@ -705,7 +724,8 @@ pub fn refresh_free_siblings(db: &LibraryDb, folder_id: i64) -> Result<(), Strin
 pub fn refresh_free_siblings_for_path(db: &LibraryDb, video_path: &str) -> Result<(), String> {
     let path = Path::new(video_path);
     let Some(parent) = path.parent() else { return Ok(()) };
-    let mut free_stems = std::collections::HashSet::new();
+    let mut free_stems: std::collections::HashMap<String, std::path::PathBuf> =
+        std::collections::HashMap::new();
     if let Ok(entries) = std::fs::read_dir(parent) {
         for e in entries.flatten() {
             let p = e.path();
@@ -718,11 +738,11 @@ pub fn refresh_free_siblings_for_path(db: &LibraryDb, video_path: &str) -> Resul
             let Some(name_stem) = p.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let lower = name_stem.to_lowercase();
+            let lower = name_stem.trim().to_lowercase();
             if lower.ends_with(".fvp-autosave") {
                 continue;
             }
-            free_stems.insert(lower);
+            free_stems.insert(lower, p.clone());
         }
     }
     // Find every file in this parent dir (library may have several
@@ -752,13 +772,22 @@ pub fn refresh_free_siblings_for_path(db: &LibraryDb, video_path: &str) -> Resul
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("")
+            .trim()
             .to_lowercase();
-        let has_free = free_stems.iter().any(|f| f.starts_with(&stem_lower));
-        let new_val: i64 = if has_free { 1 } else { 0 };
+        let free_path = free_stems
+            .iter()
+            .find(|(f, _)| f.starts_with(&stem_lower))
+            .map(|(_, p)| p.clone());
+        let new_val: i64 = if free_path.is_some() { 1 } else { 0 };
         let _ = conn.execute(
             "UPDATE library_files SET has_free_sibling = ?1
              WHERE id = ?2 AND (has_free_sibling IS NULL OR has_free_sibling != ?1)",
             params![new_val, file_id],
+        );
+        let complete: i64 = free_path.as_deref().map(free_is_complete).unwrap_or(false) as i64;
+        let _ = conn.execute(
+            "UPDATE library_files SET profile_complete = ?1 WHERE id = ?2 AND profile_complete != ?1",
+            params![complete, file_id],
         );
     }
     Ok(())
@@ -863,7 +892,8 @@ pub fn list_files_with_identity(db: &LibraryDb) -> Result<Vec<(LibraryFile, Libr
                 f.has_subtitle,
                 i.is_3d,
                 i.is_extended,
-                i.is_documentary
+                i.is_documentary,
+                f.profile_complete
              FROM library_files f
              JOIN library_identities i ON i.id = f.identity_id
              ORDER BY COALESCE(i.movie_title, f.path) COLLATE NOCASE",
@@ -888,6 +918,7 @@ pub fn list_files_with_identity(db: &LibraryDb) -> Result<Vec<(LibraryFile, Libr
                 drift_warning: r.get::<_, i64>(13)? != 0,
                 has_free_sibling: r.get::<_, Option<i64>>(43)?.map(|v| v != 0),
                 has_subtitle: r.get::<_, Option<i64>>(48)?.map(|v| v != 0),
+                profile_complete: r.get::<_, Option<i64>>(52)?.map(|v| v != 0).unwrap_or(false),
             };
             let movie_stars: Vec<String> = r
                 .get::<_, Option<String>>(23)?

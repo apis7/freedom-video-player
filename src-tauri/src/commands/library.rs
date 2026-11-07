@@ -734,7 +734,8 @@ pub fn get_row_core(
             f.has_subtitle,
             i.is_3d,
             i.is_extended,
-            i.is_documentary
+            i.is_documentary,
+            f.profile_complete
          FROM library_files f
          JOIN library_identities i ON i.id = f.identity_id
          WHERE f.id = ?1",
@@ -4808,7 +4809,8 @@ fn build_row(db: &LibraryDb, file_id: i64) -> Result<Option<LibraryRow>, String>
             f.has_subtitle,
             i.is_3d,
             i.is_extended,
-            i.is_documentary
+            i.is_documentary,
+            f.profile_complete
          FROM library_files f
          JOIN library_identities i ON i.id = f.identity_id
          WHERE f.id = ?1",
@@ -6843,6 +6845,7 @@ fn row_from(r: &rusqlite::Row<'_>) -> (LibraryFile, LibraryIdentity) {
         // Appended at SELECT index 43 (see list_files_with_identity).
         has_free_sibling: r.get::<_, Option<i64>>(43).ok().flatten().map(|v| v != 0),
         has_subtitle: r.get::<_, Option<i64>>(48).ok().flatten().map(|v| v != 0),
+        profile_complete: r.get::<_, i64>(52).unwrap_or_default() != 0,
     };
     let movie_stars: Vec<String> = r
         .get::<_, Option<String>>(23)

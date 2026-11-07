@@ -11,6 +11,50 @@ pub struct SubtitleEntry {
     pub text: String,
 }
 
+/// Read a subtitle file as text whatever its encoding: UTF-8 (with or
+/// without BOM), UTF-16 LE/BE (BOM, or BOM-less detected by NUL bytes —
+/// common for subs saved from Windows tools), else Windows-1252/Latin-1.
+/// `fs::read_to_string` alone rejected anything that wasn't UTF-8.
+pub fn read_text_file(path: &std::path::Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    Ok(decode_text(&bytes))
+}
+
+pub fn decode_text(b: &[u8]) -> String {
+    fn utf16(b: &[u8], le: bool) -> String {
+        let units: Vec<u16> = b
+            .chunks_exact(2)
+            .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+            .collect();
+        String::from_utf16_lossy(&units)
+    }
+    if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(&b[3..]).into_owned();
+    }
+    if b.starts_with(&[0xFF, 0xFE]) {
+        return utf16(&b[2..], true);
+    }
+    if b.starts_with(&[0xFE, 0xFF]) {
+        return utf16(&b[2..], false);
+    }
+    // BOM-less UTF-16: lots of NULs in odd (LE) or even (BE) positions.
+    let sample = &b[..b.len().min(400)];
+    let odd_nuls = sample.iter().skip(1).step_by(2).filter(|&&x| x == 0).count();
+    let even_nuls = sample.iter().step_by(2).filter(|&&x| x == 0).count();
+    let half = sample.len() / 2;
+    if half > 8 && odd_nuls * 3 > half {
+        return utf16(b, true);
+    }
+    if half > 8 && even_nuls * 3 > half {
+        return utf16(b, false);
+    }
+    match std::str::from_utf8(b) {
+        Ok(s) => s.to_owned(),
+        // Windows-1252 ~ Latin-1 for subtitle text; never fails.
+        Err(_) => b.iter().map(|&c| c as char).collect(),
+    }
+}
+
 pub fn parse(input: &str) -> Result<Vec<SubtitleEntry>, String> {
     // Strip UTF-8 BOM if present.
     let s = input.trim_start_matches('\u{FEFF}');
@@ -138,5 +182,27 @@ mod tests {
         let entries = parse(input).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].text, "Valid");
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+
+    #[test]
+    fn decodes_utf16le_with_bom() {
+        let text = "1\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\n";
+        let mut b = vec![0xFF, 0xFE];
+        for u in text.encode_utf16() {
+            b.extend_from_slice(&u.to_le_bytes());
+        }
+        let s = decode_text(&b);
+        assert_eq!(s, text);
+        assert_eq!(parse(&s).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn decodes_latin1_fallback() {
+        assert_eq!(decode_text(b"caf\xe9"), "caf\u{e9}");
     }
 }

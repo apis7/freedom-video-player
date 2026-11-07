@@ -12,6 +12,12 @@ interface Props {
   /** Pool of rows to source faces for the spin animation from. Cheap to
    *  pass in since the parent already has them on screen. */
   poolRows: LibraryRow[];
+  /** What's being spun, e.g. "your 2 selected movies" / "the whole library". */
+  poolLabel?: string;
+  /** e.g. 'Filtered by: search "red", Documentary'. */
+  filterNote?: string;
+  /** Present when the pool is narrowed (selection / filters / series / collection). */
+  onSpinWholeLibrary?: () => void;
   familyViewOn: boolean;
   onClose: () => void;
 }
@@ -30,7 +36,7 @@ const REVEAL_DELAY_MS = 400;
  * Mounts a backdrop that swallows pointer events so the user can't
  * accidentally click through the dramatic moment.
  */
-export function MovieRouletteModal({ fileIds, poolRows, familyViewOn, onClose }: Props) {
+export function MovieRouletteModal({ fileIds, poolRows, poolLabel, filterNote, onSpinWholeLibrary, familyViewOn, onClose }: Props) {
   const inc = useAppStore((s) => s.incrementOpenModalCount);
   const dec = useAppStore((s) => s.decrementOpenModalCount);
   const showToast = useAppStore((s) => s.showToast);
@@ -159,7 +165,6 @@ export function MovieRouletteModal({ fileIds, poolRows, familyViewOn, onClose }:
               ? "Drumroll please…"
               : "Couldn't pick a movie."}
         </div>
-
         {stage !== "error" && (
           <div className="relative">
             <div
@@ -173,6 +178,35 @@ export function MovieRouletteModal({ fileIds, poolRows, familyViewOn, onClose }:
               <ReelFace row={stage === "reveal" ? winner : reelFace} />
             </div>
             {stage === "reveal" && <ConfettiBurst />}
+          </div>
+        )}
+
+        {/* What's being spun — floats just under the reel. Highlighted when
+            a selection / filter / series narrows the pool. */}
+        {poolLabel && (
+          <div
+            className={clsx(
+              "mt-3 px-3 py-1.5 rounded-full text-[11px] flex items-center gap-2 max-w-full shadow-lg",
+              onSpinWholeLibrary
+                ? "bg-fvp-warn/15 border border-fvp-warn/50 text-fvp-warn"
+                : "bg-fvp-surface/80 border border-fvp-border text-fvp-muted",
+            )}
+          >
+            <span className="truncate">
+              {onSpinWholeLibrary ? "⚠ " : ""}Picking from <span className="font-semibold">{poolLabel}</span>
+              {filterNote ? <> · {filterNote}</> : null}
+            </span>
+            {onSpinWholeLibrary && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSpinWholeLibrary();
+                }}
+                className="shrink-0 px-2 py-0.5 rounded-full border border-fvp-border bg-fvp-surface text-fvp-text hover:bg-fvp-surface2"
+              >
+                Spin the whole library instead
+              </button>
+            )}
           </div>
         )}
 

@@ -398,6 +398,13 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE library_identities ADD COLUMN is_documentary INTEGER NOT NULL DEFAULT 0;
     "#,
+    // ── v18 — profile marked complete ─────────────────────────────────
+    //
+    // Cached from the sibling .free's payload.completed_at (Creator →
+    // Mark complete). Maintained by refresh_free_siblings[_for_path].
+    r#"
+    ALTER TABLE library_files ADD COLUMN profile_complete INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 /// Thread-safe handle around a single `Connection`. SQLite's serialized

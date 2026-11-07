@@ -71,6 +71,8 @@ export interface LibraryFilterState {
   isExtended: PresenceFilter;
   /** Documentary flag (user-set). */
   isDocumentary: PresenceFilter;
+  /** Profile marked 100% complete in the Creator. */
+  profileComplete: PresenceFilter;
 }
 
 export const EMPTY_FILTERS: LibraryFilterState = {
@@ -97,7 +99,31 @@ export const EMPTY_FILTERS: LibraryFilterState = {
   duplicates: "any",
   isExtended: "any",
   isDocumentary: "any",
+  profileComplete: "any",
 };
+
+/** Short human list of the filters that are on, e.g.
+ *  ['search "red"', 'Documentary: yes', 'tags: kids']. Empty = none. */
+export function describeActiveFilters(f: LibraryFilterState): string[] {
+  const out: string[] = [];
+  const LABEL: Partial<Record<keyof LibraryFilterState, string>> = {
+    profileFilter: "Profile", watchFilter: "Watched", nonFamilyFriendly: "Non-family-friendly",
+    mapsFiltered: "MAPS (filtered)", mapsUnfiltered: "MAPS (unfiltered)", addedRange: "Added",
+    lastWatchedRange: "Last watched", hasPoster: "Poster", hasYear: "Year", hasResolution: "Resolution",
+    hasRuntime: "Runtime", hasNotes: "Notes", sizeFilter: "Size", seriesFilter: "Series", is3d: "3D",
+    broken: "Broken path", duplicates: "Duplicates", isExtended: "Extended", isDocumentary: "Documentary",
+    profileComplete: "Profile complete",
+  };
+  if (f.searchText.trim()) out.push(`search "${f.searchText.trim()}"`);
+  if (f.tags.length) out.push(`tags: ${f.tags.join(", ")}`);
+  if (f.genres.length) out.push(`genres: ${f.genres.join(", ")}`);
+  if (f.priorityForProfile) out.push("priority for profile");
+  for (const [k, label] of Object.entries(LABEL) as [keyof LibraryFilterState, string][]) {
+    const v = f[k];
+    if (v !== EMPTY_FILTERS[k]) out.push(`${label}: ${String(v).replace(/_/g, " ")}`);
+  }
+  return out;
+}
 
 function presenceTest(value: boolean, filter: PresenceFilter): boolean {
   if (filter === "any") return true;
@@ -317,6 +343,10 @@ export function applyFilters(
       if (!presenceTest(flagged, filters.isExtended)) return false;
     }
 
+    if (filters.profileComplete !== "any") {
+      if (!presenceTest(!!row.file.profile_complete, filters.profileComplete)) return false;
+    }
+
     if (filters.isDocumentary !== "any") {
       if (!presenceTest(!!row.identity.is_documentary, filters.isDocumentary)) return false;
     }
@@ -394,7 +424,8 @@ export function LibraryFilters({
     filters.broken !== "any" ||
     filters.duplicates !== "any" ||
     filters.isExtended !== "any" ||
-    filters.isDocumentary !== "any";
+    filters.isDocumentary !== "any" ||
+    filters.profileComplete !== "any";
 
   // Animate open/close instead of popping. Opening: mount collapsed, then
   // expand on the next frame. Closing: collapse, unmount after the
@@ -470,12 +501,30 @@ export function LibraryFilters({
       <div className="overflow-hidden min-h-0">
       <div className="px-3 py-2 space-y-3">
         <Section title="Search">
-          <input
-            value={filters.searchText}
-            onChange={(e) => onChange({ ...filters, searchText: e.target.value })}
-            placeholder="title, keywords, tags…"
-            className="w-full bg-fvp-bg border border-fvp-border focus:border-fvp-accent rounded px-2 py-1 text-xs text-fvp-text outline-none"
-          />
+          <div className="relative">
+            <input
+              value={filters.searchText}
+              onChange={(e) => onChange({ ...filters, searchText: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && filters.searchText) {
+                  e.stopPropagation();
+                  onChange({ ...filters, searchText: "" });
+                }
+              }}
+              placeholder="title, keywords, tags…"
+              className="w-full bg-fvp-bg border border-fvp-border focus:border-fvp-accent rounded pl-2 pr-6 py-1 text-xs text-fvp-text outline-none"
+            />
+            {filters.searchText && (
+              <button
+                onClick={() => onChange({ ...filters, searchText: "" })}
+                className="absolute right-1 top-1/2 -translate-y-1/2 w-4 h-4 flex items-center justify-center rounded-full text-fvp-muted hover:text-fvp-text hover:bg-fvp-surface2 text-[11px] leading-none"
+                title="Clear search (Esc)"
+                aria-label="Clear search"
+              >
+                ✕
+              </button>
+            )}
+          </div>
         </Section>
 
         <Section title="Profile">
@@ -656,6 +705,11 @@ export function LibraryFilters({
               label="Extended Edition"
               value={filters.isExtended}
               onChange={(v) => onChange({ ...filters, isExtended: v })}
+            />
+            <PresenceMini
+              label="Profile complete"
+              value={filters.profileComplete}
+              onChange={(v) => onChange({ ...filters, profileComplete: v })}
             />
             <PresenceMini
               label="Documentary"

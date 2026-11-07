@@ -181,28 +181,56 @@ fn decode_b64url(s: &str) -> Option<Vec<u8>> {
 
 /// Make the scraper window impossible to see or click, while Windows still
 /// treats it as a shown window (hidden webviews get throttled and IMDb's
-/// bot-check never finishes): fully transparent layered window, click-through,
-/// never activates, no taskbar/Alt-Tab entry. Belt-and-braces with the
-/// off-screen position, which Windows doesn't always honour.
+/// bot-check never finishes): parked outside every monitor via SetWindowPos,
+/// click-through, never activates, no taskbar/Alt-Tab entry. (A transparent
+/// layered window doesn't work — WebView2 ignores layered alpha.)
 fn make_invisible(window: &tauri::WebviewWindow) {
     #[cfg(target_os = "windows")]
     {
+        use windows_sys::Win32::Foundation::RECT;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE,
-            LWA_ALPHA, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+            GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos,
+            GWL_EXSTYLE, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOSIZE,
+            SWP_NOZORDER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
         };
         if let Ok(h) = window.hwnd() {
             let hwnd = h.0 as windows_sys::Win32::Foundation::HWND;
             unsafe {
+                // No taskbar / Alt-Tab entry, never activates, click-through.
                 let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                let add = (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize;
+                let add = (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize;
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | add);
-                SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+                // Park it fully outside the whole virtual desktop (all
+                // monitors), measured in physical pixels. The builder's
+                // `position` isn't reliably honoured, so do it directly.
+                let mut r: RECT = std::mem::zeroed();
+                GetWindowRect(hwnd, &mut r);
+                let w = (r.right - r.left).max(1);
+                let h_px = (r.bottom - r.top).max(1);
+                let x = GetSystemMetrics(SM_XVIRTUALSCREEN) - w - 200;
+                let y = GetSystemMetrics(SM_YVIRTUALSCREEN) - h_px - 200;
+                SetWindowPos(hwnd, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
         }
     }
     #[cfg(not(target_os = "windows"))]
     let _ = window;
+}
+
+/// Log where the scraper window really is (verifies it's off-screen).
+fn log_window_rect(window: &tauri::WebviewWindow, when: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        if let Ok(h) = window.hwnd() {
+            let mut r: RECT = unsafe { std::mem::zeroed() };
+            unsafe { GetWindowRect(h.0 as windows_sys::Win32::Foundation::HWND, &mut r) };
+            crate::log!("parents-guide", "  window rect {when}: ({},{})-({},{})", r.left, r.top, r.right, r.bottom);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, when);
 }
 
 /// One scrape attempt in a fresh window. Returns the encoded payload.
@@ -229,8 +257,8 @@ async fn scrape_once(
 
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(parsed))
         .title("FVP — fetching parents guide")
-        // Built hidden, made fully transparent + click-through, THEN shown
-        // (see make_invisible) — so it can never flash on screen.
+        // Built hidden, parked outside every monitor + click-through, THEN
+        // shown (see make_invisible) — so it never appears on screen.
         .visible(false)
         .focused(false)
         .decorations(false)
@@ -265,6 +293,9 @@ async fn scrape_once(
         .map_err(|e| format!("open window: {e}"))?;
     make_invisible(&window);
     let _ = window.show();
+    // Showing can move it back on-screen — re-park and verify.
+    make_invisible(&window);
+    log_window_rect(&window, "after show");
 
     let t0 = std::time::Instant::now();
     let got = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(timeout))

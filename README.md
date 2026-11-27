@@ -5,8 +5,9 @@ share `.free` profiles to automate modified playback of your own video
 files without modifying them.
 
 > *Freedom Video Player. Helping you hit the "skip" button.*
-> 
+
 https://github.com/user-attachments/assets/c32f8c10-a10b-465a-9b04-07d98bdc7679
+
 <sub>Demo footage: *Sprite Fright* © Blender Foundation | studio.blender.org — CC BY 4.0</sub>
 
 

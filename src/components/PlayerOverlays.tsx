@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
+import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "../state/appStore";
+import { libraryIpc } from "../ipc/library";
 
 /**
  * Tiny FVP badge in the top-left of the video when a profile is
@@ -83,6 +85,92 @@ export function MoviePathOverlay() {
       )}
     >
       {currentFile}
+    </div>
+  );
+}
+
+interface WeatherNow {
+  temp_f: number | null;
+  conditions: string | null;
+  place: string | null;
+}
+
+/**
+ * See-through date / time / weather panel for movies flagged
+ * "Background" in the Library (fireplace, aquarium, scenery…).
+ * Settings → Player Mode → "Date / time / weather on Background
+ * movies" (default ON). Weather needs a US ZIP in the same section;
+ * the backend caches it for 20 min, we re-ask every 10.
+ */
+export function BackgroundInfoOverlay() {
+  const enabled = useAppStore((s) => s.playerBackgroundOverlay);
+  const zip = useAppStore((s) => s.weatherZip);
+  const currentFile = useAppStore((s) => s.currentFile);
+  const [isBackground, setIsBackground] = useState(false);
+  const [now, setNow] = useState(() => new Date());
+  const [weather, setWeather] = useState<WeatherNow | null>(null);
+
+  // Is the playing file a Background movie? Silent no-op when the
+  // file isn't in the library.
+  useEffect(() => {
+    setIsBackground(false);
+    if (!enabled || !currentFile) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const fileId = await libraryIpc.findFileByPath(currentFile);
+        if (cancelled || fileId == null) return;
+        const row = await libraryIpc.getRow(fileId);
+        if (!cancelled) setIsBackground(!!row?.identity.is_background);
+      } catch {
+        /* library unavailable — no overlay */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, currentFile]);
+
+  const show = enabled && isBackground && !!currentFile;
+
+  useEffect(() => {
+    if (!show) return;
+    const t = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(t);
+  }, [show]);
+
+  useEffect(() => {
+    setWeather(null);
+    if (!show || zip.length !== 5) return;
+    let cancelled = false;
+    const load = () =>
+      invoke<WeatherNow | null>("weather_current", { zip })
+        .then((w) => !cancelled && setWeather(w))
+        .catch(() => {});
+    void load();
+    const t = window.setInterval(load, 10 * 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(t);
+    };
+  }, [show, zip]);
+
+  if (!show) return null;
+  const wx = weather
+    ? [weather.temp_f != null ? `${weather.temp_f}°F` : null, weather.conditions]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+  return (
+    <div className="absolute top-12 left-3 px-4 py-3 rounded-lg bg-black/35 backdrop-blur-[2px] text-white pointer-events-none select-none shadow-lg">
+      <div className="text-4xl font-light leading-none tabular-nums drop-shadow">
+        {now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+      </div>
+      <div className="mt-1.5 text-sm text-white/85 drop-shadow">
+        {now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}
+      </div>
+      {wx && <div className="mt-1 text-sm text-white/85 drop-shadow">{wx}</div>}
+      {weather?.place && <div className="text-[11px] text-white/55">{weather.place}</div>}
     </div>
   );
 }

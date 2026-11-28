@@ -20,6 +20,9 @@ interface PersistedSettings {
   authorHandle?: string | null;
   playerShowProfileIcon?: boolean;
   playerShowPathOnStart?: boolean;
+  playerShowAgendaNotice?: boolean;
+  playerBackgroundOverlay?: boolean;
+  weatherZip?: string;
   googleCseApiKey?: string;
   googleCseId?: string;
   fmrSummary?: import("../state/types").FmrSummary | null;
@@ -64,6 +67,11 @@ export function useSettingsPersist() {
             parsed.playerShowProfileIcon ?? s.playerShowProfileIcon,
           playerShowPathOnStart:
             parsed.playerShowPathOnStart ?? s.playerShowPathOnStart,
+          playerShowAgendaNotice:
+            parsed.playerShowAgendaNotice ?? s.playerShowAgendaNotice,
+          playerBackgroundOverlay:
+            parsed.playerBackgroundOverlay ?? s.playerBackgroundOverlay,
+          weatherZip: parsed.weatherZip ?? s.weatherZip,
           googleCseApiKey: parsed.googleCseApiKey ?? s.googleCseApiKey,
           googleCseId: parsed.googleCseId ?? s.googleCseId,
           fmrSummary: parsed.fmrSummary ?? s.fmrSummary,
@@ -92,6 +100,9 @@ export function useSettingsPersist() {
         state.authorHandle !== prev.authorHandle ||
         state.playerShowProfileIcon !== prev.playerShowProfileIcon ||
         state.playerShowPathOnStart !== prev.playerShowPathOnStart ||
+        state.playerShowAgendaNotice !== prev.playerShowAgendaNotice ||
+        state.playerBackgroundOverlay !== prev.playerBackgroundOverlay ||
+        state.weatherZip !== prev.weatherZip ||
         state.googleCseApiKey !== prev.googleCseApiKey ||
         state.googleCseId !== prev.googleCseId ||
         state.fmrSummary !== prev.fmrSummary;
@@ -112,6 +123,9 @@ export function useSettingsPersist() {
         authorHandle: state.authorHandle,
         playerShowProfileIcon: state.playerShowProfileIcon,
         playerShowPathOnStart: state.playerShowPathOnStart,
+        playerShowAgendaNotice: state.playerShowAgendaNotice,
+        playerBackgroundOverlay: state.playerBackgroundOverlay,
+        weatherZip: state.weatherZip,
         googleCseApiKey: state.googleCseApiKey,
         googleCseId: state.googleCseId,
         fmrSummary: state.fmrSummary,

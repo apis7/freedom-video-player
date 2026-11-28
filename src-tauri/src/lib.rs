@@ -494,6 +494,7 @@ pub fn run() {
             commands::library::library_get_poster_bytes,
             commands::library::library_refresh_metadata,
             commands::library::library_set_flags,
+            commands::weather::weather_current,
             commands::library::library_set_tags,
             commands::library::library_set_notes,
             commands::library::library_set_family_rating,

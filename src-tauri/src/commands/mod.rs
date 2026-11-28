@@ -6,4 +6,5 @@ pub mod peaks;
 pub mod playback;
 pub mod profile;
 pub mod tmdb;
+pub mod weather;
 pub mod window;

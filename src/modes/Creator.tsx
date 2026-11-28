@@ -19,6 +19,7 @@ import { revealFileInExplorer } from "../utils/revealFile";
 import { CategorizePrompt } from "../components/CategorizePrompt";
 import { ProfileCompleteButton } from "../components/ProfileCompleteButton";
 import { ParentsGuideModal } from "../components/ParentsGuideModal";
+import { AgendaNoticeModal } from "../components/AgendaNotice";
 import { ImdbLinkModal } from "../components/ImdbLinkModal";
 import { SearchAndFlagModal } from "../components/SearchAndFlagModal";
 import { FindInSubsBar } from "../components/FindInSubsBar";
@@ -90,6 +91,7 @@ export function CreatorMode() {
   const [showClearAllConfirm, setShowClearAllConfirm] = useState(false);
   const [showImdbModal, setShowImdbModal] = useState(false);
   const [showParentsGuide, setShowParentsGuide] = useState(false);
+  const [showAgendaNotice, setShowAgendaNotice] = useState(false);
   const [showGroupsModal, setShowGroupsModal] = useState(false);
   const imdbUrl = useAppStore((s) => s.imdbUrl);
   const [autoSnipState, setAutoSnipState] = useState<
@@ -149,6 +151,12 @@ export function CreatorMode() {
     const handler = () => setShowParentsGuide(true);
     window.addEventListener("fvp:request-parents-guide", handler);
     return () => window.removeEventListener("fvp:request-parents-guide", handler);
+  }, []);
+
+  useEffect(() => {
+    const handler = () => setShowAgendaNotice(true);
+    window.addEventListener("fvp:request-agenda-notice", handler);
+    return () => window.removeEventListener("fvp:request-agenda-notice", handler);
   }, []);
 
   // Ctrl+S — Save. Silent overwrite when lastSavedPath is set; otherwise
@@ -777,6 +785,7 @@ export function CreatorMode() {
         <ImdbLinkModal initial={imdbUrl} onClose={() => setShowImdbModal(false)} />
       )}
       {showParentsGuide && <ParentsGuideModal onClose={() => setShowParentsGuide(false)} />}
+      {showAgendaNotice && <AgendaNoticeModal onClose={() => setShowAgendaNotice(false)} />}
       <CategorizePrompt />
       <WorkStopAnnouncer />
       {showGroupsModal && (
@@ -1093,6 +1102,7 @@ function CreatorTopToolbar({
       >
         Parents guide
       </button>
+      <AgendaNoticeButton />
       <AuthorHandleIconButton />
       <Sep />
       <ToolbarButton
@@ -1191,6 +1201,29 @@ function SaveStatusPill() {
 }
 
 /** Toolbar button → opens the Movie Info modal in edit mode. */
+/** Toolbar button for the Agenda Notice preface (see AgendaNotice.tsx). */
+function AgendaNoticeButton() {
+  const has = useAppStore((s) => (s.agendaNotice?.text.length ?? 0) > 0);
+  return (
+    <button
+      onClick={() => window.dispatchEvent(new CustomEvent("fvp:request-agenda-notice"))}
+      title={
+        has
+          ? "Agenda Notice set — scrolls before the movie when played from the start. Click to edit."
+          : "Add an Agenda Notice: a preface (with optional music from the movie) that plays before the movie"
+      }
+      className={clsx(
+        "px-2 py-1 rounded text-[11px] cursor-pointer border",
+        has
+          ? "bg-fvp-accent/15 text-fvp-accent hover:bg-fvp-accent/25 border-transparent"
+          : "border-fvp-border text-fvp-text hover:bg-fvp-surface2",
+      )}
+    >
+      {has ? "✓ Agenda notice" : "+ Agenda notice"}
+    </button>
+  );
+}
+
 function MovieInfoButton() {
   const [open, setOpen] = useState(false);
   const movieTitle = useAppStore((s) => s.movieTitle);

@@ -90,6 +90,7 @@ export function useAutosaveDraft() {
         state.moviePlot !== prev.moviePlot ||
         state.imdbRating !== prev.imdbRating ||
         state.imdbId !== prev.imdbId ||
+        state.agendaNotice !== prev.agendaNotice ||
         state.currentFile !== prev.currentFile ||
         state.currentFileFingerprint !== prev.currentFileFingerprint ||
         state.autosaveDraft !== prev.autosaveDraft;
@@ -133,6 +134,7 @@ export function useAutosaveDraft() {
             movie_plot: state.moviePlot,
             imdb_rating: state.imdbRating,
             imdb_id: state.imdbId,
+            agenda_notice: state.agendaNotice,
           },
           snips: state.snips,
           groups: state.groups,

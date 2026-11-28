@@ -83,6 +83,8 @@ export interface LibraryIdentity {
   is_3d: boolean;
   is_extended: boolean;
   is_documentary: boolean;
+  /** Passive scenery (fireplace, aquarium…) — playback shows the date/time/weather overlay. */
+  is_background: boolean;
   manual_title: boolean;
   manual_year: boolean;
   manual_thumbnail: boolean;
@@ -201,6 +203,7 @@ export const libraryIpc = {
       is3d?: boolean;
       isExtended?: boolean;
       isDocumentary?: boolean;
+      isBackground?: boolean;
     },
   ) =>
     libInvoke<void>("set_flags", {
@@ -211,6 +214,7 @@ export const libraryIpc = {
       is3d: flags.is3d ?? null,
       isExtended: flags.isExtended ?? null,
       isDocumentary: flags.isDocumentary ?? null,
+      isBackground: flags.isBackground ?? null,
     }),
   setTags: (identityId: number, tags: string[]) =>
     libInvoke<void>("set_tags", { identityId, tags }),

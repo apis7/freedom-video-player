@@ -102,7 +102,8 @@ export function useProfileApplication() {
       }
 
 
-      if (!state.currentFile || !state.abToggleOn) {
+      // Agenda Notice plays the movie's own music cue — never filter it.
+      if (!state.currentFile || !state.abToggleOn || state.agendaPlaying) {
         if (
           ownership.current.mutedByUs ||
           ownership.current.freezeSnipId ||

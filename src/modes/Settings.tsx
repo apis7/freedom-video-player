@@ -33,7 +33,13 @@ export function SettingsMode() {
   const playerShowProfileIcon = useAppStore((s) => s.playerShowProfileIcon);
   const setPlayerShowProfileIcon = useAppStore((s) => s.setPlayerShowProfileIcon);
   const playerShowPathOnStart = useAppStore((s) => s.playerShowPathOnStart);
+  const playerShowAgendaNotice = useAppStore((s) => s.playerShowAgendaNotice);
+  const setPlayerShowAgendaNotice = useAppStore((s) => s.setPlayerShowAgendaNotice);
   const setPlayerShowPathOnStart = useAppStore((s) => s.setPlayerShowPathOnStart);
+  const playerBackgroundOverlay = useAppStore((s) => s.playerBackgroundOverlay);
+  const setPlayerBackgroundOverlay = useAppStore((s) => s.setPlayerBackgroundOverlay);
+  const weatherZip = useAppStore((s) => s.weatherZip);
+  const setWeatherZip = useAppStore((s) => s.setWeatherZip);
 
   // Scroll container ref + scroll-to-top button visibility. The
   // div below is itself the scrolling container (overflow-auto), so
@@ -106,6 +112,29 @@ export function SettingsMode() {
           label="Show movie file path briefly on play"
           help="When you start a movie from the very beginning, the file path appears at the bottom for ~5 seconds then fades out. Only fires for fresh starts (resumes don't trigger it)."
         />
+        <Toggle
+          checked={playerShowAgendaNotice}
+          onChange={setPlayerShowAgendaNotice}
+          label="Play the Agenda Notice before movies"
+          help="When a movie's profile has an Agenda Notice, it scrolls on screen (with its music, if set) before the movie starts from the beginning. Esc or Skip jumps straight to the movie."
+        />
+        <Toggle
+          checked={playerBackgroundOverlay}
+          onChange={setPlayerBackgroundOverlay}
+          label="Date / time / weather on Background movies"
+          help="Movies checked as Background in the Library (fireplace, aquarium, scenery…) show a see-through date, time and weather panel in the top-left corner."
+        />
+        <label className="flex flex-wrap items-center gap-2 p-2 rounded border border-fvp-border bg-fvp-surface text-xs text-fvp-text">
+          <span className="text-fvp-muted">Weather ZIP code (US)</span>
+          <input
+            value={weatherZip}
+            onChange={(e) => setWeatherZip(e.target.value.replace(/[^0-9]/g, "").slice(0, 5))}
+            placeholder="e.g. 68404"
+            inputMode="numeric"
+            className="w-24 px-2 py-1 bg-fvp-bg border border-fvp-border rounded text-xs focus:border-fvp-accent outline-none"
+          />
+          <span className="text-fvp-muted text-[11px]">Blank = date and time only.</span>
+        </label>
         <StereoDefaultSetting />
       </Section>
 

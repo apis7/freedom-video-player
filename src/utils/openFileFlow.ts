@@ -260,6 +260,8 @@ export async function openVideoPath(
     moviePlot: null,
     imdbRating: null,
     imdbId: null,
+    agendaNotice: null,
+    agendaPlaying: false,
     // Reset save tracking for the new file. Tracker will recompute on the
     // first state change after this clear; empty + no saved-snapshot = clean.
     lastSavedSnapshot: null,
@@ -479,6 +481,7 @@ function applyDraft(
     moviePlot: meta?.movie_plot ?? null,
     imdbRating: meta?.imdb_rating ?? null,
     imdbId: meta?.imdb_id ?? null,
+    agendaNotice: meta?.agenda_notice ?? null,
     selectedSnipId: null,
     selectedSnipIds: [],
     past: [],

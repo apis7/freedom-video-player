@@ -39,6 +39,16 @@ export interface ProfileMetadata {
   movie_plot?: string | null;
   imdb_rating?: number | null;
   imdb_id?: string | null;
+  /** Preface shown as scrolling text before the movie plays from the start. */
+  agenda_notice?: AgendaNotice | null;
+}
+
+export interface AgendaNotice {
+  text: string;
+  /** Who wrote it (name + credentials). */
+  author?: string | null;
+  /** Where in the movie the background music starts. null = silent. */
+  music_start_ms?: number | null;
 }
 
 export type MapsTier =
@@ -63,6 +73,7 @@ export const MAPS_TIERS: { value: MapsTier; label: string; color: string }[] = [
 
 export const MAX_MAPS_SUMMARY_LEN = 200;
 export const MAX_MOVIE_PLOT_LEN = 5000;
+export const MAX_AGENDA_NOTICE_LEN = 20000;
 export const MAX_STARS_PER_MOVIE = 10;
 
 export interface TmdbSearchResult {

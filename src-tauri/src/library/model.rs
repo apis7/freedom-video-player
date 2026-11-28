@@ -46,6 +46,7 @@ pub struct LibraryIdentity {
     pub is_3d: bool,
     pub is_extended: bool,
     pub is_documentary: bool,
+    pub is_background: bool,
     pub manual_title: bool,
     pub manual_year: bool,
     pub manual_thumbnail: bool,

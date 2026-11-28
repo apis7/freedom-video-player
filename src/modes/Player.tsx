@@ -4,7 +4,7 @@ import { useAppStore } from "../state/appStore";
 import { TransportBar } from "../components/TransportBar";
 import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { ProfileChip } from "../components/ProfileChip";
-import { ProfileActiveIcon, MoviePathOverlay } from "../components/PlayerOverlays";
+import { ProfileActiveIcon, MoviePathOverlay, BackgroundInfoOverlay } from "../components/PlayerOverlays";
 import { PlayerOsd } from "../components/PlayerOsd";
 import { GoToTimeModal } from "../components/GoToTimeModal";
 import { ColorAdjustPanel } from "../components/ColorAdjustPanel";
@@ -20,6 +20,7 @@ import { RateMovieModal } from "../components/RateMovieModal";
 import { LoadingOverlay } from "../components/LoadingOverlay";
 import { ResumeOrStartOverModal } from "../components/ResumeOrStartOverModal";
 import { useLibraryWatchTracker } from "../hooks/useLibraryWatchTracker";
+import { AgendaNoticeOverlay } from "../components/AgendaNotice";
 
 export function PlayerMode() {
   const currentFile = useAppStore((s) => s.currentFile);
@@ -268,15 +269,7 @@ export function PlayerMode() {
           !currentFile && (
             <div className="absolute inset-0 bg-fvp-bg flex items-center justify-center text-fvp-muted text-sm">
               <div className="text-center">
-                <img
-                  src="/icon_96px.png"
-                  alt="Freedom Video Player"
-                  width={96}
-                  height={96}
-                  className="mx-auto mb-4 select-none"
-                  draggable={false}
-                  style={{ width: 96, height: 96 }}
-                />
+                <FlagLogo />
                 <div className="text-fvp-text text-lg mb-2">No file loaded</div>
                 <div className="text-xs mb-6">Pick a video or audio file to begin</div>
                 <button
@@ -297,7 +290,9 @@ export function PlayerMode() {
         {showTransport && <ProfileChip />}
         <ProfileActiveIcon />
         <MoviePathOverlay />
+        <BackgroundInfoOverlay />
         <PlayerOsd />
+        <AgendaNoticeOverlay />
       </div>
       <SkipThatTray onViewDraft={() => useAppStore.setState({ mode: "creator" })} />
       {showTransport && <TransportBar onOpenFile={() => void openFileFlow()} />}
@@ -332,6 +327,36 @@ function FreezeFrameOverlay() {
       alt=""
       draggable={false}
       className="absolute inset-0 w-full h-full object-contain bg-black pointer-events-none z-10"
+    />
+  );
+}
+
+/** Plays the waving-flag logo once per app launch, then holds on its flat
+ *  final frame. Later visits (same session) show the still frame. */
+let flagLogoPlayed = false;
+function FlagLogo() {
+  const [done, setDone] = useState(flagLogoPlayed);
+  const style = { width: 180, height: 200 } as const;
+  if (done) {
+    return (
+      <img src="/flag_logo_still.png" alt="Freedom Video Player" draggable={false}
+        className="mx-auto mb-2 select-none" style={style} />
+    );
+  }
+  return (
+    <video
+      src="/flag_logo.webm"
+      poster="/flag_logo_still.png"
+      autoPlay
+      muted
+      playsInline
+      className="mx-auto mb-2 select-none pointer-events-none"
+      style={style}
+      onEnded={() => {
+        flagLogoPlayed = true;
+        setDone(true);
+      }}
+      onError={() => setDone(true)}
     />
   );
 }

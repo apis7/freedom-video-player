@@ -174,7 +174,8 @@ function SingleRowPanel({
       | "nonFamilyFriendly"
       | "is3d"
       | "isExtended"
-      | "isDocumentary",
+      | "isDocumentary"
+      | "isBackground",
     value: boolean,
   ) => {
     try {
@@ -473,6 +474,12 @@ function SingleRowPanel({
           checked={id.is_documentary}
           onChange={(v) => void setFlag("isDocumentary", v)}
         />
+        <FlagToggle
+          label="Background"
+          tip="Passive scenery (fireplace, aquarium, nature loops…). Plays with a see-through date / time / weather overlay — on GeniusTV always, on desktop when enabled in Settings."
+          checked={id.is_background}
+          onChange={(v) => void setFlag("isBackground", v)}
+        />
       </div>
 
       <div className="p-3 space-y-1 text-[11px]">
@@ -646,6 +653,10 @@ function BulkEditPanel({
     identities.map((r) => r.identity.is_documentary),
     true,
   );
+  const bgTri = deriveTriState(
+    identities.map((r) => r.identity.is_background),
+    true,
+  );
   const priorityTri = deriveTriState(
     identities.map((r) => r.identity.priority_for_profile),
     true,
@@ -700,7 +711,7 @@ function BulkEditPanel({
   };
 
   const setFlagAll = async (
-    key: "noProfileNecessary" | "priorityForProfile" | "nonFamilyFriendly" | "isDocumentary",
+    key: "noProfileNecessary" | "priorityForProfile" | "nonFamilyFriendly" | "isDocumentary" | "isBackground",
     value: boolean,
   ) => {
     await applyToAll(`Set ${key}=${value}`, (idn) =>
@@ -835,6 +846,11 @@ function BulkEditPanel({
           label="Documentary"
           state={docTri}
           onChange={(v) => void setFlagAll("isDocumentary", v)}
+        />
+        <TriFlag
+          label="Background"
+          state={bgTri}
+          onChange={(v) => void setFlagAll("isBackground", v)}
         />
       </div>
 

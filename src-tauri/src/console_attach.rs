@@ -19,8 +19,8 @@ pub fn init() {
     use std::fs::OpenOptions;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::Console::{
-        AttachConsole, GetConsoleWindow, SetStdHandle, ATTACH_PARENT_PROCESS,
-        STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        AttachConsole, GetConsoleWindow, SetConsoleOutputCP, SetStdHandle,
+        ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
     };
 
     unsafe {
@@ -35,6 +35,10 @@ pub fn init() {
         if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
             return;
         }
+
+        // Logs are UTF-8 (→, —, µs, non-English titles). cmd.exe defaults
+        // to an OEM code page (437), which turned them into "ΓåÆ" junk.
+        SetConsoleOutputCP(65001);
 
         // AttachConsole gives us a console but doesn't update the standard
         // I/O handles — they're still NULL from the GUI-subsystem launch.

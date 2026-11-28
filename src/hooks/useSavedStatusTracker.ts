@@ -37,6 +37,7 @@ export function useSavedStatusTracker() {
         state.moviePlot !== prev.moviePlot ||
         state.imdbRating !== prev.imdbRating ||
         state.imdbId !== prev.imdbId ||
+        state.agendaNotice !== prev.agendaNotice ||
         state.lastSavedSnapshot !== prev.lastSavedSnapshot;
       if (!relevantChanged) return;
 

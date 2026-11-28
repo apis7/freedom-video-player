@@ -14,3 +14,4 @@ Tour: `src/components/HotkeyTour.tsx` (Profile Creator only, mock UI — mode `s
 | Mark profile complete + summary | Mark the profile complete | `src/components/ProfileCompleteButton.tsx` | stage-set | 2026-11-07 |
 | Ctrl+drag copy, magnetic edges | — (finish card lists mouse moves; not a step) | `src/modes/Creator.tsx` | — | — |
 | Shortcut list | The shortcut list | `src/components/CheatsheetOverlay.tsx` | stage-set | 2026-11-07 |
+| Agenda Notice (toolbar "+ Agenda notice", editor, pre-movie scroll) | — not covered (owner asked 2026-11-28, awaiting answer) | `src/components/AgendaNotice.tsx` | — | 2026-11-28 |

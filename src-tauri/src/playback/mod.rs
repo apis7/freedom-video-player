@@ -169,6 +169,44 @@ fn extract_property(ev: &Event<'_>) -> Option<PropertyEvent> {
     }
 }
 
+/// Collapses floods of the same mpv log line. Lines are keyed by prefix +
+/// text with digits removed, so "env_facs_q 255" and "env_facs_q 253" count
+/// as the same message.
+#[derive(Default)]
+struct LogDedupe {
+    seen: std::collections::HashMap<String, (std::time::Instant, u32)>,
+}
+
+impl LogDedupe {
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// `Some(n)` = print it (n = similar lines hidden since the last print);
+    /// `None` = suppress.
+    fn admit(&mut self, prefix: &str, text: &str) -> Option<u32> {
+        let key: String = format!("{prefix}|{text}").chars().filter(|c| !c.is_ascii_digit()).collect();
+        let now = std::time::Instant::now();
+        if self.seen.len() > 500 {
+            self.seen.retain(|_, (t, _)| now.duration_since(*t) < Self::WINDOW);
+        }
+        match self.seen.get_mut(&key) {
+            Some((t, hidden)) if now.duration_since(*t) < Self::WINDOW => {
+                *hidden += 1;
+                None
+            }
+            Some((t, hidden)) => {
+                let n = *hidden;
+                *t = now;
+                *hidden = 0;
+                Some(n)
+            }
+            None => {
+                self.seen.insert(key, (now, 0));
+                Some(0)
+            }
+        }
+    }
+}
+
 impl MpvPlayer {
     pub fn new(parent_hwnd: Option<i64>, app: AppHandle) -> Result<Self, String> {
         #[cfg(target_os = "windows")]
@@ -305,13 +343,23 @@ impl MpvPlayer {
 
         let event_thread = std::thread::spawn(move || {
             let mut stale = stream_recovery::StaleDetector::default();
+            let mut log_dedupe = LogDedupe::default();
             while !shutdown_for_thread.load(Ordering::SeqCst) {
                 match thread_event_ctx.wait_event(0.25) {
                     Some(Ok(ev)) => {
                         // Print libmpv's internal log messages so we can see
                         // demuxer/codec/init errors when loadfile fails.
                         if let Event::LogMessage { prefix, level, text, .. } = &ev {
-                            crate::log!("mpv", "{level} {prefix}: {}", text.trim_end());
+                            // Damaged files repeat the same decoder complaint
+                            // dozens of times ("aac: env_facs_q 255 is
+                            // invalid") — print it once a minute with a count.
+                            if let Some(repeats) = log_dedupe.admit(prefix, text) {
+                                if repeats > 0 {
+                                    crate::log!("mpv", "{level} {prefix}: {}  (+{repeats} similar in the last minute, hidden)", text.trim_end());
+                                } else {
+                                    crate::log!("mpv", "{level} {prefix}: {}", text.trim_end());
+                                }
+                            }
                             // Network file went stale (NAS blip) → reload it
                             // in place once the share answers again.
                             if stale.on_log(text) {
@@ -457,7 +505,11 @@ impl MpvPlayer {
                      decoder_drops={decoder_drops} vo_drops={frame_drops} \
                      est_vf_fps={est_vf_fps:.1} est_display_fps={est_display_fps:.1}"
                 );
-                if pos > 0.2 && est_display_fps <= 0.0 {
+                // -1.0 = mpv can't measure the display rate (normal for the
+                // embedded d3d11 output) — NOT a presentation failure; a 30-
+                // movie test confirmed video on screen every time. Only a
+                // real measured 0 means frames aren't being shown.
+                if pos > 0.2 && est_display_fps == 0.0 {
                     crate::log!(
                         "playback",
                         "WARN: time advancing but display_fps=0 — decoder is producing frames but the VO is NOT presenting them (HWND/swap-chain issue)."

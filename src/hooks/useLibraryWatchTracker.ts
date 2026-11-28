@@ -97,6 +97,8 @@ export function useLibraryWatchTracker(): {
     const interval = window.setInterval(() => {
       const id = fileIdRef.current;
       if (id == null) return;
+      // Agenda Notice music plays from elsewhere in the film — not progress.
+      if (useAppStore.getState().agendaPlaying) return;
       const posMs = Math.round(useAppStore.getState().position * 1000);
       if (posMs === lastWrittenMsRef.current) return;
       lastWrittenMsRef.current = posMs;
@@ -112,6 +114,7 @@ export function useLibraryWatchTracker(): {
     return () => {
       const id = fileIdRef.current;
       if (id == null) return;
+      if (useAppStore.getState().agendaPlaying) return;
       const posMs = Math.round(useAppStore.getState().position * 1000);
       void libraryIpc.setWatchProgress(id, posMs).catch(() => {});
     };
@@ -120,6 +123,7 @@ export function useLibraryWatchTracker(): {
     if (playing) return; // only fire the flush when transitioning to paused
     const id = fileIdRef.current;
     if (id == null) return;
+    if (useAppStore.getState().agendaPlaying) return;
     const posMs = Math.round(position * 1000);
     if (posMs === lastWrittenMsRef.current) return;
     lastWrittenMsRef.current = posMs;

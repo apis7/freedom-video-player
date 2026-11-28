@@ -175,6 +175,26 @@ pub struct ProfileMetadata {
     /// sharing site can cross-reference ratings across sources.
     #[serde(default)]
     pub imdb_id: Option<String>,
+    /// Agenda Notice — a preface shown as scrolling text before the movie
+    /// plays from the start, warning viewers about the film's agenda.
+    /// Omitted from the JSON when unset so older signed profiles
+    /// re-serialize byte-identically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agenda_notice: Option<AgendaNotice>,
+}
+
+/// Preface text + optional music taken from the movie itself (usually the
+/// credits score), played under the scrolling text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AgendaNotice {
+    /// The notice body. ≤ 20000 chars.
+    pub text: String,
+    /// Who wrote it (name + credentials). ≤ 200 chars.
+    #[serde(default)]
+    pub author: Option<String>,
+    /// Where in the movie the background music starts, in ms. `None` = silent.
+    #[serde(default)]
+    pub music_start_ms: Option<u64>,
 }
 
 /// MAPS — Media Audience Prudence Standard — tier + summary.
@@ -378,6 +398,7 @@ pub const MAX_AUTHORSHIP_EVENTS: usize = 1_000;
 pub const MAX_AUTHOR_HANDLE_LEN: usize = 64;
 pub const MAX_MAPS_SUMMARY_LEN: usize = 200;
 pub const MAX_MOVIE_PLOT_LEN: usize = 5_000;
+pub const MAX_AGENDA_NOTICE_LEN: usize = 20_000;
 pub const MAX_PERSON_NAME_LEN: usize = 200;
 pub const MAX_STARS_PER_MOVIE: usize = 10;
 pub const MAX_IMDB_ID_LEN: usize = 32;
@@ -492,6 +513,12 @@ impl FreeFile {
         }
         if let Some(s) = &p.metadata.movie_plot {
             check_field_len("metadata.movie_plot", s, MAX_MOVIE_PLOT_LEN)?;
+        }
+        if let Some(n) = &p.metadata.agenda_notice {
+            check_field_len("metadata.agenda_notice.text", &n.text, MAX_AGENDA_NOTICE_LEN)?;
+            if let Some(a) = &n.author {
+                check_field_len("metadata.agenda_notice.author", a, MAX_PERSON_NAME_LEN)?;
+            }
         }
         if let Some(r) = p.metadata.imdb_rating {
             if !(0.0..=10.0).contains(&r) || r.is_nan() {
@@ -797,6 +824,7 @@ impl FreeFile {
                     movie_plot: None,
                     imdb_rating: None,
                     imdb_id: None,
+                    agenda_notice: None,
                 },
                 snips: Vec::new(),
                 groups: Vec::new(),
@@ -1035,6 +1063,23 @@ mod tests {
     }
 
     #[test]
+    fn agenda_notice_round_trips_and_is_omitted_when_unset() {
+        let mut file = FreeFile::new(sample_fingerprint(), "Agenda");
+        let json = serde_json::to_string(&file).unwrap();
+        assert!(!json.contains("agenda_notice"));
+        file.payload.metadata.agenda_notice = Some(AgendaNotice {
+            text: "This film argues that...".into(),
+            author: Some("A. Philosopher".into()),
+            music_start_ms: Some(5_400_000),
+        });
+        assert!(file.validate().is_ok());
+        let back: FreeFile = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
+        assert_eq!(back.payload.metadata.agenda_notice, file.payload.metadata.agenda_notice);
+        file.payload.metadata.agenda_notice.as_mut().unwrap().text = "x".repeat(MAX_AGENDA_NOTICE_LEN + 1);
+        assert!(file.validate().is_err());
+    }
+
+    #[test]
     fn beep_deserializes_with_defaults_when_fields_missing() {
         // A `.free` file written by a future / lossy producer that only
         // emits the type tag should still load with sensible defaults.
@@ -1043,7 +1088,7 @@ mod tests {
         match action {
             SnipAction::Beep { freq_hz, level_db } => {
                 assert_eq!(freq_hz, 1000);
-                assert_eq!(level_db, -22);
+                assert_eq!(level_db, default_beep_level_db());
             }
             _ => panic!("expected Beep"),
         }

@@ -110,6 +110,7 @@ async function buildFreeFileFromState(): Promise<
         movie_plot: state.moviePlot,
         imdb_rating: state.imdbRating,
         imdb_id: state.imdbId,
+        agenda_notice: state.agendaNotice,
       },
       snips: state.snips,
       groups: state.groups,

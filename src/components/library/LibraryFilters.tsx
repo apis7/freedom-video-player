@@ -71,7 +71,10 @@ export interface LibraryFilterState {
   isExtended: PresenceFilter;
   /** Documentary flag (user-set). */
   isDocumentary: PresenceFilter;
-  /** Profile marked 100% complete in the Creator. */
+  /** Background flag (user-set): passive scenery. */
+  isBackground: PresenceFilter;
+  /** Profile marked 100% complete in the Creator — or the movie is
+   *  marked "No profile necessary" (nothing to do = done). */
   profileComplete: PresenceFilter;
 }
 
@@ -99,6 +102,7 @@ export const EMPTY_FILTERS: LibraryFilterState = {
   duplicates: "any",
   isExtended: "any",
   isDocumentary: "any",
+  isBackground: "any",
   profileComplete: "any",
 };
 
@@ -112,7 +116,7 @@ export function describeActiveFilters(f: LibraryFilterState): string[] {
     lastWatchedRange: "Last watched", hasPoster: "Poster", hasYear: "Year", hasResolution: "Resolution",
     hasRuntime: "Runtime", hasNotes: "Notes", sizeFilter: "Size", seriesFilter: "Series", is3d: "3D",
     broken: "Broken path", duplicates: "Duplicates", isExtended: "Extended", isDocumentary: "Documentary",
-    profileComplete: "Profile complete",
+    isBackground: "Background", profileComplete: "Profile complete",
   };
   if (f.searchText.trim()) out.push(`search "${f.searchText.trim()}"`);
   if (f.tags.length) out.push(`tags: ${f.tags.join(", ")}`);
@@ -344,11 +348,16 @@ export function applyFilters(
     }
 
     if (filters.profileComplete !== "any") {
-      if (!presenceTest(!!row.file.profile_complete, filters.profileComplete)) return false;
+      // "No profile necessary" (clean movie) counts as complete too.
+      const done = !!row.file.profile_complete || row.identity.no_profile_necessary;
+      if (!presenceTest(done, filters.profileComplete)) return false;
     }
 
     if (filters.isDocumentary !== "any") {
       if (!presenceTest(!!row.identity.is_documentary, filters.isDocumentary)) return false;
+    }
+    if (filters.isBackground !== "any") {
+      if (!presenceTest(!!row.identity.is_background, filters.isBackground)) return false;
     }
 
     return true;
@@ -425,6 +434,7 @@ export function LibraryFilters({
     filters.duplicates !== "any" ||
     filters.isExtended !== "any" ||
     filters.isDocumentary !== "any" ||
+    filters.isBackground !== "any" ||
     filters.profileComplete !== "any";
 
   // Animate open/close instead of popping. Opening: mount collapsed, then
@@ -715,6 +725,11 @@ export function LibraryFilters({
               label="Documentary"
               value={filters.isDocumentary}
               onChange={(v) => onChange({ ...filters, isDocumentary: v })}
+            />
+            <PresenceMini
+              label="Background"
+              value={filters.isBackground}
+              onChange={(v) => onChange({ ...filters, isBackground: v })}
             />
           </div>
         </Section>

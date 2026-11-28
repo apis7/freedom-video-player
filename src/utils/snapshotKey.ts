@@ -30,6 +30,7 @@ export function snapshotKey(state: AppState): string {
     moviePlot: state.moviePlot,
     imdbRating: state.imdbRating,
     imdbId: state.imdbId,
+    agendaNotice: state.agendaNotice,
   });
 }
 
@@ -59,5 +60,6 @@ export const EMPTY_SNAPSHOT: string = (() => {
     moviePlot: null,
     imdbRating: null,
     imdbId: null,
+    agendaNotice: null,
   });
 })();

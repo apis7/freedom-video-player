@@ -98,6 +98,11 @@ export interface AppState {
    *  over the bottom of the video on play, but only when starting from
    *  the very beginning (<1s in). Default off. */
   playerShowPathOnStart: boolean;
+  /** Player setting — date / time / weather overlay on movies flagged
+   *  "Background" in the Library (fireplace, aquarium…). Default on. */
+  playerBackgroundOverlay: boolean;
+  /** US ZIP code for the Background overlay's weather. Blank = no weather. */
+  weatherZip: string;
   /** Google Custom Search JSON API key (user-supplied). Enables the
    *  "Find alt poster on Google" right-click action. Stored in
    *  localStorage; treated as a personal secret (the user's own
@@ -269,6 +274,15 @@ export interface AppState {
   moviePlot: string | null;
   imdbRating: number | null;
   imdbId: string | null;
+  /** Agenda Notice preface (`.free` metadata.agenda_notice). */
+  agendaNotice: import("../ipc/types").AgendaNotice | null;
+  /** True while the Agenda Notice preface is playing. The Apply Engine
+   *  and watch tracker stand down so the music cue (usually the credits)
+   *  isn't filtered or saved as the resume point. */
+  agendaPlaying: boolean;
+  /** Player setting — show the Agenda Notice before a movie played from
+   *  the start. Default on. */
+  playerShowAgendaNotice: boolean;
   /** When true, designating a >3s snip as Beep silently shortens it
    *  without showing the confirmation popup. Suppressed via the "don't
    *  show this again" checkbox on the popup. Persisted in localStorage. */
@@ -401,6 +415,9 @@ export interface AppActions {
   setAutosaveDraft: (v: boolean) => void;
   setPlayerShowProfileIcon: (v: boolean) => void;
   setPlayerShowPathOnStart: (v: boolean) => void;
+  setPlayerShowAgendaNotice: (v: boolean) => void;
+  setPlayerBackgroundOverlay: (v: boolean) => void;
+  setWeatherZip: (v: string) => void;
   setGoogleCseApiKey: (v: string) => void;
   setGoogleCseId: (v: string) => void;
   setFmrSummary: (s: FmrSummary | null) => void;

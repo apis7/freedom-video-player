@@ -405,6 +405,13 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE library_files ADD COLUMN profile_complete INTEGER NOT NULL DEFAULT 0;
     "#,
+    // ── v19 — Background flag ─────────────────────────────────────────
+    //
+    // User-set: passive scenery (fireplace, aquarium, nature loops…).
+    // Playback shows the date/time/weather overlay for these.
+    r#"
+    ALTER TABLE library_identities ADD COLUMN is_background INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 /// Thread-safe handle around a single `Connection`. SQLite's serialized

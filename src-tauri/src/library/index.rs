@@ -893,7 +893,8 @@ pub fn list_files_with_identity(db: &LibraryDb) -> Result<Vec<(LibraryFile, Libr
                 i.is_3d,
                 i.is_extended,
                 i.is_documentary,
-                f.profile_complete
+                f.profile_complete,
+                i.is_background
              FROM library_files f
              JOIN library_identities i ON i.id = f.identity_id
              ORDER BY COALESCE(i.movie_title, f.path) COLLATE NOCASE",
@@ -965,6 +966,7 @@ pub fn list_files_with_identity(db: &LibraryDb) -> Result<Vec<(LibraryFile, Libr
                 is_3d: r.get::<_, Option<i64>>(49)?.map(|v| v != 0).unwrap_or(false),
                 is_extended: r.get::<_, Option<i64>>(50)?.map(|v| v != 0).unwrap_or(false),
                 is_documentary: r.get::<_, Option<i64>>(51)?.map(|v| v != 0).unwrap_or(false),
+                is_background: r.get::<_, Option<i64>>(53)?.map(|v| v != 0).unwrap_or(false),
             };
             Ok((file, identity))
         })

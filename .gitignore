@@ -49,3 +49,18 @@ md_files/
 src-tauri/.tmdb_token
 # Archimedes project files (directive, notes, metadata)
 _arc/
+
+# Promo video work (large media)
+promo/media/
+promo/rec/
+promo/audio/
+promo/out/
+promo/.venv/
+promo/v2/voice/
+promo/v2/clips/
+promo/v2/graphics/
+promo/v2/music/
+promo/v2/sfx/
+promo/v2/final/
+promo/seed-vc/
+promo/.venv-vc/

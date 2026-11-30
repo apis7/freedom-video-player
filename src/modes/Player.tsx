@@ -30,6 +30,8 @@ export function PlayerMode() {
   const fullscreen = useAppStore((s) => s.fullscreen);
   const chromeVisible = useAppStore((s) => s.chromeVisible);
   const subtitleVisible = useAppStore((s) => s.subtitleVisible);
+  const videoReady = useAppStore((s) => s.videoReady);
+  const filtergraphReloading = useAppStore((s) => s.mpvFiltergraphReloading);
 
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null);
   const [rating, setRating] = useState(false);
@@ -258,12 +260,16 @@ export function PlayerMode() {
         }}
       >
         <FreezeFrameOverlay />
+        {/* Same cover the Creator uses while a filter graph reloads. */}
+        {filtergraphReloading && (
+          <div className="absolute inset-0 bg-black pointer-events-none z-[5]" aria-hidden />
+        )}
         {/* Loading takes precedence over no-file (a fresh load wants to
             show the spinner, not the empty-state pitch). The spinner
             overlay is opaque black, so it also hides the libmpv HWND
             during the brief render gap when a new file is attaching —
             this is what kills the white flash on file open. */}
-        {loading ? (
+        {loading || (currentFile && !videoReady) ? (
           <LoadingOverlay />
         ) : (
           !currentFile && (

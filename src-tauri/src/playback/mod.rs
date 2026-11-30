@@ -432,6 +432,76 @@ impl MpvPlayer {
             }
             crate::log!("playback:hwnd", "WARN: video input hook NOT attached after 10s — clicks on the video won't register");
         });
+        // First-frame watcher. Emits `playback:video-ready` once frames are
+        // actually flowing to the video output (or the file turns out to
+        // have no video). Until then the frontend keeps a black cover over
+        // the video slot — the window is transparent, so an mpv surface
+        // that hasn't presented yet shows the desktop through it (seen on
+        // slow NAS opens, where the profile fingerprint read competes for
+        // bandwidth). A newer load cancels an older watcher.
+        {
+            static LOAD_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let gen = LOAD_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+            let mpv_arc = self.mpv.clone();
+            let app = self.app.clone();
+            let path_for_ready = path.to_string();
+            std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                let emit = |has_video: bool, why: &str| {
+                    crate::log!(
+                        "playback",
+                        "video-ready after {:?} (has_video={has_video}, {why})",
+                        started.elapsed()
+                    );
+                    let _ = app.emit(
+                        "playback:video-ready",
+                        serde_json::json!({ "path": &path_for_ready, "hasVideo": has_video }),
+                    );
+                };
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if LOAD_GEN.load(std::sync::atomic::Ordering::Acquire) != gen {
+                        return;
+                    }
+                    if started.elapsed() > std::time::Duration::from_secs(30) {
+                        emit(true, "WARN: timed out waiting for frames — uncovering anyway");
+                        return;
+                    }
+                    let mpv = mpv_arc.lock();
+                    // File not demuxed yet.
+                    if mpv.get_property::<f64>("duration").is_err() {
+                        continue;
+                    }
+                    let tracks: i64 = mpv.get_property("track-list/count").unwrap_or(0);
+                    let has_video = (0..tracks).any(|i| {
+                        let ty: String = mpv
+                            .get_property(&format!("track-list/{i}/type"))
+                            .unwrap_or_default();
+                        let art: bool = mpv
+                            .get_property(&format!("track-list/{i}/albumart"))
+                            .unwrap_or(false);
+                        ty == "video" && !art
+                    });
+                    if !has_video {
+                        drop(mpv);
+                        emit(false, "no video track");
+                        return;
+                    }
+                    let vf_fps: f64 = mpv.get_property("estimated-vf-fps").unwrap_or(0.0);
+                    let paused: bool = mpv.get_property("pause").unwrap_or(false);
+                    let configured: bool = mpv.get_property("vo-configured").unwrap_or(false);
+                    // Playing: wait until frames are being output. Paused
+                    // (Creator opens paused): the VO being configured means
+                    // the first frame has been drawn.
+                    if vf_fps > 0.0 || (paused && configured) {
+                        drop(mpv);
+                        emit(true, if vf_fps > 0.0 { "frames flowing" } else { "paused, VO configured" });
+                        return;
+                    }
+                }
+            });
+        }
+
         // Post-load video-state diagnostic. First sample at 1.5s (gives
         // libmpv time to demux, pick a decoder, and report dimensions),
         // second sample at 4s after playback has had a chance to advance

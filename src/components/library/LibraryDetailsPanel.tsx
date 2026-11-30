@@ -13,6 +13,8 @@ import {
   stripExtendedFromTitle,
 } from "./titleDisplay";
 import { askConfirm } from "../../utils/confirmDialog";
+import { profileIpc, type AgendaNoticeEntry } from "../../ipc/profile";
+import { openVideoPath } from "../../utils/openFileFlow";
 
 interface Props {
   /** Primary-selected row (drives the single-row view). */
@@ -376,6 +378,8 @@ function SingleRowPanel({
           />
         </div>
       </div>
+
+      <AgendaNoticeSection videoPath={f.path} />
 
       <div className="p-3 border-b border-fvp-border space-y-2 text-[11px]">
         <Stat label="Runtime" value={formatRuntime(id.duration_ms)} />
@@ -1182,4 +1186,120 @@ function TagPillList({
       ))}
     </div>
   );
+}
+
+/**
+ * Agenda Notice(s) from this movie's `.free` profile(s). Shows the oldest;
+ * ‹ › cycle when there are several. "Edit in Creator" opens the movie in
+ * the Profile Creator with the Agenda Notice editor up.
+ */
+function AgendaNoticeSection({ videoPath }: { videoPath: string }) {
+  const [entries, setEntries] = useState<AgendaNoticeEntry[] | null>(null);
+  const [idx, setIdx] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    setEntries(null);
+    setIdx(0);
+    setExpanded(false);
+    let cancelled = false;
+    // Small delay so arrowing through the list doesn't read every folder.
+    const t = window.setTimeout(() => {
+      profileIpc
+        .agendaNoticesForVideo(videoPath)
+        .then((e) => !cancelled && setEntries(e))
+        .catch(() => !cancelled && setEntries([]));
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [videoPath]);
+
+  if (entries === null) return null;
+  const cur = entries[Math.min(idx, entries.length - 1)];
+
+  return (
+    <div className="p-3 border-b border-fvp-border space-y-1.5 text-[11px]">
+      <div className="flex items-center gap-1">
+        <span className="text-[10px] uppercase tracking-wider text-fvp-muted flex-1">Agenda notice</span>
+        {entries.length > 1 && (
+          <>
+            <button
+              onClick={() => setIdx((i) => (i - 1 + entries.length) % entries.length)}
+              className="px-1 text-fvp-muted hover:text-fvp-text cursor-pointer"
+              title="Previous notice"
+            >
+              ‹
+            </button>
+            <span className="text-fvp-muted">
+              {idx + 1}/{entries.length}
+            </span>
+            <button
+              onClick={() => setIdx((i) => (i + 1) % entries.length)}
+              className="px-1 text-fvp-muted hover:text-fvp-text cursor-pointer"
+              title="Next notice"
+            >
+              ›
+            </button>
+          </>
+        )}
+      </div>
+      {cur ? (
+        <>
+          <div
+            className={
+              expanded
+                ? "text-fvp-text whitespace-pre-wrap leading-relaxed font-serif"
+                : "text-fvp-text whitespace-pre-wrap leading-relaxed font-serif line-clamp-6"
+            }
+          >
+            {cur.notice.text}
+          </div>
+          {cur.notice.text.length > 300 && (
+            <button
+              onClick={() => setExpanded((v) => !v)}
+              className="text-fvp-accent hover:underline cursor-pointer"
+            >
+              {expanded ? "Show less" : "Show all"}
+            </button>
+          )}
+          {cur.notice.author?.trim() && <div className="text-fvp-muted italic">— {cur.notice.author.trim()}</div>}
+          <div className="text-[10px] text-fvp-muted truncate" title={cur.profile_path}>
+            {cur.is_autosave ? "Creator working copy (not saved as a profile yet)" : `Profile: ${cur.profile_name}`}
+            {cur.notice.music_start_ms != null && " · with music"}
+          </div>
+        </>
+      ) : (
+        <div className="text-fvp-muted">None yet.</div>
+      )}
+      <button
+        onClick={() => void editAgendaInCreator(videoPath, cur ?? null)}
+        className="w-full mt-1 px-2 py-1 rounded border border-fvp-border text-fvp-text hover:bg-fvp-surface2 cursor-pointer"
+        title="Open this movie in the Profile Creator with the Agenda Notice editor"
+      >
+        {cur ? "Edit in Profile Creator" : "+ Add in Profile Creator"}
+      </button>
+    </div>
+  );
+}
+
+/** Open the video in the Creator, wait for its profile/draft to load,
+ *  then raise the Agenda Notice editor. If the Creator's working copy has
+ *  no notice (e.g. a draft without one), seed it from `entry`. */
+async function editAgendaInCreator(videoPath: string, entry: AgendaNoticeEntry | null) {
+  await openVideoPath(videoPath, { targetMode: "creator", autoPlay: false });
+  const deadline = Date.now() + 15_000;
+  const ready = () => {
+    const s = useAppStore.getState();
+    return s.currentFile === videoPath && s.mode === "creator" && !s.profileScanPending && s.openModalCount === 0;
+  };
+  while (!ready() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
+  if (useAppStore.getState().currentFile !== videoPath) return;
+  // Let the Creator's auto-load of the detected profile run first.
+  await new Promise((r) => setTimeout(r, 400));
+  if (entry && !useAppStore.getState().agendaNotice) {
+    useAppStore.setState({ agendaNotice: entry.notice });
+  }
+  window.dispatchEvent(new CustomEvent("fvp:request-agenda-notice"));
 }

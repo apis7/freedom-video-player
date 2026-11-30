@@ -1,7 +1,7 @@
 //! Tauri commands for profile + fingerprint operations.
 
 use crate::fingerprint;
-use crate::profile::format::{FreeFile, Fingerprint};
+use crate::profile::format::{AgendaNotice, FreeFile, Fingerprint};
 use crate::profile::{io, signing};
 use std::path::{Path, PathBuf};
 
@@ -293,4 +293,64 @@ pub fn is_directory(path: String) -> bool {
 #[tauri::command]
 pub fn write_text_file(path: String, content: String) -> Result<(), String> {
     std::fs::write(&path, content).map_err(|e| format!("write {path}: {e}"))
+}
+
+/// One Agenda Notice found in a profile next to a video.
+#[derive(serde::Serialize)]
+pub struct AgendaNoticeEntry {
+    pub profile_path: String,
+    pub profile_name: String,
+    /// Profile `created` (epoch secs) — entries are oldest first.
+    pub created: u64,
+    /// True for the Creator's `.fvp-autosave.free` working copy.
+    pub is_autosave: bool,
+    pub notice: AgendaNotice,
+}
+
+/// Agenda Notices from the `.free` files beside `video_path` whose name
+/// starts with the video's stem (same rule as the Library's "has profile"
+/// check). No fingerprinting — just reads the tiny JSON files, so it's
+/// cheap enough for the Library details panel even on a NAS. Oldest
+/// first; the autosave working copy goes last.
+#[tauri::command]
+pub async fn agenda_notices_for_video(video_path: String) -> Result<Vec<AgendaNoticeEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let video = PathBuf::from(&video_path);
+        let parent = video.parent().ok_or("video has no parent folder")?;
+        let stem = video
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("video has no file name")?
+            .to_lowercase();
+        let entries = std::fs::read_dir(parent).map_err(|e| format!("read_dir: {e}"))?;
+        let mut out = Vec::new();
+        for e in entries.flatten() {
+            let p = e.path();
+            let is_free = p
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case("free"));
+            let Some(name) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+            let lower = name.to_lowercase();
+            if !is_free || !lower.starts_with(&stem) {
+                continue;
+            }
+            let Ok(file) = io::load(&p) else { continue };
+            let meta = file.payload.metadata;
+            let Some(notice) = meta.agenda_notice.filter(|n| !n.text.trim().is_empty()) else {
+                continue;
+            };
+            out.push(AgendaNoticeEntry {
+                profile_path: p.to_string_lossy().into_owned(),
+                profile_name: meta.name,
+                created: meta.created,
+                is_autosave: lower.ends_with(".fvp-autosave"),
+                notice,
+            });
+        }
+        out.sort_by_key(|e| (e.is_autosave, e.created));
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))?
 }

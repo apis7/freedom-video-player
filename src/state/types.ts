@@ -280,6 +280,11 @@ export interface AppState {
    *  and watch tracker stand down so the music cue (usually the credits)
    *  isn't filtered or saved as the resume point. */
   agendaPlaying: boolean;
+  /** False from file open until the backend reports frames reaching the
+   *  video output (`playback:video-ready`). While false the video slot is
+   *  covered black — the window is transparent, so an mpv surface that
+   *  hasn't presented yet would show the desktop through it. */
+  videoReady: boolean;
   /** Player setting — show the Agenda Notice before a movie played from
    *  the start. Default on. */
   playerShowAgendaNotice: boolean;

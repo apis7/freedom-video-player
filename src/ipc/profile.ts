@@ -6,6 +6,10 @@ export const profileIpc = {
     invoke<Fingerprint>("compute_fingerprint", { path }),
   scanFolderForProfiles: (videoPath: string) =>
     invoke<MatchResult[]>("scan_folder_for_profiles", { videoPath }),
+  /** Agenda Notices in the `.free` files beside a video (oldest first,
+   *  Creator autosave last). Cheap — no fingerprinting. */
+  agendaNoticesForVideo: (videoPath: string) =>
+    invoke<AgendaNoticeEntry[]>("agenda_notices_for_video", { videoPath }),
   loadProfile: (path: string) =>
     invoke<FreeFile>("load_profile", { path }),
   saveProfile: (path: string, profile: FreeFile) =>
@@ -21,3 +25,11 @@ export const profileIpc = {
   fileExists: (path: string) => invoke<boolean>("file_exists", { path }),
   isDirectory: (path: string) => invoke<boolean>("is_directory", { path }),
 };
+
+export interface AgendaNoticeEntry {
+  profile_path: string;
+  profile_name: string;
+  created: number;
+  is_autosave: boolean;
+  notice: import("./types").AgendaNotice;
+}

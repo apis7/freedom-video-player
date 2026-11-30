@@ -29,6 +29,8 @@ const HOLD_MS = 2500;
 /** A notice only starts if the movie is still within this many seconds
  *  of the start (the profile scan finishes ~1-2 s after the file opens). */
 const START_WINDOW_S = 6;
+/** Hard limit for a notice that arrives late with a slow profile scan. */
+const LATE_LIMIT_S = 30;
 
 function noticeFor(s: AppState): AgendaNotice | null {
   if (s.mode !== "player") return null;
@@ -110,7 +112,11 @@ export function AgendaNoticeOverlay() {
         armedFor.current = s.currentFile;
       }
       if (armedFor.current !== s.currentFile) return;
-      if (s.position > START_WINDOW_S) {
+      // Past the opening seconds → no notice. But on a slow NAS the
+      // profile scan can take ~10 s, so wait for it before giving up;
+      // a late notice still restarts the movie from 0 when it ends.
+      const late = s.position > START_WINDOW_S;
+      if (s.position > LATE_LIMIT_S || (late && !s.profileScanPending && !noticeFor(s))) {
         armedFor.current = null;
         return;
       }

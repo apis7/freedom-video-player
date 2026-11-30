@@ -135,4 +135,22 @@ export function useMpvEventBridge() {
       off?.();
     };
   }, []);
+
+  // First frame presented (or no video track) → lift the black cover.
+  useEffect(() => {
+    let off: UnlistenFn | null = null;
+    let cancelled = false;
+    void listen<{ path: string; hasVideo: boolean }>("playback:video-ready", (e) => {
+      if (useAppStore.getState().currentFile === e.payload.path) {
+        useAppStore.setState({ videoReady: true });
+      }
+    }).then((fn) => {
+      if (cancelled) fn();
+      else off = fn;
+    });
+    return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, []);
 }

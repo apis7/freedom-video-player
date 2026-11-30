@@ -2523,7 +2523,9 @@ function Label({ children }: { children: React.ReactNode }) {
  */
 function FiltergraphReloadMask() {
   const reloading = useAppStore((s) => s.mpvFiltergraphReloading);
-  if (!reloading) return null;
+  // Also cover a freshly opened file until its first frame is drawn.
+  const waiting = useAppStore((s) => s.currentFile != null && !s.videoReady);
+  if (!reloading && !waiting) return null;
   return (
     <div
       className="absolute inset-0 bg-black pointer-events-none z-[5]"

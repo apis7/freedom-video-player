@@ -191,6 +191,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
   imdbId: null,
   agendaNotice: null,
   agendaPlaying: false,
+  videoReady: true,
   audioPeaks: null,
   peaksBuilding: false,
   peaksBuildPercent: null,

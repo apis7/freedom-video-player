@@ -69,7 +69,7 @@ vagina, pussy
 orgasm, orgasming, climax, cum, cumming
 masturbate, masturbating, masturbation
 erection, hard-on
-ejaculate, ejaculating
+ejaculate, ejaculating, semen
 genitals
 oral sex
 fellatio

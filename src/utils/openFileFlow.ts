@@ -217,6 +217,7 @@ export async function openVideoPath(
   useAppStore.setState({ currentFileFingerprint: null });
   useAppStore.setState({
     loading: true,
+    videoReady: false,
     loadingTimedOut: false,
     autosaveErrorShown: false,
     detectedProfiles: [],

@@ -585,6 +585,7 @@ pub fn run() {
             commands::window::set_video_cursor_autohide,
             commands::profile::compute_fingerprint,
             commands::profile::scan_folder_for_profiles,
+            commands::profile::agenda_notices_for_video,
             commands::profile::load_profile,
             commands::profile::save_profile,
             commands::profile::verify_profile,

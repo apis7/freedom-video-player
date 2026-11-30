@@ -15,3 +15,4 @@ Tour: `src/components/HotkeyTour.tsx` (Profile Creator only, mock UI — mode `s
 | Ctrl+drag copy, magnetic edges | — (finish card lists mouse moves; not a step) | `src/modes/Creator.tsx` | — | — |
 | Shortcut list | The shortcut list | `src/components/CheatsheetOverlay.tsx` | stage-set | 2026-11-07 |
 | Agenda Notice (toolbar "+ Agenda notice", editor, pre-movie scroll) | — not covered (owner asked 2026-11-28, awaiting answer) | `src/components/AgendaNotice.tsx` | — | 2026-11-28 |
+| Library: search history, resizable details panel, Full View | — not covered (tour is Creator-only) | `src/components/library/LibraryFilters.tsx`, `src/modes/Library.tsx` | — | 2026-11-30 |

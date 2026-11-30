@@ -11,6 +11,7 @@ function libraryHasMode(m: "standalone" | "host" | "client"): boolean {
 }
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import clsx from "clsx";
 import { useAppStore } from "../state/appStore";
 import {
   libraryIpc,
@@ -78,6 +79,8 @@ interface LibraryUiPrefs {
   columnWidths: Partial<Record<ColumnId, number>>;
   sortBy: { column: ColumnId; ascending: boolean };
   use24hClock: boolean;
+  /** Width of the right-hand details panel, px (drag its left edge). */
+  detailsWidth: number;
 }
 
 const PREFS_KEY = "fvp.library.ui.v1";
@@ -87,7 +90,10 @@ const DEFAULT_PREFS: LibraryUiPrefs = {
   columnWidths: {},
   sortBy: { column: "title", ascending: true },
   use24hClock: false,
+  detailsWidth: 288,
 };
+const MIN_DETAILS_WIDTH = 240;
+const MAX_DETAILS_WIDTH = 900;
 
 function loadPrefs(): LibraryUiPrefs {
   try {
@@ -100,6 +106,7 @@ function loadPrefs(): LibraryUiPrefs {
       columnWidths: parsed.columnWidths ?? DEFAULT_PREFS.columnWidths,
       sortBy: parsed.sortBy ?? DEFAULT_PREFS.sortBy,
       use24hClock: parsed.use24hClock ?? DEFAULT_PREFS.use24hClock,
+      detailsWidth: parsed.detailsWidth ?? DEFAULT_PREFS.detailsWidth,
     };
   } catch {
     return DEFAULT_PREFS;
@@ -144,6 +151,21 @@ export function LibraryMode() {
   const [initialLoadComplete, setInitialLoadComplete] = useState(false);
   const [filters, setFilters] = useState<LibraryFilterState>(EMPTY_FILTERS);
   const [prefs, setPrefs] = useState<LibraryUiPrefs>(loadPrefs);
+  // Full View: the details panel takes over the list area (filters stay).
+  const [detailsFull, setDetailsFull] = useState(false);
+  useEffect(() => {
+    if (!detailsFull) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // Let an editing field / open dialog have Esc first.
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+      if (useAppStore.getState().openModalCount > 0) return;
+      setDetailsFull(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [detailsFull]);
   const [selectedFileIds, setSelectedFileIds] = useState<Set<number>>(new Set());
   // A new search is a new context — drop the old selection so it can't
   // silently narrow later actions (e.g. Roulette spinning only 2 movies).
@@ -750,6 +772,13 @@ export function LibraryMode() {
       maskedFilteredRows.find((r) => r.file.id === primarySelectedId) ?? null,
     [maskedFilteredRows, primarySelectedId],
   );
+  // Full View only makes sense for one real movie; drop back to the list
+  // if the selection goes away (filter change) or becomes multi/series.
+  useEffect(() => {
+    if (detailsFull && (!primaryRow || primaryRow.__synthetic_series || selectedFileIds.size > 1)) {
+      setDetailsFull(false);
+    }
+  }, [detailsFull, primaryRow, selectedFileIds]);
 
   const handlePick = useCallback(
     (fileId: number, mods: { ctrl: boolean; shift: boolean }) => {
@@ -2133,7 +2162,10 @@ export function LibraryMode() {
         </div>
 
         <main
-          className="flex-1 min-w-0 overflow-hidden bg-fvp-bg flex flex-col"
+          className={clsx(
+            "flex-1 min-w-0 overflow-hidden bg-fvp-bg flex flex-col",
+            detailsFull && "hidden",
+          )}
           onContextMenu={(e) => {
             // Right-click on empty area of a scoped view → open the
             // scope's "add to this collection/series" menu.
@@ -2386,13 +2418,26 @@ export function LibraryMode() {
           )}
         </main>
 
-        <LibraryDetailsPanel
-          row={primaryRow}
-          selectedRows={maskedFilteredRows.filter((r) =>
-            selectedFileIds.has(r.file.id),
+        <div
+          className={clsx("relative flex min-h-0", detailsFull ? "flex-1 min-w-0" : "shrink-0")}
+          style={detailsFull ? undefined : { width: prefs.detailsWidth }}
+        >
+          {!detailsFull && (
+            <DetailsResizeHandle
+              width={prefs.detailsWidth}
+              onChange={(w) => setPrefs((p) => ({ ...p, detailsWidth: w }))}
+            />
           )}
-          onRefreshList={() => void refreshItems()}
-        />
+          <LibraryDetailsPanel
+            row={primaryRow}
+            selectedRows={maskedFilteredRows.filter((r) =>
+              selectedFileIds.has(r.file.id),
+            )}
+            onRefreshList={() => void refreshItems()}
+            full={detailsFull}
+            onToggleFull={() => setDetailsFull((v) => !v)}
+          />
+        </div>
       </div>
 
       <ProfileCreatorNudge
@@ -3544,4 +3589,39 @@ function buildReorderMenuItems(
       onClick: () => move(orderedIds.length - 1),
     },
   ];
+}
+
+/** Drag strip on the details panel's left edge. Dragging left widens
+ *  the panel; double-click resets. Width persists via Library UI prefs. */
+function DetailsResizeHandle({
+  width,
+  onChange,
+}: {
+  width: number;
+  onChange: (w: number) => void;
+}) {
+  return (
+    <div
+      className="absolute left-0 top-0 bottom-0 w-1.5 -translate-x-1/2 z-10 cursor-col-resize hover:bg-fvp-accent/50 active:bg-fvp-accent"
+      title="Drag to resize · double-click to reset"
+      onDoubleClick={() => onChange(DEFAULT_PREFS.detailsWidth)}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const startW = width;
+        const el = e.currentTarget;
+        el.setPointerCapture(e.pointerId);
+        const move = (ev: PointerEvent) => {
+          const max = Math.min(MAX_DETAILS_WIDTH, window.innerWidth - 400);
+          onChange(Math.round(Math.max(MIN_DETAILS_WIDTH, Math.min(max, startW + startX - ev.clientX))));
+        };
+        const up = () => {
+          el.removeEventListener("pointermove", move);
+          el.removeEventListener("pointerup", up);
+        };
+        el.addEventListener("pointermove", move);
+        el.addEventListener("pointerup", up);
+      }}
+    />
+  );
 }

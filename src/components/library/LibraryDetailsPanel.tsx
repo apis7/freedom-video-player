@@ -20,6 +20,9 @@ interface Props {
   /** ALL currently selected rows. Drives bulk-edit mode when length > 1. */
   selectedRows: LibraryRow[];
   onRefreshList: () => void;
+  /** Full View: the panel fills the library window (list hidden). */
+  full?: boolean;
+  onToggleFull?: () => void;
 }
 
 /**
@@ -33,7 +36,7 @@ interface Props {
  * Bulk writes go through the same Tauri commands the single-row path
  * uses — just looped over the identity ids. Toasts confirm the count.
  */
-export function LibraryDetailsPanel({ row, selectedRows, onRefreshList }: Props) {
+export function LibraryDetailsPanel({ row, selectedRows, onRefreshList, full, onToggleFull }: Props) {
   // Series synth rows have no file/identity on disk — give them their
   // own panel that summarizes the series and offers a "scope into it"
   // shortcut. Don't show in bulk mode (synth rows shouldn't be bulk-
@@ -45,7 +48,9 @@ export function LibraryDetailsPanel({ row, selectedRows, onRefreshList }: Props)
   if (realRows.length > 1) {
     return <BulkEditPanel rows={realRows} onRefreshList={onRefreshList} />;
   }
-  return <SingleRowPanel row={row} onRefreshList={onRefreshList} />;
+  return (
+    <SingleRowPanel row={row} onRefreshList={onRefreshList} full={full} onToggleFull={onToggleFull} />
+  );
 }
 
 /**
@@ -57,7 +62,7 @@ export function LibraryDetailsPanel({ row, selectedRows, onRefreshList }: Props)
 function SeriesSummaryPanel({ row }: { row: LibraryRow }) {
   const s = row.__synthetic_series!;
   return (
-    <aside className="w-72 shrink-0 border-l border-fvp-border bg-fvp-surface text-xs flex flex-col">
+    <aside className="w-full h-full border-l border-fvp-border bg-fvp-surface text-xs flex flex-col">
       <div className="p-3 border-b border-fvp-border">
         <div className="flex justify-center mb-2">
           <LibraryPoster
@@ -92,9 +97,13 @@ function SeriesSummaryPanel({ row }: { row: LibraryRow }) {
 function SingleRowPanel({
   row,
   onRefreshList,
+  full = false,
+  onToggleFull,
 }: {
   row: LibraryRow | null;
   onRefreshList: () => void;
+  full?: boolean;
+  onToggleFull?: () => void;
 }) {
   const showToast = useAppStore((s) => s.showToast);
   const [notesDraft, setNotesDraft] = useState("");
@@ -118,7 +127,7 @@ function SingleRowPanel({
 
   if (!row) {
     return (
-      <aside className="w-72 shrink-0 border-l border-fvp-border bg-fvp-surface text-xs p-4">
+      <aside className="w-full h-full border-l border-fvp-border bg-fvp-surface text-xs p-4">
         <div className="text-fvp-muted">Select a movie for details.</div>
       </aside>
     );
@@ -289,7 +298,14 @@ function SingleRowPanel({
   };
 
   return (
-    <aside className="w-72 shrink-0 border-l border-fvp-border bg-fvp-surface text-xs flex flex-col overflow-y-auto">
+    <aside
+      className={
+        full
+          ? // Full View: sections flow into as many columns as fit.
+            "w-full h-full bg-fvp-surface text-sm overflow-y-auto columns-[24rem] gap-0 [&>div]:break-inside-avoid [&>div]:border-r [&>div]:border-fvp-border"
+          : "w-full h-full border-l border-fvp-border bg-fvp-surface text-xs flex flex-col overflow-y-auto"
+      }
+    >
       <div className="p-3 border-b border-fvp-border">
         <div className="flex justify-center mb-2">
           {/* Wrapper carries the right-click + double-click handlers
@@ -314,7 +330,7 @@ function SingleRowPanel({
             <LibraryPoster
               customThumbnailPath={id.custom_thumbnail_path}
               posterLocalPath={id.poster_local_path}
-              widthPx={140}
+              widthPx={full ? 260 : 140}
               alt={title}
               isMissing={f.is_missing}
               cacheKey={id.last_updated_at}
@@ -326,6 +342,15 @@ function SingleRowPanel({
             </div>
           </div>
         </div>
+        {onToggleFull && (
+          <button
+            onClick={onToggleFull}
+            className="w-full mb-2 px-2 py-1 rounded border border-fvp-border text-[11px] text-fvp-text hover:bg-fvp-surface2 cursor-pointer"
+            title={full ? "Back to the library list (Esc)" : "Show these details across the whole library window"}
+          >
+            {full ? "← Back to library" : "⤢ Full View"}
+          </button>
+        )}
         <EditableField
           value={id.movie_title ?? ""}
           placeholder="(no title)"
@@ -764,7 +789,7 @@ function BulkEditPanel({
   };
 
   return (
-    <aside className="w-72 shrink-0 border-l border-fvp-border bg-fvp-surface text-xs flex flex-col overflow-y-auto">
+    <aside className="w-full h-full border-l border-fvp-border bg-fvp-surface text-xs flex flex-col overflow-y-auto">
       <div className="p-3 border-b border-fvp-border bg-fvp-accent/10">
         <div className="text-sm font-semibold text-fvp-text mb-1">
           Bulk edit: {identities.length} movie{identities.length === 1 ? "" : "s"}

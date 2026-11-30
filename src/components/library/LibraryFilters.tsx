@@ -511,30 +511,10 @@ export function LibraryFilters({
       <div className="overflow-hidden min-h-0">
       <div className="px-3 py-2 space-y-3">
         <Section title="Search">
-          <div className="relative">
-            <input
-              value={filters.searchText}
-              onChange={(e) => onChange({ ...filters, searchText: e.target.value })}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && filters.searchText) {
-                  e.stopPropagation();
-                  onChange({ ...filters, searchText: "" });
-                }
-              }}
-              placeholder="title, keywords, tags…"
-              className="w-full bg-fvp-bg border border-fvp-border focus:border-fvp-accent rounded pl-2 pr-6 py-1 text-xs text-fvp-text outline-none"
-            />
-            {filters.searchText && (
-              <button
-                onClick={() => onChange({ ...filters, searchText: "" })}
-                className="absolute right-1 top-1/2 -translate-y-1/2 w-4 h-4 flex items-center justify-center rounded-full text-fvp-muted hover:text-fvp-text hover:bg-fvp-surface2 text-[11px] leading-none"
-                title="Clear search (Esc)"
-                aria-label="Clear search"
-              >
-                ✕
-              </button>
-            )}
-          </div>
+          <SearchBox
+            value={filters.searchText}
+            onChange={(v) => onChange({ ...filters, searchText: v })}
+          />
         </Section>
 
         <Section title="Profile">
@@ -931,4 +911,127 @@ function uniqueSorted(values: string[]): string[] {
     if (t.length > 0) set.add(t);
   }
   return Array.from(set).sort((a, b) => a.localeCompare(b));
+}
+
+// ── Search box with recent-search history ───────────────────────────
+
+const SEARCH_HISTORY_KEY = "fvp.library.searchHistory.v1";
+const SEARCH_HISTORY_MAX = 15;
+
+function loadSearchHistory(): string[] {
+  try {
+    const v = JSON.parse(window.localStorage.getItem(SEARCH_HISTORY_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSearchHistory(h: string[]) {
+  try {
+    window.localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(h));
+  } catch {
+    // non-fatal
+  }
+}
+
+/** Search input. A search is remembered when you press Enter or leave the
+ *  box (e.g. by clicking a result). Focusing the box lists recent searches;
+ *  click one to reuse it, × to forget it. */
+function SearchBox({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [history, setHistory] = useState<string[]>(loadSearchHistory);
+  const [open, setOpen] = useState(false);
+
+  const update = (h: string[]) => {
+    setHistory(h);
+    saveSearchHistory(h);
+  };
+  const remember = (raw: string) => {
+    const t = raw.trim();
+    if (t.length < 2) return;
+    update([t, ...history.filter((h) => h.toLowerCase() !== t.toLowerCase())].slice(0, SEARCH_HISTORY_MAX));
+  };
+
+  const q = value.trim().toLowerCase();
+  const shown = history.filter((h) => h.toLowerCase() !== q && (!q || h.toLowerCase().includes(q)));
+
+  return (
+    <div className="relative">
+      <input
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setOpen(true);
+        }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => {
+          setOpen(false);
+          remember(value);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            remember(value);
+            setOpen(false);
+          } else if (e.key === "Escape") {
+            if (open && shown.length > 0) {
+              e.stopPropagation();
+              setOpen(false);
+            } else if (value) {
+              e.stopPropagation();
+              onChange("");
+            }
+          }
+        }}
+        placeholder="title, keywords, tags…"
+        className="w-full bg-fvp-bg border border-fvp-border focus:border-fvp-accent rounded pl-2 pr-6 py-1 text-xs text-fvp-text outline-none"
+      />
+      {value && (
+        <button
+          onClick={() => onChange("")}
+          className="absolute right-1 top-1/2 -translate-y-1/2 w-4 h-4 flex items-center justify-center rounded-full text-fvp-muted hover:text-fvp-text hover:bg-fvp-surface2 text-[11px] leading-none"
+          title="Clear search (Esc)"
+          aria-label="Clear search"
+        >
+          ✕
+        </button>
+      )}
+      {open && shown.length > 0 && (
+        <div
+          className="absolute left-0 right-0 top-full mt-1 z-30 bg-fvp-surface border border-fvp-border rounded shadow-lg py-1 max-h-64 overflow-y-auto"
+          // Keep focus in the input while clicking inside the list.
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <div className="px-2 pb-1 text-[10px] uppercase tracking-wider text-fvp-muted">Recent searches</div>
+          {shown.map((h) => (
+            <div key={h} className="group flex items-center hover:bg-fvp-surface2">
+              <button
+                onClick={() => {
+                  onChange(h);
+                  remember(h);
+                  setOpen(false);
+                }}
+                className="flex-1 min-w-0 text-left px-2 py-1 text-xs text-fvp-text truncate cursor-pointer"
+              >
+                {h}
+              </button>
+              <button
+                onClick={() => update(history.filter((x) => x !== h))}
+                className="px-2 py-1 text-fvp-muted hover:text-fvp-text text-[11px] cursor-pointer"
+                title="Remove from search history"
+                aria-label={`Remove "${h}" from search history`}
+              >
+                ✕
+              </button>
+            </div>
+          ))}
+          <button
+            onClick={() => update([])}
+            className="w-full text-left px-2 pt-1 mt-1 border-t border-fvp-border/60 text-[10px] text-fvp-muted hover:text-fvp-text cursor-pointer"
+          >
+            Clear all
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }

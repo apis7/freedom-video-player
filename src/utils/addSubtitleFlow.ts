@@ -1,6 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useAppStore } from "../state/appStore";
-import { subtitlesIpc } from "../ipc";
+import { playback, subtitlesIpc } from "../ipc";
 
 const SUBTITLE_EXTENSIONS = ["srt", "vtt", "ass", "ssa", "sub", "txt"];
 
@@ -202,6 +202,45 @@ function entriesAreFrom(video: string, src: string): boolean {
   );
 }
 
+/** Where the loaded timeline entries came from: an external file path,
+ *  "embedded:<trackId>", or null when nothing is loaded. */
+export function subtitleEntriesSource(): string | null {
+  const video = useAppStore.getState().currentFile;
+  return entriesFrom && entriesFrom.video === video ? entriesFrom.src : null;
+}
+/** Record that the timeline entries now come from `src` (after the
+ *  subtitle editor saves its own file). */
+export function setSubtitleEntriesSource(video: string, src: string): void {
+  entriesFrom = { video, src };
+}
+
+// ── Remembered subtitle sync (delay) per video ─────────────────────────
+
+const DELAY_KEY = "fvp.subDelay.v1";
+function readDelays(): Record<string, number> {
+  try {
+    return JSON.parse(localStorage.getItem(DELAY_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+/** Remember the subtitle delay set for this video (0 forgets it). */
+export function rememberSubDelay(videoPath: string, ms: number): void {
+  const all = readDelays();
+  delete all[videoPath];
+  if (ms !== 0) all[videoPath] = ms;
+  const keys = Object.keys(all);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 500))) delete all[k];
+  try {
+    localStorage.setItem(DELAY_KEY, JSON.stringify(all));
+  } catch {}
+}
+/** The subtitle delay remembered for this video, in ms (0 if none). */
+export function rememberedSubDelay(videoPath: string): number {
+  const v = readDelays()[videoPath];
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+
 // ── Remembered subtitle choice per video ───────────────────────────────
 
 const CHOICE_KEY = "fvp.subtitleChoice.v1";
@@ -238,6 +277,11 @@ const sameFile = (a: string, b: string) => a.replace(/\//g, "\\").toLowerCase() 
 export async function autoLoadSubtitles(videoPath: string): Promise<void> {
   const { showToast } = useAppStore.getState();
   const still = () => useAppStore.getState().currentFile === videoPath;
+  const delayMs = rememberedSubDelay(videoPath);
+  if (delayMs !== 0 && still()) {
+    useAppStore.setState({ subDelayMs: delayMs });
+    void playback.setSubDelay(delayMs / 1000).catch(() => {});
+  }
   try {
     const tracks = await subtitlesIpc.tracks();
     const remembered = readChoices()[videoPath];

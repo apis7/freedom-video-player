@@ -136,6 +136,15 @@ pub fn add_subtitle(player: State<'_, MpvPlayer>, path: String) -> Result<(), St
 }
 
 #[tauri::command]
+pub fn replace_subtitle(
+    player: State<'_, MpvPlayer>,
+    path: String,
+    replaces: Option<String>,
+) -> Result<(), String> {
+    player.replace_subtitle(&path, replaces.as_deref())
+}
+
+#[tauri::command]
 pub fn set_subtitle_track(
     player: State<'_, MpvPlayer>,
     id: Option<i64>,

@@ -30,6 +30,14 @@ export const subtitlesIpc = {
     invoke<SubtitleEntry[]>("parse_subtitle_file", { path }),
   extractEmbedded: (videoPath: string, trackId: number) =>
     invoke<SubtitleEntry[]>("extract_embedded_subtitle", { videoPath, trackId }),
+  /** Save entries as an .srt (temp file + rename). */
+  writeFile: (path: string, entries: SubtitleEntry[]) =>
+    invoke<void>("write_subtitle_file", { path, entries }),
+  /** Move a subtitle file to the Recycle Bin. */
+  trashFile: (path: string) => invoke<void>("trash_subtitle_file", { path }),
+  /** Load `path` as the selected track, dropping any stale copy of it and of `replaces`. */
+  replace: (path: string, replaces: string | null) =>
+    invoke<void>("replace_subtitle", { path, replaces }),
   /** Ranked subtitle files for a video (its folder + Subs/Subtitles subfolders). */
   candidates: (videoPath: string) => invoke<string[]>("subtitle_candidates", { videoPath }),
 };

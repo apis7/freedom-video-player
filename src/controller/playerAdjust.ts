@@ -1,6 +1,7 @@
 import { useAppStore } from "../state/appStore";
 import { playback } from "../ipc";
 import { saveBookmarks } from "../utils/bookmarks";
+import { rememberSubDelay } from "../utils/addSubtitleFlow";
 import type { Bookmark } from "../state/types";
 
 /**
@@ -22,6 +23,9 @@ export function adjustSubDelay(deltaMs: number) {
   const next = useAppStore.getState().subDelayMs + deltaMs;
   useAppStore.setState({ subDelayMs: next });
   void playback.setSubDelay(next / 1000).catch(() => {});
+  // Remembered per video, re-applied whenever it opens (Player + Creator).
+  const file = useAppStore.getState().currentFile;
+  if (file) rememberSubDelay(file, next);
   toast(`Subtitle delay ${next >= 0 ? "+" : ""}${next} ms`);
 }
 export const subDelayEarlier = () => adjustSubDelay(-SUB_DELAY_STEP_MS);

@@ -22,6 +22,8 @@ import { ParentsGuideModal } from "../components/ParentsGuideModal";
 import { AgendaNoticeModal } from "../components/AgendaNotice";
 import { ImdbLinkModal } from "../components/ImdbLinkModal";
 import { SearchAndFlagModal } from "../components/SearchAndFlagModal";
+import * as adj from "../controller/playerAdjust";
+import { SubtitleEditModal } from "../components/SubtitleEditModal";
 import { FindInSubsBar } from "../components/FindInSubsBar";
 import { SnipGroupsModal } from "../components/SnipGroupsModal";
 import { BeepShortenModal } from "../components/BeepShortenModal";
@@ -83,6 +85,10 @@ export function CreatorMode() {
   const [ctxMarker, setCtxMarker] = useState<Marker | null>(null);
   const [ctxFlag, setCtxFlag] = useState<import("../state/types").Flag | null>(null);
   const [ctxWorkStop, setCtxWorkStop] = useState(false);
+  /** Subtitle line right-clicked on the Subs row (index into subtitleEntries). */
+  const [ctxSub, setCtxSub] = useState<number | null>(null);
+  /** Subtitle editor: open on a line, or on the whole file (index null). */
+  const [subEdit, setSubEdit] = useState<{ index: number | null } | null>(null);
   const [renamingMarker, setRenamingMarker] = useState<Marker | null>(null);
   const [exporting, setExporting] = useState(false);
   const [saveAsMode, setSaveAsMode] = useState(false);
@@ -333,6 +339,19 @@ export function CreatorMode() {
     return () => document.removeEventListener("contextmenu", handler, true);
   }, []);
 
+  // Subs row → editor. The row lives in TimelinePanel, so it talks to us
+  // through window events (same idea as the ruler-marker bridge).
+  useEffect(() => {
+    const onCtx = (e: Event) => setCtxSub((e as CustomEvent<{ index: number }>).detail.index);
+    const onEdit = (e: Event) => setSubEdit({ index: (e as CustomEvent<{ index: number | null }>).detail.index });
+    window.addEventListener("fvp:sub-right-click", onCtx);
+    window.addEventListener("fvp:sub-edit", onEdit);
+    return () => {
+      window.removeEventListener("fvp:sub-right-click", onCtx);
+      window.removeEventListener("fvp:sub-edit", onEdit);
+    };
+  }, []);
+
   // Right-clicks on libmpv's HWND come through as a Tauri event with
   // intermediate-local physical-pixel coords. Convert + offset by the video
   // area's viewport position.
@@ -558,6 +577,39 @@ export function CreatorMode() {
           "as blocks on the Subs row of the timeline.",
         onClick: () => void addSubtitleFlow(),
       },
+      ...(ctxSub != null && state.subtitleEntries[ctxSub]
+        ? [
+            {
+              kind: "item" as const,
+              label: "Edit this subtitle line…",
+              title: "Edit this line's text and times. Saves to <name>-fvp.srt; your original file is kept.",
+              onClick: () => setSubEdit({ index: ctxSub }),
+            },
+          ]
+        : []),
+      {
+        kind: "item",
+        label: "Edit subtitles (whole file)…",
+        disabled: !cf || state.subtitleEntries.length === 0,
+        title: "Every subtitle line with its times, editable. Saves to <name>-fvp.srt; your original file is kept.",
+        onClick: () => setSubEdit({ index: ctxSub }),
+      },
+      {
+        kind: "submenu",
+        label: `Subtitle sync${state.subDelayMs ? `  (${state.subDelayMs > 0 ? "+" : ""}${state.subDelayMs} ms)` : ""}`,
+        disabled: !cf,
+        items: [
+          { kind: "item", label: "Subtitles earlier  (−50 ms)", hotkey: "G", onClick: () => adj.subDelayEarlier() },
+          { kind: "item", label: "Subtitles later  (+50 ms)", hotkey: "H", onClick: () => adj.subDelayLater() },
+          { kind: "separator" },
+          {
+            kind: "item",
+            label: "Reset",
+            disabled: state.subDelayMs === 0,
+            onClick: () => adj.adjustSubDelay(-state.subDelayMs),
+          },
+        ],
+      },
       {
         kind: "item",
         label: "Search & Find in Subs…",
@@ -723,6 +775,7 @@ export function CreatorMode() {
             setCtxMarker(null);
             setCtxFlag(null);
             setCtxWorkStop(false);
+            setCtxSub(null);
           }}
         />
       )}
@@ -790,6 +843,9 @@ export function CreatorMode() {
       <WorkStopAnnouncer />
       {showGroupsModal && (
         <SnipGroupsModal onClose={() => setShowGroupsModal(false)} />
+      )}
+      {subEdit && (
+        <SubtitleEditModal startIndex={subEdit.index} onClose={() => setSubEdit(null)} />
       )}
       {showSearchAndFlag && (
         <SearchAndFlagModal onClose={() => setShowSearchAndFlag(false)} />
@@ -3359,10 +3415,15 @@ function SubEntriesWithFilter({
   viewDurationMs: number;
 }) {
   const snips = useAppStore((s) => s.snips);
+  // Draw lines where they actually show on screen: file time + sync shift.
+  const delayMs = useAppStore((s) => s.subDelayMs);
   const skipSnips = snips.filter((s) => s.action.type === "skip");
   return (
     <>
-      {entries.map((e, i) => {
+      {entries.map((raw, i) => {
+        const e = delayMs
+          ? { ...raw, start_ms: raw.start_ms + delayMs, end_ms: raw.end_ms + delayMs }
+          : raw;
         if (e.end_ms < viewStartMs || e.start_ms > viewEndMs) return null;
         const leftPct = ((e.start_ms - viewStartMs) / viewDurationMs) * 100;
         const widthPct = ((e.end_ms - e.start_ms) / viewDurationMs) * 100;
@@ -3392,7 +3453,14 @@ function SubEntriesWithFilter({
               left: `${leftPct}%`,
               width: `${Math.max(widthPct, 0.1)}%`,
             }}
-            title={`${e.text}\n${(e.start_ms / 1000).toFixed(1)}s → ${(e.end_ms / 1000).toFixed(1)}s${status}`}
+            title={`${e.text}\n${(e.start_ms / 1000).toFixed(1)}s → ${(e.end_ms / 1000).toFixed(1)}s${status}\nDouble-click to edit · right-click for menu`}
+            onDoubleClick={(ev) => {
+              ev.stopPropagation();
+              window.dispatchEvent(new CustomEvent("fvp:sub-edit", { detail: { index: i } }));
+            }}
+            onContextMenu={() =>
+              window.dispatchEvent(new CustomEvent("fvp:sub-right-click", { detail: { index: i } }))
+            }
           />
         );
       })}
@@ -3445,14 +3513,14 @@ function SubsLayer({
         title={
           hasFile
             ? entries.length > 0
-              ? "Double-click to load a different subtitle file · right-click for menu"
+              ? "Double-click a line to edit it · double-click empty space to load a different subtitle file · right-click for menu"
               : "Double-click to pick a subtitle file · right-click for menu"
             : ""
         }
         onDoubleClick={() => {
-          // Double-clicking ANY part of the subs row (empty area OR an
-          // existing subtitle entry block) opens the file picker. Lets the
-          // user swap out the loaded subs without going through the menu.
+          // Double-clicking an empty part of the subs row opens the file
+          // picker (swap the loaded subs). Double-clicking a subtitle line
+          // opens the editor instead — the line block stops propagation.
           if (hasFile && !extracting) void addSubtitleFlow();
         }}
       >

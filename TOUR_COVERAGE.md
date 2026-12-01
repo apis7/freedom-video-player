@@ -5,6 +5,8 @@ Tour: `src/components/HotkeyTour.tsx` (Profile Creator only, mock UI — mode `s
 | Feature / screen | Tour step (title) | Real code | Mode | Last synced |
 |---|---|---|---|---|
 | Playback keys (play, seek, frame step, start/end, mute, subs, A/B) | Play / Pause … Profile preview (A/B) | `src/hooks/useHotkeys.ts` | stage-set | 2026-11-07 |
+| Subtitle sync G / H (remembered per movie) | Subtitle sync | `src/controller/playerAdjust.ts`, `src/hooks/useHotkeys.ts` | stage-set | 2026-12-01 |
+| Subtitle editor (double-click / right-click a Subs-row line, whole-file view, -fvp.srt) | — finish card "Double-click a subtitle line" (mouse, not a step) | `src/components/SubtitleEditModal.tsx`, `src/utils/subtitleEdit.ts` | — | 2026-12-01 |
 | Markers & flags (drop, jump) | Drop a marker · Jump between markers & flags | `src/modes/Creator.tsx` | stage-set | 2026-11-07 |
 | Snip jump, select, multi-select, select all, preview | Jump between snips … Preview the selected snip | `src/modes/Creator.tsx` | stage-set | 2026-11-07 |
 | Edge activate / nudge / release | Activate a snip edge … Release the edge | `src/modes/Creator.tsx` | stage-set | 2026-11-07 |

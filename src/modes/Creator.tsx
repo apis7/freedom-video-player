@@ -24,6 +24,7 @@ import { ImdbLinkModal } from "../components/ImdbLinkModal";
 import { SearchAndFlagModal } from "../components/SearchAndFlagModal";
 import * as adj from "../controller/playerAdjust";
 import { SubtitleEditModal } from "../components/SubtitleEditModal";
+import { moveSubtitleLine } from "../utils/subtitleEdit";
 import { FindInSubsBar } from "../components/FindInSubsBar";
 import { SnipGroupsModal } from "../components/SnipGroupsModal";
 import { BeepShortenModal } from "../components/BeepShortenModal";
@@ -3418,11 +3419,36 @@ function SubEntriesWithFilter({
   // Draw lines where they actually show on screen: file time + sync shift.
   const delayMs = useAppStore((s) => s.subDelayMs);
   const skipSnips = snips.filter((s) => s.action.type === "skip");
+  // Ctrl+drag a line to move it; saved to the -fvp.srt on release.
+  const [drag, setDrag] = useState<{ index: number; deltaMs: number } | null>(null);
+  const startDrag = (ev: React.MouseEvent, index: number) => {
+    if (!ev.ctrlKey || ev.button !== 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const row = (ev.currentTarget as HTMLElement).parentElement;
+    const msPerPx = viewDurationMs / Math.max(1, row?.getBoundingClientRect().width ?? 1);
+    const x0 = ev.clientX;
+    let delta = 0;
+    setDrag({ index, deltaMs: 0 });
+    const move = (m: MouseEvent) => {
+      delta = Math.round((m.clientX - x0) * msPerPx);
+      setDrag({ index, deltaMs: delta });
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      setDrag(null);
+      if (delta !== 0) moveSubtitleLine(index, delta);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
   return (
     <>
       {entries.map((raw, i) => {
-        const e = delayMs
-          ? { ...raw, start_ms: raw.start_ms + delayMs, end_ms: raw.end_ms + delayMs }
+        const shift = delayMs + (drag?.index === i ? drag.deltaMs : 0);
+        const e = shift
+          ? { ...raw, start_ms: raw.start_ms + shift, end_ms: raw.end_ms + shift }
           : raw;
         if (e.end_ms < viewStartMs || e.start_ms > viewEndMs) return null;
         const leftPct = ((e.start_ms - viewStartMs) / viewDurationMs) * 100;
@@ -3448,12 +3474,13 @@ function SubEntriesWithFilter({
         return (
           <div
             key={i}
-            className={`absolute top-1 bottom-1 rounded-sm pointer-events-auto ${color}`}
+            className={`absolute top-1 bottom-1 rounded-sm pointer-events-auto ${color} ${drag?.index === i ? "ring-1 ring-fvp-accent cursor-grabbing" : ""}`}
             style={{
               left: `${leftPct}%`,
               width: `${Math.max(widthPct, 0.1)}%`,
             }}
-            title={`${e.text}\n${(e.start_ms / 1000).toFixed(1)}s → ${(e.end_ms / 1000).toFixed(1)}s${status}\nDouble-click to edit · right-click for menu`}
+            title={`${e.text}\n${(e.start_ms / 1000).toFixed(1)}s → ${(e.end_ms / 1000).toFixed(1)}s${status}\nDouble-click to edit · Ctrl+drag to move · right-click for menu`}
+            onMouseDown={(ev) => startDrag(ev, i)}
             onDoubleClick={(ev) => {
               ev.stopPropagation();
               window.dispatchEvent(new CustomEvent("fvp:sub-edit", { detail: { index: i } }));
@@ -3513,7 +3540,7 @@ function SubsLayer({
         title={
           hasFile
             ? entries.length > 0
-              ? "Double-click a line to edit it · double-click empty space to load a different subtitle file · right-click for menu"
+              ? "Double-click a line to edit it · Ctrl+drag a line to move it · double-click empty space to load a different subtitle file · right-click for menu"
               : "Double-click to pick a subtitle file · right-click for menu"
             : ""
         }

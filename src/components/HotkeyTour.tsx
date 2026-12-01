@@ -682,6 +682,7 @@ function FinishCard({ onRestart, onClose }: { onRestart: () => void; onClose: ()
     ["Middle-click drag", "Pan the timeline"],
     ["Right-click a marker", "Rename it (clear the name to delete)"],
     ["Double-click a subtitle line", "Edit it (Subs row) — saves to name-fvp.srt, original kept"],
+    ["Ctrl + drag a subtitle line", "Move it in time — saved to name-fvp.srt on release"],
   ];
   return (
     <div className="px-6 py-6 text-xs">

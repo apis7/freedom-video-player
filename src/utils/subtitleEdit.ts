@@ -116,3 +116,35 @@ export async function saveEditedSubtitles(
   await refreshSubtitleTracks();
   return target;
 }
+
+/** Saves run one at a time, so quick successive drags land in order. */
+let saveQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Shift one subtitle line by `deltaMs` (Creator Subs row, Ctrl+drag) and
+ * save straight to the -fvp.srt. The timeline updates at once; if the save
+ * fails the line snaps back.
+ */
+export function moveSubtitleLine(index: number, deltaMs: number): void {
+  const before = useAppStore.getState().subtitleEntries;
+  const line = before[index];
+  if (!line || deltaMs === 0) return;
+  const shift = Math.max(deltaMs, -line.start_ms);
+  const moved = before.map((e, i) =>
+    i === index ? { ...e, start_ms: e.start_ms + shift, end_ms: e.end_ms + shift } : e,
+  );
+  useAppStore.setState({ subtitleEntries: moved });
+  saveQueue = saveQueue.then(async () => {
+    try {
+      const path = await saveEditedSubtitles(useAppStore.getState().subtitleEntries, {
+        bakeDelay: false,
+        trashOriginal: false,
+      });
+      const name = path.split(/[\/]/).pop() ?? path;
+      useAppStore.getState().showToast(`Subtitle line moved ${shift > 0 ? "+" : ""}${(shift / 1000).toFixed(2)}s · saved to ${name}`, "info", 2500);
+    } catch (err) {
+      useAppStore.setState({ subtitleEntries: before });
+      useAppStore.getState().showToast(`Couldn't save the moved subtitle line:\n${err}`, "error", 8000);
+    }
+  });
+}

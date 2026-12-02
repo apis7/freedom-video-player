@@ -54,8 +54,10 @@ pub fn init(db: LibraryDb) {
         // its baseline DB to the sync file quickly.
         std::thread::sleep(std::time::Duration::from_secs(45));
         loop {
-            if let Err(e) = maybe_tick(&db) {
-                crate::log!("library:sync", "tick: {e}");
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| maybe_tick(&db))) {
+                Ok(Err(e)) => crate::log!("library:sync", "tick: {e}"),
+                Err(_) => crate::log!("library:sync", "ERROR: tick panicked — sync thread continues"),
+                Ok(Ok(_)) => {}
             }
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
@@ -205,24 +207,43 @@ pub fn push_now(db: &LibraryDb, sync_path: &Path) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("create parent: {e}"))?;
     }
-    let tmp = sync_path.with_extension("db.tmp");
     let started = std::time::Instant::now();
+    // VACUUM INTO a LOCAL temp file, so the global DB lock is held only
+    // for a fast local write — never for the duration of an SMB write
+    // (which blocked every UI command and scan step).
+    let local = std::env::temp_dir().join(format!("fvp_sync_push_{}.db", std::process::id()));
+    // VACUUM INTO refuses to write over an existing file.
+    let _ = std::fs::remove_file(&local);
     {
         let conn = db.lock();
         conn.execute(
             &format!(
                 "VACUUM INTO '{}'",
-                tmp.to_string_lossy().replace('\'', "''")
+                local.to_string_lossy().replace('\'', "''")
             ),
             [],
         )
-        .map_err(|e| format!("VACUUM INTO {}: {e}", tmp.display()))?;
+        .map_err(|e| format!("VACUUM INTO {}: {e}", local.display()))?;
+    }
+    // Copy to the share under a temp name, then rename over the real
+    // file. A leftover `.tmp` from an interrupted push (crash, SMB drop)
+    // used to make every later push fail with "output file already
+    // exists" — clear it first, and clean up if this push fails.
+    let tmp = sync_path.with_extension("db.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let copied = std::fs::copy(&local, &tmp)
+        .map_err(|e| format!("copy {} → {}: {e}", local.display(), tmp.display()));
+    let _ = std::fs::remove_file(&local);
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
     // If the destination exists already (previous sync), rename
-    // overwrites on Windows for files (atomically). std::fs::rename
-    // does the right thing.
-    std::fs::rename(&tmp, sync_path)
-        .map_err(|e| format!("rename {} → {}: {e}", tmp.display(), sync_path.display()))?;
+    // overwrites on Windows for files (atomically).
+    if let Err(e) = std::fs::rename(&tmp, sync_path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("rename {} → {}: {e}", tmp.display(), sync_path.display()));
+    }
     crate::log!(
         "library:sync",
         "push: wrote {} in {:?} ({} bytes)",

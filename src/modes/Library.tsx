@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { LibraryNetworkingBanner } from "../components/library/LibraryNetworkingBanner";
 import {
   LibraryLockoutOverlay,
@@ -150,6 +150,9 @@ export function LibraryMode() {
   // library was wiped.
   const [initialLoadComplete, setInitialLoadComplete] = useState(false);
   const [filters, setFilters] = useState<LibraryFilterState>(EMPTY_FILTERS);
+  // The list filters at lower priority, so typing in the search box stays
+  // instant even while 1,200 rows are being re-filtered.
+  const deferredFilters = useDeferredValue(filters);
   const [prefs, setPrefs] = useState<LibraryUiPrefs>(loadPrefs);
   // Full View: the details panel takes over the list area (filters stay).
   const [detailsFull, setDetailsFull] = useState(false);
@@ -606,14 +609,14 @@ export function LibraryMode() {
         synthMembers.set(synth.file.id, members);
       }
       // Filter standalones normally.
-      const filteredStandalones = applyFilters(standalone, filters, familyViewOn);
+      const filteredStandalones = applyFilters(standalone, deferredFilters, familyViewOn);
       // Synthetic series: include if EITHER the synthetic itself matches
       // (matches by series name) OR any of its members matches (so a
       // search for "Winter" surfaces the "Captain America" series when
       // it contains "Winter Soldier"). Without this, hidden members are
       // unsearchable from the All Movies view.
       const synthMatchSet = new Set(
-        applyFilters(synthetics, filters, familyViewOn).map((r) => r.file.id),
+        applyFilters(synthetics, deferredFilters, familyViewOn).map((r) => r.file.id),
       );
       const filteredSynthetics: LibraryRow[] = [];
       for (const synth of synthetics) {
@@ -622,7 +625,7 @@ export function LibraryMode() {
           continue;
         }
         const members = synthMembers.get(synth.file.id) ?? [];
-        if (applyFilters(members, filters, familyViewOn).length > 0) {
+        if (applyFilters(members, deferredFilters, familyViewOn).length > 0) {
           filteredSynthetics.push(synth);
         }
       }
@@ -644,8 +647,8 @@ export function LibraryMode() {
       );
       return merged;
     }
-    return applyFilters(pool, filters, familyViewOn);
-  }, [rows, filters, familyViewOn, activeScope]);
+    return applyFilters(pool, deferredFilters, familyViewOn);
+  }, [rows, deferredFilters, familyViewOn, activeScope]);
 
   // Visual-only mask: while a folder is being scanned, every row in
   // it is transiently marked is_missing=1 by the orchestrator before
@@ -1099,6 +1102,49 @@ export function LibraryMode() {
                 .catch((err) => showToast(`Rename failed: ${err}`, "error"));
             },
           },
+          (() => {
+            const members = rows.filter(
+              (r) => !r.__synthetic_series && r.series?.series_id === s.series_id,
+            );
+            const all = members.length > 0 && members.every((r) => r.identity.no_profile_necessary);
+            return {
+              kind: "item" as const,
+              label: `${all ? "✓ " : "    "}No profile necessary (all ${members.length})`,
+              title: "Marks every movie in this series as clean — no profile needed.",
+              disabled: members.length === 0,
+              onClick: () => {
+                void Promise.all(
+                  [...new Set(members.map((r) => r.identity.id))].map((id) =>
+                    libraryIpc.setFlags(id, { noProfileNecessary: !all }),
+                  ),
+                )
+                  .then(refreshItems)
+                  .catch((err) => showToast(`${err}`, "error"));
+              },
+            };
+          })(),
+          {
+            kind: "item",
+            label: "Non-family-friendly (toggle for whole series)",
+            title: "Hides the whole series in Family Mode.",
+            onClick: () => {
+              void libraryIpc
+                .listSeries()
+                .then((list) => {
+                  const cur = list.find((x) => x.id === s.series_id)?.non_family_friendly ?? false;
+                  return libraryIpc.setScopeNff("series", s.series_id, !cur).then(() => {
+                    showToast(
+                      `"${s.series_name}" ${cur ? "is no longer" : "is now"} non-family-friendly.`,
+                      "info",
+                      2500,
+                    );
+                  });
+                })
+                .then(refreshItems)
+                .catch((err) => showToast(`${err}`, "error"));
+            },
+          },
+          { kind: "separator" },
           {
             kind: "item",
             label: "Delete series (keeps the movies)",

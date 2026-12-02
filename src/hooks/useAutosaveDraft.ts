@@ -34,6 +34,64 @@ function emptyFingerprint(): Fingerprint {
   };
 }
 
+// ── File-switch guard ────────────────────────────────────────────────
+// Opening a file first wipes the working state (snips: [] …) while
+// `currentFile` still names the OLD file, then loads the new file's
+// draft a moment later. Without a guard, a slow open (NAS) let the
+// debounce fire in between and overwrite the old file's autosave — or
+// the new file's draft, before it had been read — with an empty profile.
+// `openVideoPath` suspends autosave for that whole window.
+let suspended = 0;
+let dirtyWhileSuspended = false;
+/** True once this file is known to have an autosave on disk (loaded, or
+ *  written by us). Until then a blank working state is never written, so
+ *  merely playing a movie doesn't drop an empty sidecar next to it. */
+let draftKnown = false;
+let flushPending: (() => void) | null = null;
+let saveNow: (() => void) | null = null;
+
+/** Call before resetting per-file state for a new file. Writes any
+ *  pending edit for the current file first. */
+export function suspendAutosave(): void {
+  flushPending?.();
+  suspended++;
+  draftKnown = false;
+}
+
+/** Call once the new file's draft has been loaded (or found absent). */
+export function resumeAutosave(draftExists: boolean): void {
+  suspended = Math.max(0, suspended - 1);
+  if (suspended > 0) return;
+  draftKnown = draftExists;
+  if (dirtyWhileSuspended) {
+    dirtyWhileSuspended = false;
+    saveNow?.();
+  }
+}
+
+function isBlank(s: ReturnType<typeof useAppStore.getState>): boolean {
+  return (
+    s.snips.length === 0 &&
+    s.markers.length === 0 &&
+    s.flags.length === 0 &&
+    s.groups.length === 0 &&
+    s.workStopMs == null &&
+    s.completedAt == null &&
+    s.imdbUrl == null &&
+    s.aspectRatio.length === 0 &&
+    s.movieTitle == null &&
+    s.movieYear == null &&
+    s.mapsFiltered == null &&
+    s.mapsUnfiltered == null &&
+    s.movieDirector == null &&
+    s.movieStars.length === 0 &&
+    s.moviePlot == null &&
+    s.imdbRating == null &&
+    s.imdbId == null &&
+    s.agendaNotice == null
+  );
+}
+
 /**
  * Watches Creator's working state and autosaves to a sidecar
  * `.fvp-autosave.free` next to the video on every change (debounced ~500ms).
@@ -53,6 +111,7 @@ export function useAutosaveDraft() {
     const flush = (videoPath: string, json: string) => {
       if (json === lastSerialized) return;
       lastSerialized = json;
+      draftKnown = true;
       profileIpc.saveDraft(videoPath, json).catch((err) => {
         // eslint-disable-next-line no-console
         console.warn("autosave failed:", err);
@@ -95,7 +154,16 @@ export function useAutosaveDraft() {
         state.currentFileFingerprint !== prev.currentFileFingerprint ||
         state.autosaveDraft !== prev.autosaveDraft;
       if (!changed) return;
+      if (suspended > 0) {
+        dirtyWhileSuspended = true;
+        return;
+      }
+      schedule(state);
+    });
+
+    const schedule = (state: ReturnType<typeof useAppStore.getState>) => {
       if (!state.autosaveDraft || !state.currentFile) return;
+      if (!draftKnown && isBlank(state)) return;
 
       const videoPath = state.currentFile;
       const nowSecs = Math.floor(Date.now() / 1000);
@@ -147,11 +215,21 @@ export function useAutosaveDraft() {
       };
       const json = JSON.stringify(free);
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => flush(videoPath, json), DEBOUNCE_MS);
-    });
+      const run = () => {
+        if (timer) clearTimeout(timer);
+        timer = null;
+        flushPending = null;
+        flush(videoPath, json);
+      };
+      flushPending = run;
+      timer = setTimeout(run, DEBOUNCE_MS);
+    };
+    saveNow = () => schedule(useAppStore.getState());
 
     return () => {
       if (timer) clearTimeout(timer);
+      flushPending = null;
+      saveNow = null;
       unsub();
     };
   }, []);

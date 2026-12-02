@@ -7,8 +7,18 @@ import { actlog } from "../utils/actlog";
  * hotkeys, and right-click menu all invoke. Each action updates the store
  * after a successful IPC call.
  */
+/** Hand a transport action to the Agenda Notice overlay when it's up.
+ *  Returns true if the notice was showing. */
+export function agendaControl(action: "pause" | "skip" | "stop"): boolean {
+  if (!useAppStore.getState().agendaPlaying) return false;
+  window.dispatchEvent(new CustomEvent("fvp:agenda-control", { detail: action }));
+  return true;
+}
+
 export const playerController = {
   async togglePause() {
+    // Agenda Notice up: Play/Pause controls the notice (and its music).
+    if (agendaControl("pause")) return;
     // Spacebar / generic play-pause always normalises to FORWARD direction.
     // If reverse playback was active, this both flips direction and plays
     // — matching the user's expectation that Space "just plays".
@@ -77,6 +87,8 @@ export const playerController = {
   },
 
   async stop() {
+    // Ends an Agenda Notice too; then the movie is stopped as usual.
+    agendaControl("stop");
     try {
       await playback.seek(0);
       await playback.pause();
@@ -126,6 +138,8 @@ export const playerController = {
   },
 
   async seekTo(seconds: number) {
+    // Seeking during the Agenda Notice would move its music cue.
+    if (useAppStore.getState().agendaPlaying) return;
     try {
       await playback.seek(Math.max(0, seconds));
     } catch (err) {
@@ -134,6 +148,7 @@ export const playerController = {
   },
 
   async seekRelative(deltaSeconds: number) {
+    if (useAppStore.getState().agendaPlaying) return;
     const state = useAppStore.getState();
     if (!state.currentFile) return;
     const target = Math.max(0, Math.min(state.duration || Number.MAX_SAFE_INTEGER, state.position + deltaSeconds));

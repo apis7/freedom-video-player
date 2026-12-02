@@ -6,7 +6,7 @@ use crate::playback::{AudioDevice, Chapter, MpvPlayer, PlayerState, SubtitleTrac
 use crate::profile::format::{Snip, SnipAction};
 use tauri::{Emitter, State};
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_file(
     player: State<'_, MpvPlayer>,
     db: State<'_, LibraryDb>,
@@ -115,7 +115,7 @@ pub fn stop(player: State<'_, MpvPlayer>) -> Result<(), String> {
     player.stop()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn screenshot(player: State<'_, MpvPlayer>) -> Result<String, String> {
     player.screenshot_data_url()
 }
@@ -130,7 +130,7 @@ pub fn get_state(player: State<'_, MpvPlayer>) -> PlayerState {
     player.state()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_subtitle(player: State<'_, MpvPlayer>, path: String) -> Result<(), String> {
     player.add_subtitle(&path)
 }
@@ -273,7 +273,7 @@ fn natural_key(s: &str) -> String {
 
 /// List playable media files in the same folder as `path` (sorted
 /// naturally). Used to build the Player-mode queue for Next/Previous.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_sibling_media(path: String) -> Vec<String> {
     const EXTS: &[&str] = &[
         "mkv", "mp4", "avi", "mov", "m4v", "webm", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts",
@@ -504,7 +504,7 @@ pub fn set_stereo_mode(
 }
 
 /// Movie Info → File Info: path, dimensions, FPS, duration, codecs, size.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_file_info(player: State<'_, MpvPlayer>) -> serde_json::Value {
     player.file_info()
 }

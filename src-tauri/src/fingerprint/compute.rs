@@ -65,7 +65,11 @@ pub fn compute_for_file(path: &Path) -> Result<Fingerprint, String> {
     // actually has video (otherwise screenshots fail).
     let mut phash_samples: Vec<PhashSample> = Vec::new();
     if duration_s > 0.5 && !codec.is_empty() {
-        let temp = std::env::temp_dir().join(format!("fvp_phash_{}.jpg", std::process::id()));
+        // Unique per call — concurrent fingerprints used to share one
+        // temp path and could read each other's screenshots.
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = std::env::temp_dir().join(format!("fvp_phash_{}_{seq}.jpg", std::process::id()));
         let temp_str = temp.to_string_lossy().to_string();
         for &pct in SAMPLE_POSITIONS {
             let pos_s = duration_s * pct;

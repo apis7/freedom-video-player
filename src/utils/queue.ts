@@ -60,6 +60,11 @@ function prevIndex(): number | null {
 }
 
 export async function queueNext(): Promise<void> {
+  // Agenda Notice up: Next skips the notice and starts the movie.
+  if (useAppStore.getState().agendaPlaying) {
+    window.dispatchEvent(new CustomEvent("fvp:agenda-control", { detail: "skip" }));
+    return;
+  }
   const n = nextIndex();
   if (n !== null) await playQueueIndex(n);
 }

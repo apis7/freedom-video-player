@@ -430,7 +430,7 @@ mod tests {
             start_ms: start,
             end_ms: end,
             categories: vec![],
-            action: SnipAction::Skip,
+            action: SnipAction::SKIP,
             group_id: None,
             note: None,
         }

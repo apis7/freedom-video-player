@@ -18,14 +18,18 @@ import type { AppState } from "../state/types";
  * watch tracker to stand down meanwhile.
  */
 
-/** Scroll speed range, px/s. ↑/↓ change it while the notice plays. */
-const DEFAULT_SPEED = 18;
-const MIN_SPEED = 6;
-const MAX_SPEED = 120;
+/** The notice stays up this long per word of text (owner, 2026-12-02). */
+const MS_PER_WORD = 500;
+const MIN_SHOW_MS = 4000;
+/** Pace multiplier range. ↑/↓ change it while the notice plays. */
+const DEFAULT_SPEED = 1;
+const MIN_SPEED = 0.25;
+const MAX_SPEED = 4;
 const FADE_IN_MS = 2000;
+const TEXT_FADE_IN_MS = 1000;
 const FADE_OUT_MS = 3000;
-/** Hold after the last line reaches mid-screen, before fading out. */
-const HOLD_MS = 2500;
+/** Top/bottom margin, px, when the text is taller than the screen. */
+const PAD_PX = 48;
 /** A notice only starts if the movie is still within this many seconds
  *  of the start (the profile scan finishes ~1-2 s after the file opens). */
 const START_WINDOW_S = 6;
@@ -79,6 +83,8 @@ export function AgendaNoticeOverlay() {
   const [speed, setSpeed] = useState(DEFAULT_SPEED);
   const [paused, setPaused] = useState(false);
   const [fading, setFading] = useState(false);
+  const [shown, setShown] = useState(false);
+  const [centered, setCentered] = useState(true);
   const [offset, setOffset] = useState(0);
   const boxRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
@@ -139,6 +145,9 @@ export function AgendaNoticeOverlay() {
     useAppStore.setState({ agendaPlaying: true });
     setNotice(n);
     setOffset(0);
+    setShown(false);
+    setCentered(true);
+    setSpeed(DEFAULT_SPEED);
     setPaused(false);
     setFading(false);
     await playback.pause().catch(() => {});
@@ -177,22 +186,26 @@ export function AgendaNoticeOverlay() {
     if (!notice) return;
     const id = run.current.id;
     let last = performance.now();
-    let pos = 0;
-    let holdLeft = HOLD_MS;
+    // The text fades in already on screen and stays for half a second per
+    // word. If it's taller than the screen it scrolls, paced so the last
+    // line arrives as the time runs out.
+    const words = notice.text.trim().split(/\s+/).filter(Boolean).length;
+    const totalMs = Math.max(MIN_SHOW_MS, words * MS_PER_WORD);
+    let elapsed = 0;
     let raf = 0;
+    setShown(true);
     const tick = (now: number) => {
       const dt = Math.min(100, now - last);
       last = now;
       if (run.current.id !== id) return;
       const box = boxRef.current;
       const text = textRef.current;
-      if (box && text && !run.current.paused) {
-        // Scroll from just below the box until the last line sits mid-screen.
-        const end = box.clientHeight / 2 + text.offsetHeight;
-        if (pos < end) {
-          pos = Math.min(end, pos + (run.current.speed * dt) / 1000);
-          setOffset(pos);
-        } else if ((holdLeft -= dt) <= 0) {
+      if (box && text) {
+        const overflow = Math.max(0, text.offsetHeight + PAD_PX * 2 - box.clientHeight);
+        setCentered(overflow === 0);
+        if (!run.current.paused) elapsed += dt * run.current.speed;
+        setOffset(overflow * Math.min(1, elapsed / totalMs));
+        if (elapsed >= totalMs) {
           void finish(true);
           return;
         }
@@ -217,11 +230,14 @@ export function AgendaNoticeOverlay() {
     if (!notice) return;
     const onKey = (e: KeyboardEvent) => {
       const k = e.key;
-      if (k === "Escape" || k === "Enter") void finish(false);
+      if (k === "Escape" || k === "Enter" || k === "ArrowRight" || k === "n" || k === "N") void finish(false);
       else if (k === " ") togglePause();
-      else if (k === "ArrowUp") setSpeed((v) => Math.min(MAX_SPEED, Math.round(v * 1.25)));
-      else if (k === "ArrowDown") setSpeed((v) => Math.max(MIN_SPEED, Math.round(v / 1.25)));
-      else return;
+      else if (k === "ArrowUp") setSpeed((v) => Math.min(MAX_SPEED, v * 1.25));
+      else if (k === "ArrowDown") setSpeed((v) => Math.max(MIN_SPEED, v / 1.25));
+      // Seeking would drag the music cue around — swallow it.
+      else if (k === "ArrowLeft") {
+        /* ignored during the notice */
+      } else return;
       e.preventDefault();
       e.stopPropagation();
     };
@@ -257,6 +273,30 @@ export function AgendaNoticeOverlay() {
     [],
   );
 
+  // Transport controls while the notice is up (playerController and the
+  // queue route here): Play/Pause pauses the notice and its music, Next
+  // skips to the movie, Stop ends the notice (the caller then stops the
+  // movie as usual).
+  useEffect(() => {
+    const onControl = (e: Event) => {
+      if (!useAppStore.getState().agendaPlaying) return;
+      const action = (e as CustomEvent<string>).detail;
+      if (action === "pause") togglePause();
+      else if (action === "skip") void finish(false);
+      else if (action === "stop") {
+        console.log("[fvp:agenda] stopped");
+        run.current.id++;
+        suppressRearmUntil.current = Date.now() + 3000;
+        if (run.current.musicMs != null) void playback.setVolume(run.current.volume).catch(() => {});
+        setNotice(null);
+        useAppStore.setState({ agendaPlaying: false });
+      }
+    };
+    window.addEventListener("fvp:agenda-control", onControl);
+    return () => window.removeEventListener("fvp:agenda-control", onControl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const togglePause = () => {
     setPaused((p) => {
       const next = !p;
@@ -272,7 +312,7 @@ export function AgendaNoticeOverlay() {
       className="absolute inset-0 z-30 bg-black overflow-hidden select-none"
       onWheel={(e) => {
         e.stopPropagation();
-        setSpeed((v) => Math.max(MIN_SPEED, Math.min(MAX_SPEED, Math.round(v * (e.deltaY < 0 ? 1.15 : 1 / 1.15)))));
+        setSpeed((v) => Math.max(MIN_SPEED, Math.min(MAX_SPEED, v * (e.deltaY < 0 ? 1.15 : 1 / 1.15))));
       }}
       onClick={(e) => e.stopPropagation()}
     >
@@ -282,12 +322,12 @@ export function AgendaNoticeOverlay() {
         ref={textRef}
         className={clsx(
           "absolute left-1/2 w-[min(46rem,86%)] text-center transition-opacity",
-          fading ? "opacity-0" : "opacity-100",
+          fading || !shown ? "opacity-0" : "opacity-100",
         )}
         style={{
-          top: "100%",
-          transform: `translate(-50%, ${-offset}px)`,
-          transitionDuration: `${FADE_OUT_MS}ms`,
+          top: centered ? "50%" : PAD_PX,
+          transform: centered ? "translate(-50%, -50%)" : `translate(-50%, ${-offset}px)`,
+          transitionDuration: `${fading ? FADE_OUT_MS : TEXT_FADE_IN_MS}ms`,
         }}
       >
         <div className="text-fvp-accent text-sm uppercase tracking-[0.35em] mb-6">Agenda Notice</div>
@@ -299,7 +339,10 @@ export function AgendaNoticeOverlay() {
         )}
       </div>
       <div className="absolute bottom-3 right-3 flex items-center gap-2 text-[11px] text-white/50">
-        <span>{paused ? "Paused · " : ""}Space pause · ↑/↓ speed · Esc skip</span>
+        <span>
+          {paused ? "Paused · " : ""}
+          {Math.abs(speed - 1) > 0.01 ? `${speed.toFixed(2)}× · ` : ""}Space pause · ↑/↓ pace · Esc or → skip
+        </span>
         <button
           onClick={() => void finish(false)}
           className="px-3 py-1 rounded border border-white/30 text-white/80 hover:bg-white/10 cursor-pointer"
@@ -312,6 +355,13 @@ export function AgendaNoticeOverlay() {
 }
 
 /* ───────────────────────────── Creator editor ───────────────────────────── */
+
+const AGENDA_PLACEHOLDER = `Agenda notice:
+(1) Is the film inconspicuously normalizing behavior that's not normal, especially immoral behavior?
+(2) Is the film presenting something bad as "not that bad" relative to something grotesquely evil?
+(3) Is the film presenting a "typology" or framework that is meant to form young minds to think in certain paradigms (e.g. about things like love, relationships, good and evil, morality, religion, etc.)?
+(4) Is the film intentionally inaccurate or warped about historical-cultural details, such as race, religion, or history?
+(Note: Blank lines start a new paragraph)`;
 
 export function AgendaNoticeModal({ onClose }: { onClose: () => void }) {
   const inc = useAppStore((s) => s.incrementOpenModalCount);
@@ -401,7 +451,7 @@ export function AgendaNoticeModal({ onClose }: { onClose: () => void }) {
             onChange={(e) => setText(e.target.value)}
             rows={12}
             maxLength={MAX_AGENDA_NOTICE_LEN}
-            placeholder="What is this film trying to persuade you of, and how? Blank lines start new paragraphs."
+            placeholder={AGENDA_PLACEHOLDER}
             className="w-full bg-fvp-bg border border-fvp-border focus:border-fvp-accent rounded px-2 py-1.5 outline-none resize-y leading-relaxed font-serif text-sm"
             autoFocus
           />

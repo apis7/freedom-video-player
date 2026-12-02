@@ -1789,6 +1789,7 @@ function ActionPicker({
           onChange={onChange}
         />
       )}
+      {value.type === "skip" && <SkipFadeSettings value={value} onChange={onChange} />}
       {value.type === "beep" && (
         <BeepSettings value={value} onChange={onChange} />
       )}
@@ -1857,6 +1858,52 @@ function CropVideoSettings({
  * Changes update the running oscillator in real-time via the apply
  * engine's "same snip, refresh settings" path.
  */
+/** Skip → optional audio fade across the cut. */
+function SkipFadeSettings({
+  value,
+  onChange,
+}: {
+  value: Extract<SnipAction, { type: "skip" }>;
+  onChange: (a: SnipAction) => void;
+}) {
+  const fade = value.fade_ms ?? 0;
+  const on = fade > 0;
+  return (
+    <div className="space-y-1.5 pt-1">
+      <label
+        className="flex items-center gap-2 text-[11px] text-fvp-text cursor-pointer"
+        title="Softens the cut: the audio fades out just before the snip and back in just after it, so the fade reaches a little outside the snip on both sides."
+      >
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={(e) => onChange({ type: "skip", fade_ms: e.target.checked ? 600 : 0 })}
+        />
+        Crossfade audio across the cut
+      </label>
+      {on && (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-fvp-muted">Fade length</span>
+            <span className="font-mono tabular-nums text-fvp-text">
+              {(fade / 1000).toFixed(2)}s ({(fade / 2000).toFixed(2)}s each side)
+            </span>
+          </div>
+          <input
+            type="range"
+            min={100}
+            max={4000}
+            step={100}
+            value={fade}
+            onChange={(e) => onChange({ type: "skip", fade_ms: parseInt(e.target.value, 10) })}
+            className="w-full accent-fvp-accent"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function BeepSettings({
   value,
   onChange,
@@ -2989,8 +3036,8 @@ function TimelinePanel() {
           className="flex-1 relative cursor-pointer"
           title={totalDurationMs > 0 ? "Click or drag to scrub · scroll to pan · Ctrl+scroll to zoom · middle-click drag to pan" : ""}
         >
-          <TickMarks viewStartMs={view.startMs} viewEndMs={view.endMs} />
-          <RulerMarkers
+          <MemoTickMarks viewStartMs={view.startMs} viewEndMs={view.endMs} />
+          <MemoRulerMarkers
             viewStartMs={view.startMs}
             viewEndMs={view.endMs}
           />
@@ -3019,7 +3066,7 @@ function TimelinePanel() {
           onSelect={selectSnip}
           onEdgeMouseDown={handleEdgeMouseDown}
         />
-        <SubsLayer viewStartMs={view.startMs} viewEndMs={view.endMs} />
+        <MemoSubsLayer viewStartMs={view.startMs} viewEndMs={view.endMs} />
 
         {/* Playhead — track-only sub-region. Outside view → hidden. */}
         {totalDurationMs > 0 && playheadInView && (
@@ -3473,7 +3520,7 @@ function SubsLayer({
             (no subs loaded — right-click to add)
           </div>
         )}
-        {!extracting && <SubEntriesWithFilter
+        {!extracting && <MemoSubEntriesWithFilter
           entries={entries}
           viewStartMs={viewStartMs}
           viewEndMs={viewEndMs}
@@ -4047,3 +4094,11 @@ function parseTimeMs(s: string): number | null {
   }
   return Math.round(totalSeconds * 1000 + msPart);
 }
+
+// Timeline rows whose props are all primitives. TimelinePanel re-renders on
+// every playback position tick (for the playhead); memoising these keeps the
+// ruler and the ~1,500 subtitle blocks from being rebuilt each time.
+const MemoTickMarks = React.memo(TickMarks);
+const MemoRulerMarkers = React.memo(RulerMarkers);
+const MemoSubsLayer = React.memo(SubsLayer);
+const MemoSubEntriesWithFilter = React.memo(SubEntriesWithFilter);

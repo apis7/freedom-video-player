@@ -414,7 +414,16 @@ fn write_peaks_file(path: &Path, peaks: &[u8], duration_ms: u64) -> Result<(), S
     buf.extend_from_slice(&PEAKS_PER_SECOND.to_le_bytes());
     buf.extend_from_slice(&(peaks.len() as u32).to_le_bytes());
     buf.extend_from_slice(peaks);
-    std::fs::write(path, &buf).map_err(|e| format!("write peaks file: {e}"))
+    // Write-then-rename: a crash or network drop mid-write must not leave
+    // a truncated file with a fresh mtime (it would be trusted forever).
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, &buf).map_err(|e| format!("write peaks file: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("rename peaks file: {e}")
+    })
 }
 
 fn cmd_array(handle: *mut libmpv2_sys::mpv_handle, args: &[&str]) -> Result<(), String> {

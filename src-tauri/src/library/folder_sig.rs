@@ -97,6 +97,10 @@ pub struct SmartScanResult {
     /// can scope itself to just these — no need to re-scan parent
     /// directories that didn't change.
     pub dirty_dirs: Vec<PathBuf>,
+    /// Directories the walk could not list (SMB hiccup, permissions).
+    /// Their contents are UNKNOWN, not gone — the caller must not flag
+    /// the files under them as missing.
+    pub unreadable_dirs: Vec<PathBuf>,
     /// New signatures to write back to the DB, keyed by relative
     /// path (forward-slash normalised, empty string = root).
     pub new_signatures: HashMap<String, DirSignature>,
@@ -195,30 +199,69 @@ pub fn smart_enumerate(
         dirty_files: Vec::new(),
         clean_dirs: Vec::new(),
         dirty_dirs: Vec::new(),
+        unreadable_dirs: Vec::new(),
         new_signatures: HashMap::new(),
     };
-    walk(root, root, 0, max_depth, signatures, &mut result);
+    // Breadth-first, one level at a time. The slow part of a scan is the
+    // directory listing itself (~12 ms per SMB round trip; 653 dirs took
+    // ~8 s one after another), so each level's directories are listed by
+    // a few threads at once. Everything else stays sequential.
+    let mut frontier: Vec<PathBuf> = vec![root.to_path_buf()];
+    let mut depth = 0usize;
+    while !frontier.is_empty() && depth < max_depth {
+        let listed = list_dirs_parallel(&frontier);
+        let mut next: Vec<PathBuf> = Vec::new();
+        for (dir, entries) in frontier.iter().zip(listed) {
+            process_dir(root, dir, entries, signatures, &mut result, &mut next);
+        }
+        frontier = next;
+        depth += 1;
+    }
     result
 }
 
-fn walk(
+/// `read_dir_entries` for many directories at once. Results line up with
+/// `dirs`; `None` = that directory could not be listed.
+fn list_dirs_parallel(dirs: &[PathBuf]) -> Vec<Option<Vec<LightEntry>>> {
+    const WORKERS: usize = 8;
+    if dirs.len() < 2 {
+        return dirs.iter().map(|d| read_dir_entries(d)).collect();
+    }
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<parking_lot::Mutex<Option<Vec<LightEntry>>>> =
+        dirs.iter().map(|_| parking_lot::Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..WORKERS.min(dirs.len()) {
+            s.spawn(|| loop {
+                let i = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if i >= dirs.len() {
+                    break;
+                }
+                *slots[i].lock() = read_dir_entries(&dirs[i]);
+            });
+        }
+    });
+    slots.into_iter().map(|m| m.into_inner()).collect()
+}
+
+fn process_dir(
     root: &Path,
     dir: &Path,
-    depth: usize,
-    max_depth: usize,
+    listed: Option<Vec<LightEntry>>,
     signatures: &HashMap<String, DirSignature>,
     out: &mut SmartScanResult,
+    next: &mut Vec<PathBuf>,
 ) {
-    if depth >= max_depth {
-        return;
-    }
     // ONE readdir() per directory. NO separate metadata() call — that
     // was the SMB-timeout cascade that wedged the v12 first deploy.
     // Everything we need (entry names, types, hashable identity) is
     // already in the find-struct that readdir returns.
-    let entries = match read_dir_entries(dir) {
+    let entries = match listed {
         Some(e) => e,
-        None => return,
+        None => {
+            out.unreadable_dirs.push(dir.to_path_buf());
+            return;
+        }
     };
     let cur_hash = name_hash(&entries);
     let cur_child_count = entries.len() as i64;
@@ -277,7 +320,7 @@ fn walk(
         {
             continue;
         }
-        walk(root, &dir.join(&entry.name), depth + 1, max_depth, signatures, out);
+        next.push(dir.join(&entry.name));
     }
 }
 

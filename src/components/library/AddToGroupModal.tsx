@@ -29,6 +29,7 @@ export function AddToGroupModal({ kind, identityIds, onResolved }: Props) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState("");
 
   useEffect(() => {
     inc();
@@ -108,6 +109,8 @@ export function AddToGroupModal({ kind, identityIds, onResolved }: Props) {
     kind === "collection"
       ? collections.map((c) => ({ id: c.id, name: c.name, count: c.item_count }))
       : series.map((s) => ({ id: s.id, name: s.name, count: s.item_count }));
+  const q = filter.trim().toLowerCase();
+  const shown = q ? items.filter((g) => g.name.toLowerCase().includes(q)) : items;
 
   return (
     <div
@@ -123,6 +126,22 @@ export function AddToGroupModal({ kind, identityIds, onResolved }: Props) {
           {identityIds.length === 1 ? "" : "s"})
         </div>
 
+        {items.length > 0 && !creating && (
+          <input
+            autoFocus
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter picks the only match.
+              if (e.key === "Enter" && shown.length === 1) {
+                e.preventDefault();
+                void addExisting(shown[0]!.id, shown[0]!.name);
+              }
+            }}
+            placeholder={`Type to filter ${kind === "collection" ? "collections" : "series"}…`}
+            className="w-full mb-2 bg-fvp-bg border border-fvp-border focus:border-fvp-accent rounded px-2 py-1 text-xs text-fvp-text outline-none"
+          />
+        )}
         <div className="max-h-[280px] overflow-y-auto space-y-0.5 mb-3">
           {items.length === 0 && (
             <div className="text-[11px] text-fvp-muted italic px-2 py-1">
@@ -130,7 +149,10 @@ export function AddToGroupModal({ kind, identityIds, onResolved }: Props) {
               create one below.
             </div>
           )}
-          {items.map((g) => (
+          {items.length > 0 && shown.length === 0 && (
+            <div className="text-[11px] text-fvp-muted italic px-2 py-1">No match for "{filter}".</div>
+          )}
+          {shown.map((g) => (
             <button
               key={g.id}
               onClick={() => void addExisting(g.id, g.name)}

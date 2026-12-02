@@ -10,7 +10,7 @@ pub async fn compute_fingerprint(path: String) -> Result<Fingerprint, String> {
     crate::log!("profile", "compute_fingerprint: {path}");
     let started = std::time::Instant::now();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        fingerprint::compute_for_file(Path::new(&path))
+        fingerprint::compute_cached(Path::new(&path))
     })
     .await
     .map_err(|e| format!("join: {e}"))?;
@@ -41,7 +41,7 @@ pub async fn scan_folder_for_profiles(
     let started = std::time::Instant::now();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let path = PathBuf::from(&video_path);
-        let video_fp = fingerprint::compute_for_file(&path)?;
+        let video_fp = fingerprint::compute_cached(&path)?;
         let folder = path
             .parent()
             .ok_or_else(|| "video has no parent folder".to_string())?;
@@ -77,7 +77,7 @@ pub async fn scan_folder_for_profiles(
     result
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_profile(path: String) -> Result<FreeFile, String> {
     crate::log!("profile", "load_profile: {path}");
     let result = io::load(Path::new(&path)).map_err(|e| e.to_string());
@@ -95,7 +95,7 @@ pub fn load_profile(path: String) -> Result<FreeFile, String> {
     result
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_profile(path: String, profile: FreeFile) -> Result<(), String> {
     crate::log!(
         "profile",
@@ -237,13 +237,13 @@ fn legacy_draft_path_for(video_path: &str) -> Option<PathBuf> {
     Some(parent.join(name))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_draft(video_path: String, json: String) -> Result<(), String> {
     let draft = draft_path_for(&video_path)?;
     std::fs::write(&draft, json).map_err(|e| format!("write draft: {e}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_draft(video_path: String) -> Result<Option<String>, String> {
     let draft = draft_path_for(&video_path)?;
     match std::fs::read_to_string(&draft) {
@@ -264,7 +264,7 @@ pub fn load_draft(video_path: String) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_draft(video_path: String) -> Result<(), String> {
     let draft = draft_path_for(&video_path)?;
     match std::fs::remove_file(&draft) {
@@ -276,21 +276,21 @@ pub fn delete_draft(video_path: String) -> Result<(), String> {
 
 /// Does this path exist on disk? Used by the Export modal so we can warn
 /// before overwriting an existing .free.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn file_exists(path: String) -> bool {
     std::path::Path::new(&path).exists()
 }
 
 /// Is this path a directory? Used by drag-drop so we can reject folders
 /// with a helpful message instead of trying (and failing) to play them.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn is_directory(path: String) -> bool {
     std::path::Path::new(&path).is_dir()
 }
 
 /// Generic text-file write. Used by Save Playlist (.m3u) so we don't need to
 /// pull in the @tauri-apps/plugin-fs plugin just for one writer.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn write_text_file(path: String, content: String) -> Result<(), String> {
     std::fs::write(&path, content).map_err(|e| format!("write {path}: {e}"))
 }

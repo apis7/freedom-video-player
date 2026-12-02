@@ -148,6 +148,13 @@ fn run(mpv: &Arc<Mutex<Mpv>>, app: &AppHandle) {
     let start_opt = format!("start={:.3}", snap.pos.max(0.0));
     {
         let m = mpv.lock();
+        // The wait above can last minutes. If the user stopped or opened
+        // something else meanwhile, leave it alone.
+        let now_path: Option<String> = m.get_property("path").ok();
+        if now_path.as_deref() != Some(snap.path.as_str()) {
+            crate::log!("playback:recover", "file changed while waiting — not reloading {}", snap.path);
+            return;
+        }
         // mpv ≥0.38 syntax: loadfile <url> <flags> <index> <options>.
         // `pause` is a player property, so it survives the reload as-is.
         if let Err(e) = mpv_command_array(m.ctx.as_ptr(), &["loadfile", &snap.path, "replace", "-1", &start_opt]) {

@@ -511,7 +511,7 @@ pub fn list_items_core(db: &LibraryDb) -> Result<Vec<LibraryRow>, String> {
 /// folder. The orchestrator runs this at the tail of every scan, but
 /// the frontend can also call it on demand (e.g., after the user saves
 /// a .free in Creator and wants the icon to flip without a full rescan).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_refresh_profile_status(
     db: State<'_, LibraryDb>,
     video_path: String,
@@ -1477,7 +1477,7 @@ fn is_unc_or_network_path(path: &str) -> bool {
     path.starts_with("\\\\") || path.starts_with("//")
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_trash_files(
     db: State<'_, LibraryDb>,
     file_ids: Vec<i64>,
@@ -2232,7 +2232,7 @@ pub fn apply_tmdb_id_core(
 /// (per directive: "Manually-uploaded thumbs are NOT automatically
 /// replaced. Allow users to change that in settings; default is that
 /// they're not auto-replaced").
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_custom_thumbnail(
     db: State<'_, LibraryDb>,
     identity_id: i64,
@@ -2815,7 +2815,7 @@ pub fn library_set_mode(
 ///   - profiles (.free): next to each video file
 ///   - custom thumbs (.fvp-thumb.jpg): next to each video file
 ///   - poster cache: in the home folder (migrated on change)
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_home_folder(
     db: State<'_, LibraryDb>,
     supervisor: State<'_, HostSupervisor>,
@@ -3009,7 +3009,7 @@ pub struct ShareScanResult {
 ///
 /// Pure read-only — does NOT mutate watched_folders. The frontend calls
 /// `library_add_folder` for each user-confirmed path.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_scan_share_for_watchable_dirs(
     db: State<'_, LibraryDb>,
     home: String,
@@ -3406,7 +3406,7 @@ pub struct HomeFolderDiagnosis {
     pub suggested_action: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_diagnose_home_folder(
     db: State<'_, LibraryDb>,
 ) -> Result<HomeFolderDiagnosis, String> {
@@ -3607,7 +3607,7 @@ pub fn library_sync_status(
     Ok(crate::library::sync::read_full_status(&db))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_sync_push_now(
     db: State<'_, LibraryDb>,
 ) -> Result<String, String> {
@@ -3619,7 +3619,7 @@ pub fn library_sync_push_now(
 /// accidentally pushed its empty DB over a populated share (pre-guard
 /// bug) — gives the user a button to re-pull on next launch instead
 /// of waiting for the share to drift newer organically.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_sync_pull_now(
     db: State<'_, LibraryDb>,
 ) -> Result<String, String> {
@@ -3717,7 +3717,7 @@ pub fn library_snapshot_set_cadence_days(
     crate::library::snapshot::set_cadence_days(&db, days)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_snapshot_take_now(
     db: State<'_, LibraryDb>,
 ) -> Result<String, String> {
@@ -3996,7 +3996,7 @@ pub enum RefindResult {
 /// quickly even on a slow SMB share. The watched-folder walk in step
 /// 3 can be slow; we cap recursion depth + skip recycle-bin folders
 /// the same way the indexer does.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_try_refind_file(
     db: State<'_, LibraryDb>,
     file_id: i64,
@@ -5320,7 +5320,7 @@ pub fn library_find_possible_duplicates(
 /// fuzzy-duplicate review modal's inline-rename action: the user spots
 /// a mis-named copy, types a clean name, hits OK — we rename the file
 /// in place (same directory, new basename) and update the DB.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_rename_file(
     db: State<'_, LibraryDb>,
     file_id: i64,

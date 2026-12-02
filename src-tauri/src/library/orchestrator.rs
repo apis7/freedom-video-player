@@ -242,11 +242,26 @@ pub fn init(app: AppHandle, db: LibraryDb) {
                     // notify can re-queue once we finish — without
                     // this, the in-flight folder would be locked out
                     // for the entire scan duration.
-                    run_scan_folder(&worker_app, &worker_db, folder_id, &path, recursive);
+                    // catch_unwind: a panic used to kill this thread with
+                    // the "in flight" markers still set, so every later
+                    // scan request was coalesced away until restart.
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run_scan_folder(&worker_app, &worker_db, folder_id, &path, recursive)
+                    }))
+                    .is_err()
+                    {
+                        crate::log!("library:scan", "ERROR: scan of folder {folder_id} panicked — worker continues");
+                    }
                     worker_state.lock().queued_folders.remove(&folder_id);
                 }
                 Job::ScanAll { startup_only } => {
-                    run_scan_all(&worker_app, &worker_db, startup_only);
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run_scan_all(&worker_app, &worker_db, startup_only)
+                    }))
+                    .is_err()
+                    {
+                        crate::log!("library:scan", "ERROR: scan_all panicked — worker continues");
+                    }
                     worker_state.lock().scan_all_in_flight = false;
                 }
             }
@@ -370,6 +385,12 @@ fn cadence_tick() {
     };
 
     if elapsed_to_check < rung.interval() {
+        return;
+    }
+    // A movie is open: a full walk is ~8 s of SMB directory traffic on
+    // the share it's playing from. Hold periodic scans until it's closed
+    // (manual Rescan still works), but never longer than 6 hours.
+    if PLAYBACK_HOLDS_FILE.load(Ordering::Relaxed) && elapsed_to_check < Duration::from_secs(6 * 3600) {
         return;
     }
     crate::log!(
@@ -757,6 +778,22 @@ fn run_scan_folder(
                 Err(_) => Vec::new(),
             }
         };
+        // A directory the walk couldn't list (network blip mid-scan) says
+        // nothing about its files. Treat them as seen, so neither this
+        // pre-flag nor the end-of-scan pass marks them missing.
+        if !smart.unreadable_dirs.is_empty() {
+            let mut protected = 0usize;
+            for (id, p) in &rows_in_folder {
+                if smart.unreadable_dirs.iter().any(|d| p.starts_with(d)) && touched_ids.insert(*id) {
+                    protected += 1;
+                }
+            }
+            crate::log!(
+                "library:scan",
+                "WARN: {} dir(s) could not be listed — {protected} file(s) under them left as-is (not flagged missing)",
+                smart.unreadable_dirs.len()
+            );
+        }
         let to_pre_flag: Vec<i64> = rows_in_folder
             .into_iter()
             .filter(|(id, p)| {
@@ -938,7 +975,9 @@ fn run_scan_folder(
     // which is where the biggest no-op-scan savings come from.
     let nothing_changed = smart.dirty_dirs.is_empty() && total == 0;
     if !nothing_changed {
-        if let Err(e) = index::refresh_free_siblings(db, folder_id) {
+        // Only the directories whose contents changed (a moved video's
+        // old directory is dirty too — its entry list changed).
+        if let Err(e) = index::refresh_free_siblings_in(db, folder_id, Some(&smart.dirty_dirs)) {
             crate::log!("library", "refresh_free_siblings failed: {e}");
         }
     } else {

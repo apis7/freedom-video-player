@@ -450,6 +450,33 @@ export function CollectionsSeriesPanel({
             .catch((err) => showToast(`${err}`, "error"));
         },
       },
+      (() => {
+        // Applies to every movie in the group. ✓ only when all are marked.
+        const members = rows.filter((r) => !r.__synthetic_series && r.collections.some((m) => m.collection_id === c.id));
+        const all = members.length > 0 && members.every((r) => r.identity.no_profile_necessary);
+        return {
+          kind: "item" as const,
+          label: `${all ? "✓ " : "    "}No profile necessary (all ${members.length})`,
+          title: "Marks every movie in this collection as clean — no profile needed.",
+          disabled: members.length === 0,
+          onClick: () => {
+            void Promise.all(
+              [...new Set(members.map((r) => r.identity.id))].map((id) =>
+                libraryIpc.setFlags(id, { noProfileNecessary: !all }),
+              ),
+            )
+              .then(() => {
+                showToast(
+                  `${members.length} movie${members.length === 1 ? "" : "s"} ${all ? "unmarked" : "marked"} "No profile necessary".`,
+                  "info",
+                  2500,
+                );
+                onMembershipChanged();
+              })
+              .catch((err) => showToast(`${err}`, "error"));
+          },
+        };
+      })(),
       { kind: "separator" },
       {
         kind: "item",
@@ -514,6 +541,33 @@ export function CollectionsSeriesPanel({
             .catch((err) => showToast(`${err}`, "error"));
         },
       },
+      (() => {
+        // Applies to every movie in the group. ✓ only when all are marked.
+        const members = rows.filter((r) => !r.__synthetic_series && r.series?.series_id === s.id);
+        const all = members.length > 0 && members.every((r) => r.identity.no_profile_necessary);
+        return {
+          kind: "item" as const,
+          label: `${all ? "✓ " : "    "}No profile necessary (all ${members.length})`,
+          title: "Marks every movie in this series as clean — no profile needed.",
+          disabled: members.length === 0,
+          onClick: () => {
+            void Promise.all(
+              [...new Set(members.map((r) => r.identity.id))].map((id) =>
+                libraryIpc.setFlags(id, { noProfileNecessary: !all }),
+              ),
+            )
+              .then(() => {
+                showToast(
+                  `${members.length} movie${members.length === 1 ? "" : "s"} ${all ? "unmarked" : "marked"} "No profile necessary".`,
+                  "info",
+                  2500,
+                );
+                onMembershipChanged();
+              })
+              .catch((err) => showToast(`${err}`, "error"));
+          },
+        };
+      })(),
       { kind: "separator" },
       {
         kind: "item",

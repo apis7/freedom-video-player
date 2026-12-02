@@ -32,11 +32,10 @@ export function useLibraryWatchTracker(): {
   dismissResume: () => void;
 } {
   const currentFile = useAppStore((s) => s.currentFile);
-  const position = useAppStore((s) => s.position);
   const playing = useAppStore((s) => s.playing);
-  const duration = useAppStore((s) => s.duration);
   const mode = useAppStore((s) => s.mode);
   const [resumePrompt, setResumePrompt] = useState<ResumePrompt | null>(null);
+  const [fileIdTick, setFileIdTick] = useState(0);
   const fileIdRef = useRef<number | null>(null);
   const lastWrittenMsRef = useRef<number>(0);
   const promptShownForRef = useRef<string | null>(null);
@@ -55,6 +54,11 @@ export function useLibraryWatchTracker(): {
         if (cancelled || useAppStore.getState().currentFile !== currentFile) return;
         if (fileId == null) return;
         fileIdRef.current = fileId;
+        // Re-run the progress-writer effect: on a fresh open `playing`
+        // is already true before this lookup returns, so without this
+        // the interval never started and progress was only saved on
+        // pause.
+        setFileIdTick((n) => n + 1);
         // Record an "opened" event regardless of how long it ends up
         // being watched. Per directive's separate "opened history".
         void libraryIpc.logOpen(fileId).catch(() => {});
@@ -105,7 +109,7 @@ export function useLibraryWatchTracker(): {
       void libraryIpc.setWatchProgress(id, posMs).catch(() => {});
     }, PROGRESS_WRITE_INTERVAL_MS);
     return () => window.clearInterval(interval);
-  }, [playing, mode]);
+  }, [playing, mode, fileIdTick]);
 
   // 3. Flush a write on pause + on unmount / file change. The position
   //    grabbed here is the latest the store knows about (which the
@@ -124,13 +128,12 @@ export function useLibraryWatchTracker(): {
     const id = fileIdRef.current;
     if (id == null) return;
     if (useAppStore.getState().agendaPlaying) return;
-    const posMs = Math.round(position * 1000);
+    const posMs = Math.round(useAppStore.getState().position * 1000);
     if (posMs === lastWrittenMsRef.current) return;
     lastWrittenMsRef.current = posMs;
     void libraryIpc.setWatchProgress(id, posMs).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing]);
-  void duration; // referenced so the store subscription stays live
 
   return {
     resumePrompt,

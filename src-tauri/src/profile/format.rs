@@ -231,7 +231,15 @@ pub struct Snip {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SnipAction {
-    Skip,
+    /// Jump past the snip. `fade_ms` > 0 softens the cut: the audio fades
+    /// out over the last half of that time before the snip and back in over
+    /// the first half after it (the faded stretch reaches just outside the
+    /// snip on both sides). 0 = hard cut. Omitted from the JSON when 0 so
+    /// existing signed profiles serialize unchanged.
+    Skip {
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        fade_ms: u32,
+    },
     Silence,
     FreezeFrame,
     /// Audio-replace: copy audio from a region adjacent to the snip and
@@ -625,9 +633,18 @@ fn check_field_len(field: &str, s: &str, max: usize) -> Result<(), ValidationErr
     Ok(())
 }
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+impl SnipAction {
+    /// Plain skip (hard cut).
+    pub const SKIP: SnipAction = SnipAction::Skip { fade_ms: 0 };
+}
+
 fn validate_action(snip_id: &str, action: &SnipAction) -> Result<(), ValidationError> {
     match action {
-        SnipAction::Skip | SnipAction::Silence | SnipAction::FreezeFrame => Ok(()),
+        SnipAction::Skip { .. } | SnipAction::Silence | SnipAction::FreezeFrame => Ok(()),
         SnipAction::AudioReplace {
             offset_ms,
             crossfade_ms,
@@ -901,7 +918,7 @@ mod tests {
             60_000,
             68_000,
             vec!["language".into()],
-            SnipAction::Skip,
+            SnipAction::SKIP,
         ));
         file.add_snip(Snip::new(
             300_000,
@@ -927,15 +944,15 @@ mod tests {
 
     #[test]
     fn new_snip_has_fresh_id() {
-        let a = Snip::new(0, 100, vec![], SnipAction::Skip);
-        let b = Snip::new(0, 100, vec![], SnipAction::Skip);
+        let a = Snip::new(0, 100, vec![], SnipAction::SKIP);
+        let b = Snip::new(0, 100, vec![], SnipAction::SKIP);
         assert_ne!(a.id, b.id);
         assert_eq!(a.id.len(), 36); // UUID v4
     }
 
     #[test]
     fn action_serializes_with_type_tag() {
-        let json = serde_json::to_string(&SnipAction::Skip).unwrap();
+        let json = serde_json::to_string(&SnipAction::SKIP).unwrap();
         assert_eq!(json, r#"{"type":"skip"}"#);
 
         let json = serde_json::to_string(&SnipAction::AudioReplace {
@@ -966,7 +983,7 @@ mod tests {
     #[test]
     fn validate_rejects_inverted_snip_range() {
         let mut file = FreeFile::new(sample_fingerprint(), "Test");
-        file.add_snip(Snip::new(1000, 500, vec![], SnipAction::Skip));
+        file.add_snip(Snip::new(1000, 500, vec![], SnipAction::SKIP));
         let err = file.validate().unwrap_err();
         assert!(matches!(err, ValidationError::InvalidSnipRange { .. }));
     }
@@ -975,7 +992,7 @@ mod tests {
     fn validate_rejects_oversized_note() {
         let mut file = FreeFile::new(sample_fingerprint(), "Test");
         let big = "x".repeat(MAX_SNIP_NOTE_LEN + 1);
-        let mut snip = Snip::new(100, 200, vec![], SnipAction::Skip);
+        let mut snip = Snip::new(100, 200, vec![], SnipAction::SKIP);
         snip.note = Some(big);
         file.add_snip(snip);
         let err = file.validate().unwrap_err();
@@ -1035,7 +1052,7 @@ mod tests {
                 i as u64 * 10,
                 i as u64 * 10 + 5,
                 vec![],
-                SnipAction::Skip,
+                SnipAction::SKIP,
             ));
         }
         let err = file.validate().unwrap_err();
@@ -1049,7 +1066,7 @@ mod tests {
             10_000,
             12_000,
             vec!["language".into()],
-            SnipAction::Skip,
+            SnipAction::SKIP,
         ));
         file.add_snip(Snip::new(
             30_000,

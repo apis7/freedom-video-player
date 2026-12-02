@@ -408,6 +408,8 @@ impl MpvPlayer {
         {
             let mpv = self.mpv.lock();
             mpv_command_array(mpv.ctx.as_ptr(), &["loadfile", path]).map_err(|e| {
+                // Nothing is loaded — don't leave library watchers muted.
+                crate::library::orchestrator::set_playback_holds_file(false);
                 format!(
                     "libmpv refused to load the file.\n\
                      Path: {path}\n\
@@ -462,6 +464,11 @@ impl MpvPlayer {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                     if LOAD_GEN.load(std::sync::atomic::Ordering::Acquire) != gen {
                         return;
+                    }
+                    // `loadfile` is queued, not instant: for a moment the
+                    // PREVIOUS file's duration / fps are still readable.
+                    if started.elapsed() < std::time::Duration::from_millis(300) {
+                        continue;
                     }
                     if started.elapsed() > std::time::Duration::from_secs(30) {
                         emit(true, "WARN: timed out waiting for frames — uncovering anyway");

@@ -128,7 +128,12 @@ export const BEEP_DEFAULT_FREQ_HZ = 1000;
 export const BEEP_DEFAULT_LEVEL_DB = -33;
 
 export type SnipAction =
-  | { type: "skip" }
+  | {
+      type: "skip";
+      /** Audio fade across the cut, total ms (half before the snip, half
+       *  after). 0 / absent = hard cut. */
+      fade_ms?: number;
+    }
   | { type: "silence" }
   | { type: "freeze_frame" }
   | {

@@ -5,7 +5,7 @@ import { DEFAULT_CATEGORIES } from "../state/categories";
 import { playback, profileIpc } from "../ipc";
 import { libraryIpc } from "../ipc/library";
 import { flagsFromDto } from "../ipc/types";
-import { loadDraftForFile } from "../hooks/useAutosaveDraft";
+import { loadDraftForFile, resumeAutosave, suspendAutosave } from "../hooks/useAutosaveDraft";
 import { hasUnsavedWork, confirmDiscardUnsaved } from "./unsavedWork";
 import { autoLoadSubtitles } from "./addSubtitleFlow";
 import { pushRecentFile } from "./recentFiles";
@@ -213,6 +213,8 @@ export async function openVideoPath(
   console.log(
     `[fvp:open] openVideoPath: ${selected} targetMode=${targetMode} autoPlay=${autoPlay}`,
   );
+  // Hold autosave across the state reset below — see useAutosaveDraft.
+  suspendAutosave();
   // Reset fingerprint cache — we'll recompute for the new file below.
   useAppStore.setState({ currentFileFingerprint: null });
   useAppStore.setState({
@@ -362,11 +364,15 @@ export async function openVideoPath(
     }, 1500);
 
     // Restore saved draft (precedence over auto-loading a detected .free).
-    void loadDraftForFile(selected).then((draft) => {
-      if (!draft) return;
-      if (useAppStore.getState().currentFile !== selected) return;
-      applyDraft(draft, selected);
-    });
+    void loadDraftForFile(selected)
+      .then((draft) => {
+        if (draft && useAppStore.getState().currentFile === selected) {
+          applyDraft(draft, selected);
+        }
+        return draft != null;
+      })
+      .catch(() => false)
+      .then((found) => resumeAutosave(found));
 
     // Compute fingerprint in background and cache on the store so the
     // autosave can embed it in the `.fvp-autosave.free` sidecar.
@@ -425,7 +431,8 @@ export async function openVideoPath(
       }
     })();
   } catch (err) {
-    useAppStore.setState({ loading: false, loadingTimedOut: false });
+    resumeAutosave(false);
+    useAppStore.setState({ loading: false, loadingTimedOut: false, videoReady: true });
     console.error("openFile failed:", err);
     alert(`Failed to open file:\n${err}`);
   } finally {

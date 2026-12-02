@@ -198,6 +198,9 @@ fn take_snapshot_now(db: &LibraryDb, keep: i64) -> Result<PathBuf, String> {
     // Write to a temp file first so an interrupted backup doesn't
     // leave a half-written snapshot the rotation logic might keep.
     let tmp = path.with_extension("db.tmp");
+    // VACUUM INTO refuses to write over an existing file — clear any
+    // leftover from an interrupted run.
+    let _ = std::fs::remove_file(&tmp);
     // VACUUM INTO is atomic from the source DB's perspective and
     // produces a clean (defragmented) copy. Faster + simpler than
     // the rusqlite Backup API for our size class.
@@ -212,8 +215,10 @@ fn take_snapshot_now(db: &LibraryDb, keep: i64) -> Result<PathBuf, String> {
         )
         .map_err(|e| format!("VACUUM INTO {}: {e}", tmp.display()))?;
     }
-    std::fs::rename(&tmp, &path)
-        .map_err(|e| format!("rename {} → {}: {e}", tmp.display(), path.display()))?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("rename {} → {}: {e}", tmp.display(), path.display()));
+    }
     crate::log!(
         "library:snapshot",
         "took snapshot: {} ({} bytes)",

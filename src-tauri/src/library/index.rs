@@ -567,6 +567,17 @@ fn read_maps_from_free(path: &Path) -> (Option<String>, Option<String>, Option<S
 /// it), then a single batched UPDATE per stem. Called at the end of a
 /// folder scan + by the profile-save hook.
 pub fn refresh_free_siblings(db: &LibraryDb, folder_id: i64) -> Result<(), String> {
+    refresh_free_siblings_in(db, folder_id, None)
+}
+
+/// Same, limited to files whose parent directory is in `only_dirs` (the
+/// scan's dirty directories). A scan where one directory changed used to
+/// re-list all ~560 directories and re-read every `.free` on the share.
+pub fn refresh_free_siblings_in(
+    db: &LibraryDb,
+    folder_id: i64,
+    only_dirs: Option<&[std::path::PathBuf]>,
+) -> Result<(), String> {
     let started = std::time::Instant::now();
     // Pull every file under this folder, grouped by parent dir.
     let paths: Vec<(i64, String)> = {
@@ -609,6 +620,18 @@ pub fn refresh_free_siblings(db: &LibraryDb, folder_id: i64) -> Result<(), Strin
         }
     }
 
+    if let Some(dirs) = only_dirs {
+        // Compare loosely (case, separators, trailing slash) so a path
+        // spelled slightly differently can't silently skip a directory.
+        let norm = |p: &Path| {
+            p.to_string_lossy()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_lowercase()
+        };
+        let wanted: std::collections::HashSet<String> = dirs.iter().map(|d| norm(d)).collect();
+        by_dir.retain(|d, _| wanted.contains(&norm(d)));
+    }
     let dirs_scanned = by_dir.len();
     let mut updates_made = 0u32;
     let mut maps_ingested = 0u32;
@@ -643,14 +666,23 @@ pub fn refresh_free_siblings(db: &LibraryDb, folder_id: i64) -> Result<(), Strin
                 }
             }
         }
+        // Resolve each member's .free and read it now — these are NAS
+        // reads, and must not happen while the global DB lock is held.
+        let resolved: Vec<_> = members
+            .into_iter()
+            .map(|(file_id, stem_lower, full_path)| {
+                let free_path = free_stems
+                    .iter()
+                    .find(|(f, _)| f.starts_with(&stem_lower))
+                    .map(|(_, p)| p.clone());
+                let complete = free_path.as_deref().map(free_is_complete).unwrap_or(false);
+                let maps = free_path.as_deref().map(read_maps_from_free);
+                (file_id, stem_lower, full_path, free_path, complete, maps)
+            })
+            .collect();
         let mut conn = db.lock();
         let tx = conn.transaction().map_err(|e| format!("hfs tx: {e}"))?;
-        for (file_id, stem_lower, full_path) in members {
-            // Free sibling presence + full path of the matching .free.
-            let free_path = free_stems
-                .iter()
-                .find(|(f, _)| f.starts_with(&stem_lower))
-                .map(|(_, p)| p.clone());
+        for (file_id, stem_lower, full_path, free_path, complete, maps) in resolved {
             let has_free = free_path.is_some();
             let new_val: i64 = if has_free { 1 } else { 0 };
             tx.execute(
@@ -674,7 +706,7 @@ pub fn refresh_free_siblings(db: &LibraryDb, folder_id: i64) -> Result<(), Strin
             .map_err(|e| format!("update has_subtitle: {e}"))?;
 
             // "Profile complete" — read from the .free itself.
-            let complete: i64 = free_path.as_deref().map(free_is_complete).unwrap_or(false) as i64;
+            let complete: i64 = complete as i64;
             tx.execute(
                 "UPDATE library_files SET profile_complete = ?1
                  WHERE id = ?2 AND profile_complete != ?1",
@@ -684,8 +716,7 @@ pub fn refresh_free_siblings(db: &LibraryDb, folder_id: i64) -> Result<(), Strin
 
             // MAPS ingestion: when a .free exists, read its metadata
             // block once and cache to library_identities.
-            if let Some(free_p) = free_path {
-                let (ft, fs, ut, us) = read_maps_from_free(&free_p);
+            if let Some((ft, fs, ut, us)) = maps {
                 if ft.is_some() || fs.is_some() || ut.is_some() || us.is_some() {
                     tx.execute(
                         "UPDATE library_identities SET

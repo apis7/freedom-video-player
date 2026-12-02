@@ -29,7 +29,7 @@ impl From<peaks::LoadedPeaks> for LoadedPeaksDto {
 /// Read the existing peaks sidecar for a video, if any. Returns None when
 /// the sidecar is missing, stale, or unreadable — the frontend treats all
 /// three the same way (kick off a background compute).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_peaks(video_path: String) -> Result<Option<LoadedPeaksDto>, String> {
     crate::log!("peaks", "load_peaks called for: {video_path}");
     let path = PathBuf::from(&video_path);

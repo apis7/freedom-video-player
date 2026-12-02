@@ -40,6 +40,9 @@ function actionPriority(a: SnipAction): number {
  * Freeze pre-triggers with a larger lookahead so the screenshot capture
  * completes before the snip starts. Audio-replace is a no-op for now.
  */
+/** Upper bound on a Skip snip's audio fade (a profile can't ask for more). */
+const MAX_SKIP_FADE_MS = 10_000;
+
 export function useProfileApplication() {
   const ownership = useRef<{
     mutedByUs: boolean;
@@ -52,6 +55,9 @@ export function useProfileApplication() {
     /** When non-null, the Beep oscillator is running for this snip. We
      *  stop the oscillator + unmute libmpv when exiting the snip window. */
     beepSnipId: string | null;
+    /** Volume-gain (dB) currently applied for a Skip audio fade; null
+     *  when the gain is untouched. */
+    fadeDb: number | null;
   }>({
     mutedByUs: false,
     lastSkipFromMs: null,
@@ -59,10 +65,52 @@ export function useProfileApplication() {
     prevPlaying: false,
     activeSnipId: null,
     beepSnipId: null,
+    fadeDb: null,
   });
 
   useEffect(() => {
     let frame = 0;
+    let disposed = false;
+    let running = false;
+    let lastStepAt = performance.now();
+
+    // One engine pass. `running` stops a second pass starting while the
+    // first is still awaiting an IPC call.
+    const step = () => {
+      if (running || disposed) return;
+      running = true;
+      lastStepAt = performance.now();
+      void tick().finally(() => {
+        running = false;
+      });
+    };
+    const schedule = () => {
+      if (disposed) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(step);
+    };
+    // Watchdog. requestAnimationFrame stops firing while the window is
+    // minimized or fully covered — but the movie's audio keeps playing,
+    // so silence / skip snips would stop being applied. A worker timer
+    // is not throttled in the background: whenever the engine hasn't run
+    // for 200 ms it runs a pass (~20 per second while hidden).
+    let watchdog: Worker | null = null;
+    let watchdogUrl: string | null = null;
+    try {
+      watchdogUrl = URL.createObjectURL(
+        new Blob(["setInterval(() => postMessage(0), 50);"], { type: "text/javascript" }),
+      );
+      watchdog = new Worker(watchdogUrl);
+      watchdog.onmessage = () => {
+        const idle = performance.now() - lastStepAt;
+        // A pass stuck on an IPC call for 5 s is abandoned so the engine
+        // can never stall for good.
+        if (running && idle > 5000) running = false;
+        if (idle > 200) step();
+      };
+    } catch (err) {
+      console.warn("[fvp:engine] background watchdog unavailable:", err);
+    }
 
     const restore = async () => {
       const own = ownership.current;
@@ -77,6 +125,10 @@ export function useProfileApplication() {
       if (own.freezeSnipId) {
         useAppStore.setState({ freezeFrameSrc: null });
         own.freezeSnipId = null;
+      }
+      if (own.fadeDb !== null) {
+        void playback.setVolumeGain(0).catch(() => {});
+        own.fadeDb = null;
       }
       own.lastSkipFromMs = null;
       own.activeSnipId = null;
@@ -107,11 +159,12 @@ export function useProfileApplication() {
         if (
           ownership.current.mutedByUs ||
           ownership.current.freezeSnipId ||
+          ownership.current.fadeDb !== null ||
           ownership.current.lastSkipFromMs !== null
         ) {
           await restore();
         }
-        frame = requestAnimationFrame(tick);
+        schedule();
         return;
       }
 
@@ -121,6 +174,44 @@ export function useProfileApplication() {
       } else if (state.mode === "player") {
         for (const p of state.detectedProfiles) {
           if (p.active) activeSnips = activeSnips.concat(p.profile.payload.snips);
+        }
+      }
+
+      // ── Skip audio fade ──
+      // A Skip snip with fade_ms softens its cut: the audio fades out over
+      // the half-fade just BEFORE the snip, stays silent across the jump,
+      // and fades back in over the half-fade just AFTER it. Uses mpv's
+      // volume-gain, so the user's volume setting and slider don't move.
+      {
+        let level = 1;
+        if (state.playing) {
+          for (const s of activeSnips) {
+            if (s.action.type !== "skip") continue;
+            const half = Math.min(MAX_SKIP_FADE_MS, s.action.fade_ms ?? 0) / 2;
+            if (half <= 0) continue;
+            let l = 1;
+            if (probeMs >= s.start_ms - half && probeMs < s.start_ms) {
+              l = (s.start_ms - probeMs) / half;
+            } else if (probeMs >= s.start_ms && currentMs < s.end_ms) {
+              l = 0;
+            } else if (currentMs >= s.end_ms && currentMs < s.end_ms + half) {
+              l = (currentMs - s.end_ms) / half;
+            }
+            if (l < level) level = l;
+          }
+        }
+        const own = ownership.current;
+        if (level >= 1) {
+          if (own.fadeDb !== null) {
+            void playback.setVolumeGain(0).catch(() => {});
+            own.fadeDb = null;
+          }
+        } else {
+          const db = Math.max(-60, 20 * Math.log10(Math.max(level, 0.001)));
+          if (own.fadeDb === null || Math.abs(db - own.fadeDb) >= 0.5) {
+            void playback.setVolumeGain(db).catch(() => {});
+            own.fadeDb = db;
+          }
         }
       }
 
@@ -172,7 +263,7 @@ export function useProfileApplication() {
         ) {
           await restore();
         }
-        frame = requestAnimationFrame(tick);
+        schedule();
         return;
       }
 
@@ -209,7 +300,7 @@ export function useProfileApplication() {
           }
         }
         ownership.current.lastSkipFromMs = null;
-        frame = requestAnimationFrame(tick);
+        schedule();
         return;
       }
 
@@ -286,8 +377,14 @@ export function useProfileApplication() {
               `[fvp:engine] 🎬 SKIP fired: seek ${currentMs.toFixed(0)}ms → ${endMs}ms ` +
                 `(jumped ${(endMs - currentMs).toFixed(0)}ms forward)`,
             );
-            try { await playback.seek(endMs / 1000); } catch {}
-            ownership.current.lastSkipFromMs = skipStart;
+            try {
+              await playback.seek(endMs / 1000);
+              ownership.current.lastSkipFromMs = skipStart;
+            } catch (err) {
+              // Not marked done — retried on the next frame, so a failed
+              // seek can't let the snip play through.
+              console.warn("[fvp:engine] skip seek failed — retrying:", err);
+            }
           }
         }
         if (ownership.current.mutedByUs) {
@@ -298,7 +395,7 @@ export function useProfileApplication() {
           useAppStore.setState({ freezeFrameSrc: null });
           ownership.current.freezeSnipId = null;
         }
-        frame = requestAnimationFrame(tick);
+        schedule();
         return;
       }
 
@@ -330,7 +427,7 @@ export function useProfileApplication() {
           try { await playback.setMuted(false); } catch {}
           ownership.current.mutedByUs = false;
         }
-        frame = requestAnimationFrame(tick);
+        schedule();
         return;
       }
 
@@ -363,7 +460,7 @@ export function useProfileApplication() {
             ownership.current.mutedByUs = true;
           } catch {}
         }
-        frame = requestAnimationFrame(tick);
+        schedule();
         return;
       }
 
@@ -414,7 +511,7 @@ export function useProfileApplication() {
             ownership.current.mutedByUs = false;
           }
         }
-        frame = requestAnimationFrame(tick);
+        schedule();
         return;
       }
 
@@ -450,16 +547,24 @@ export function useProfileApplication() {
                   `[fvp:engine] 🔁 AUDIO-REPLACE (clip ${audioReplaceEngine.status(winner.id)} — Skip fallback) fired: ` +
                     `seek ${currentMs.toFixed(0)}ms → ${winner.end_ms}ms`,
                 );
-                try { await playback.seek(winner.end_ms / 1000); } catch {}
-                ownership.current.lastSkipFromMs = winner.start_ms;
+                try {
+                  await playback.seek(winner.end_ms / 1000);
+                  ownership.current.lastSkipFromMs = winner.start_ms;
+                } catch (err) {
+                  console.warn("[fvp:engine] audio-replace skip fallback seek failed — retrying:", err);
+                }
               }
             }
           } else {
             // Silence fallback for mute_dialogue / audio_blur — the
             // effect can't run, so mute the audio for the duration.
-            if (!ownership.current.mutedByUs) {
-              try { await playback.setMuted(true); } catch {}
-              ownership.current.mutedByUs = true;
+            if (!ownership.current.mutedByUs && !state.muted) {
+              try {
+                await playback.setMuted(true);
+                ownership.current.mutedByUs = true;
+              } catch (err) {
+                console.warn("[fvp:engine] silence fallback mute failed — retrying:", err);
+              }
             }
           }
         } else {
@@ -470,7 +575,7 @@ export function useProfileApplication() {
             ownership.current.mutedByUs = false;
           }
         }
-        frame = requestAnimationFrame(tick);
+        schedule();
         return;
       }
 
@@ -478,12 +583,15 @@ export function useProfileApplication() {
         try { await playback.setMuted(false); } catch {}
         ownership.current.mutedByUs = false;
       }
-      frame = requestAnimationFrame(tick);
+      schedule();
     };
 
-    frame = requestAnimationFrame(tick);
+    schedule();
     return () => {
+      disposed = true;
       cancelAnimationFrame(frame);
+      watchdog?.terminate();
+      if (watchdogUrl) URL.revokeObjectURL(watchdogUrl);
       void restore();
     };
   }, []);

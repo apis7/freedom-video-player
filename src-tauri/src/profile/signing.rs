@@ -97,7 +97,7 @@ mod tests {
             phash_samples: vec![],
         };
         let mut f = FreeFile::new(fingerprint, "Family Friendly");
-        f.add_snip(Snip::new(60_000, 68_000, vec!["language".into()], SnipAction::Skip));
+        f.add_snip(Snip::new(60_000, 68_000, vec!["language".into()], SnipAction::SKIP));
         f
     }
 

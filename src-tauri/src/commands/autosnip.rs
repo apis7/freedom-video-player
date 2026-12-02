@@ -63,6 +63,39 @@ pub async fn parse_subtitle_file(path: String) -> Result<Vec<SubtitleEntry>, Str
     .map_err(|e| format!("join: {e}"))?
 }
 
+/// Write edited subtitle entries to `path` as SRT. The Creator's subtitle
+/// editor saves to "<name>-fvp.srt" beside the original. Written to a temp
+/// file first, then renamed over the target, so a failed write never leaves
+/// a half-written subtitle file.
+#[tauri::command]
+pub async fn write_subtitle_file(path: String, entries: Vec<SubtitleEntry>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::log!("subs", "write_subtitle_file: {} entries -> {path}", entries.len());
+        let target = std::path::Path::new(&path);
+        let tmp = target.with_extension("srt.fvp-tmp");
+        std::fs::write(&tmp, autosnip::srt::to_srt(&entries))
+            .map_err(|e| format!("Couldn't write {}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, target).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Couldn't save {path}: {e}")
+        })
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))?
+}
+
+/// Move a subtitle file to the Recycle Bin (the editor's optional
+/// "delete the original" after saving an -fvp copy).
+#[tauri::command]
+pub async fn trash_subtitle_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::log!("subs", "trash_subtitle_file: {path}");
+        trash::delete(&path).map_err(|e| format!("Couldn't move {path} to the Recycle Bin: {e}"))
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))?
+}
+
 /// Sidecar cache for extracted embedded subtitles so re-opening the same
 /// video doesn't re-run the 1-10s extraction. Keyed per track id.
 fn sub_cache_path_for(video_path: &str, track_id: i64) -> Result<PathBuf, String> {

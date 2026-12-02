@@ -108,6 +108,44 @@ pub fn parse(input: &str) -> Result<Vec<SubtitleEntry>, String> {
     Ok(entries)
 }
 
+/// Serialize entries as SRT (CRLF line endings, entries sorted by start).
+/// Line breaks inside an entry's text become separate SRT text lines.
+pub fn to_srt(entries: &[SubtitleEntry]) -> String {
+    let mut sorted: Vec<&SubtitleEntry> = entries.iter().collect();
+    sorted.sort_by_key(|e| e.start_ms);
+    let mut out = String::new();
+    let mut n = 0;
+    for e in sorted {
+        let text: Vec<&str> = e
+            .text
+            .lines()
+            .map(|l| l.trim_end())
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        if text.is_empty() {
+            continue;
+        }
+        n += 1;
+        out.push_str(&format!(
+            "{n}\r\n{} --> {}\r\n{}\r\n\r\n",
+            format_timestamp(e.start_ms),
+            format_timestamp(e.end_ms.max(e.start_ms)),
+            text.join("\r\n")
+        ));
+    }
+    out
+}
+
+fn format_timestamp(ms: u64) -> String {
+    format!(
+        "{:02}:{:02}:{:02},{:03}",
+        ms / 3_600_000,
+        ms / 60_000 % 60,
+        ms / 1_000 % 60,
+        ms % 1_000
+    )
+}
+
 fn parse_timestamp_line(line: &str) -> Option<(u64, u64)> {
     let mut parts = line.split("-->");
     let lhs = parts.next()?.trim();
@@ -174,6 +212,23 @@ mod tests {
         let input = "\u{FEFF}1\r\n00:00:01,000 --> 00:00:02,000\r\nHi\r\n";
         let entries = parse(input).unwrap();
         assert_eq!(entries[0].text, "Hi");
+    }
+
+    #[test]
+    fn to_srt_round_trips() {
+        let entries = vec![
+            SubtitleEntry { start_ms: 3_725_042, end_ms: 3_726_500, text: "Two\nlines".into() },
+            SubtitleEntry { start_ms: 1500, end_ms: 4000, text: "First".into() },
+            SubtitleEntry { start_ms: 5000, end_ms: 6000, text: "  ".into() },
+        ];
+        let out = to_srt(&entries);
+        assert!(out.starts_with(
+            "1\r\n00:00:01,500 --> 00:00:04,000\r\nFirst\r\n\r\n2\r\n01:02:05,042 --> 01:02:06,500\r\nTwo\r\nlines\r\n\r\n"
+        ));
+        let back = parse(&out).unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[1].start_ms, 3_725_042);
+        assert_eq!(back[1].text, "Two lines");
     }
 
     #[test]

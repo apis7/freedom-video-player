@@ -35,6 +35,8 @@ interface S {
   playing: boolean;
   muted: boolean;
   subs: boolean;
+  /** Mock subtitle sync shift, ms (G / H). */
+  subDelay: number;
   ab: boolean;
   snips: MockSnip[];
   selected: string[];
@@ -58,6 +60,7 @@ const initial = (): S => ({
   playing: false,
   muted: false,
   subs: true,
+  subDelay: 0,
   ab: true,
   snips: START_SNIPS.map((s) => ({ ...s })),
   selected: [],
@@ -207,6 +210,16 @@ function buildSteps(hk: Record<string, string>): Step[] {
       accept: m("sub-visibility"),
       apply: (s) => ({ ...s, subs: !s.subs }),
       done: (s) => (s.subs ? "Subtitles shown." : "Subtitles hidden."),
+    },
+    {
+      title: "Subtitle sync",
+      body: "Subtitles out of step with the speech? G shows them earlier, H later (50 ms a press). FVP remembers the shift for this movie, in both modes.",
+      keys: [["G"], ["H"]],
+      target: "subtitle",
+      setup: (s) => ({ ...s, subs: true }),
+      accept: (e) => !e.ctrlKey && !e.altKey && !e.metaKey && /^[gh]$/i.test(e.key),
+      apply: (s, e) => ({ ...s, subDelay: s.subDelay + (e.key.toLowerCase() === "g" ? -50 : 50) }),
+      done: (s) => `Subtitles shifted ${s.subDelay > 0 ? "+" : ""}${s.subDelay} ms.`,
     },
     {
       title: "Profile preview (A/B)",
@@ -668,6 +681,8 @@ function FinishCard({ onRestart, onClose }: { onRestart: () => void; onClose: ()
     ["Scroll / Ctrl+scroll / Shift+scroll", "Pan / zoom / scroll lanes"],
     ["Middle-click drag", "Pan the timeline"],
     ["Right-click a marker", "Rename it (clear the name to delete)"],
+    ["Double-click a subtitle line", "Edit it (Subs row) — saves to name-fvp.srt, original kept"],
+    ["Ctrl + drag a subtitle line", "Move it in time — saved to name-fvp.srt on release"],
   ];
   return (
     <div className="px-6 py-6 text-xs">
@@ -757,6 +772,9 @@ function MockCreator({
           {s.subs && (
             <div {...T("subtitle")} className="absolute bottom-10 left-1/2 -translate-x-1/2 px-2 py-0.5 bg-black/60 text-white text-xs rounded whitespace-nowrap">
               &ldquo;We need to get out of here — now!&rdquo;
+              {s.subDelay !== 0 && (
+                <span className="ml-2 text-[9px] text-white/60">sync {s.subDelay > 0 ? "+" : ""}{s.subDelay} ms</span>
+              )}
             </div>
           )}
           {!s.subs && <div {...T("subtitle")} className="absolute bottom-10 left-1/2 -translate-x-1/2 w-40 h-5 rounded border border-dashed border-white/20" />}

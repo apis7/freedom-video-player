@@ -777,6 +777,32 @@ impl MpvPlayer {
             .map_err(|e| format!("sub-add ({path}) failed: {e}"))
     }
 
+    /// Load `path` as the selected subtitle track, first dropping any loaded
+    /// external track for `path` itself (so a re-saved file is re-read, not
+    /// served from mpv's stale copy) or for `replaces` (the file it was
+    /// edited from).
+    pub fn replace_subtitle(&self, path: &str, replaces: Option<&str>) -> Result<(), String> {
+        crate::log!("playback", "replace_subtitle: {path} (replaces {replaces:?})");
+        if !std::path::Path::new(path).exists() {
+            return Err(format!("Subtitle file does not exist:\n  {path}"));
+        }
+        let norm = |p: &str| p.replace('/', "\\").to_lowercase();
+        let wanted: Vec<String> = std::iter::once(path).chain(replaces).map(norm).collect();
+        let stale: Vec<i64> = self
+            .tracks_of_kind("sub")
+            .into_iter()
+            .filter(|t| t.external)
+            .filter(|t| t.external_filename.as_deref().is_some_and(|f| wanted.contains(&norm(f))))
+            .map(|t| t.id)
+            .collect();
+        let mpv = self.mpv.lock();
+        for id in stale {
+            let _ = mpv_command_array(mpv.ctx.as_ptr(), &["sub-remove", &id.to_string()]);
+        }
+        mpv_command_array(mpv.ctx.as_ptr(), &["sub-add", path, "select"])
+            .map_err(|e| format!("sub-add ({path}) failed: {e}"))
+    }
+
     /// Switch active subtitle track by libmpv track id. Pass `None` to turn
     /// subtitles off entirely.
     pub fn set_subtitle_track(&self, id: Option<i64>) -> Result<(), String> {

@@ -4,6 +4,7 @@ import { playback } from "../ipc";
 import { recentlyNavigated } from "../utils/navGuard";
 import { beepPlayer } from "../utils/beepPlayer";
 import { audioReplaceEngine } from "../utils/audioReplaceEngine";
+import { skipXfadeEngine } from "../utils/skipXfadeEngine";
 import { MAX_BEEP_DURATION_MS } from "../ipc/types";
 import type { Snip, SnipAction } from "../ipc/types";
 
@@ -132,6 +133,7 @@ export function useProfileApplication() {
       }
       own.lastSkipFromMs = null;
       own.activeSnipId = null;
+      skipXfadeEngine.cancel();
     };
 
     const tick = async () => {
@@ -186,7 +188,8 @@ export function useProfileApplication() {
         let level = 1;
         if (state.playing) {
           for (const s of activeSnips) {
-            if (s.action.type !== "skip") continue;
+            // xfade_audio is the other style (skipXfadeEngine) and wins.
+            if (s.action.type !== "skip" || s.action.xfade_audio) continue;
             const half = Math.min(MAX_SKIP_FADE_MS, s.action.fade_ms ?? 0) / 2;
             if (half <= 0) continue;
             let l = 1;
@@ -373,9 +376,14 @@ export function useProfileApplication() {
           const endMs = Math.max(...skips.map((s) => s.end_ms));
           const skipStart = Math.min(...skips.map((s) => s.start_ms));
           if (ownership.current.lastSkipFromMs !== skipStart) {
+            // Crossfade style: start the outgoing tail + mpv fade-in BEFORE
+            // the seek (never delays the jump; falls back to a plain skip
+            // when the clip isn't ready). The engine decides from merged
+            // skip spans, so an overlapping flagged skip counts too.
+            const xfade = skipXfadeEngine.fire(currentMs);
             console.log(
               `[fvp:engine] 🎬 SKIP fired: seek ${currentMs.toFixed(0)}ms → ${endMs}ms ` +
-                `(jumped ${(endMs - currentMs).toFixed(0)}ms forward)`,
+                `(jumped ${(endMs - currentMs).toFixed(0)}ms forward)${xfade ? " with audio crossfade" : ""}`,
             );
             try {
               await playback.seek(endMs / 1000);

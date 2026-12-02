@@ -236,7 +236,16 @@ pub enum SnipAction {
     /// the first half after it (the faded stretch reaches just outside the
     /// snip on both sides). 0 = hard cut. Omitted from the JSON when 0 so
     /// existing signed profiles serialize unchanged.
+    ///
+    /// `xfade_audio` (optional, default false, omitted when false) is the
+    /// other style, a true crossfade: the audio of the first X ms of the
+    /// skipped span keeps playing and fades out (equal-power cos curve)
+    /// while the audio after the skip fades in (sin curve). X = 1250 ms,
+    /// shortened when the skip itself or the content after it is shorter.
+    /// Matches the GeniusTV gateway. When set, `fade_ms` is ignored.
     Skip {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        xfade_audio: bool,
         #[serde(default, skip_serializing_if = "is_zero_u32")]
         fade_ms: u32,
     },
@@ -639,7 +648,7 @@ fn is_zero_u32(v: &u32) -> bool {
 
 impl SnipAction {
     /// Plain skip (hard cut).
-    pub const SKIP: SnipAction = SnipAction::Skip { fade_ms: 0 };
+    pub const SKIP: SnipAction = SnipAction::Skip { xfade_audio: false, fade_ms: 0 };
 }
 
 fn validate_action(snip_id: &str, action: &SnipAction) -> Result<(), ValidationError> {
@@ -948,6 +957,28 @@ mod tests {
         let b = Snip::new(0, 100, vec![], SnipAction::SKIP);
         assert_ne!(a.id, b.id);
         assert_eq!(a.id.len(), 36); // UUID v4
+    }
+
+    #[test]
+    fn skip_without_options_roundtrips_byte_identically() {
+        // Old profiles (and the TV gateway) write a bare skip. It must parse
+        // and re-serialize to the exact same bytes, or existing Ed25519
+        // signatures (over serde_json::to_vec(payload)) would break.
+        let old = r#"{"type":"skip"}"#;
+        let parsed: SnipAction = serde_json::from_str(old).unwrap();
+        assert_eq!(parsed, SnipAction::SKIP);
+        assert_eq!(serde_json::to_vec(&parsed).unwrap(), old.as_bytes());
+
+        // Explicit defaults are accepted and normalized away.
+        let parsed: SnipAction =
+            serde_json::from_str(r#"{"type":"skip","xfade_audio":false,"fade_ms":0}"#).unwrap();
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), old);
+
+        // Each option survives a round trip.
+        let x = SnipAction::Skip { xfade_audio: true, fade_ms: 0 };
+        assert_eq!(serde_json::to_string(&x).unwrap(), r#"{"type":"skip","xfade_audio":true}"#);
+        let f = SnipAction::Skip { xfade_audio: false, fade_ms: 600 };
+        assert_eq!(serde_json::to_string(&f).unwrap(), r#"{"type":"skip","fade_ms":600}"#);
     }
 
     #[test]

@@ -46,6 +46,7 @@ import { useVideoAreaReporter } from "../hooks/useVideoAreaReporter";
 import { playback } from "../ipc";
 import { playerController } from "../controller/playerController";
 import type { Snip, SnipAction } from "../ipc/types";
+import { SKIP_XFADE_AUDIO_MS } from "../ipc/types";
 import {
   MAX_BEEP_DURATION_MS,
   BEEP_DEFAULT_FREQ_HZ,
@@ -1915,7 +1916,7 @@ function CropVideoSettings({
  * Changes update the running oscillator in real-time via the apply
  * engine's "same snip, refresh settings" path.
  */
-/** Skip → optional audio fade across the cut. */
+/** Skip → how the audio behaves at the cut. */
 function SkipFadeSettings({
   value,
   onChange,
@@ -1924,21 +1925,49 @@ function SkipFadeSettings({
   onChange: (a: SnipAction) => void;
 }) {
   const fade = value.fade_ms ?? 0;
-  const on = fade > 0;
+  const style: "cut" | "fade" | "xfade" = value.xfade_audio ? "xfade" : fade > 0 ? "fade" : "cut";
+  const options: { id: typeof style; label: string; help: string }[] = [
+    { id: "cut", label: "Hard cut", help: "The audio jumps with the picture." },
+    {
+      id: "fade",
+      label: "Fade out & in",
+      help: "The audio fades out just before the snip and back in just after it. None of the skipped audio is heard; the fade reaches a little outside the snip on both sides.",
+    },
+    {
+      id: "xfade",
+      label: "Crossfade",
+      help: `True crossfade: the first ${(SKIP_XFADE_AUDIO_MS / 1000).toFixed(2)} s of the SKIPPED audio keeps playing and fades out while the audio after the snip fades in. A little of the skipped audio is heard.`,
+    },
+  ];
+  const pick = (id: typeof style) => {
+    if (id === "cut") onChange({ type: "skip" });
+    else if (id === "fade") onChange({ type: "skip", fade_ms: fade > 0 ? fade : 600 });
+    else onChange({ type: "skip", xfade_audio: true });
+  };
   return (
     <div className="space-y-1.5 pt-1">
-      <label
-        className="flex items-center gap-2 text-[11px] text-fvp-text cursor-pointer"
-        title="Softens the cut: the audio fades out just before the snip and back in just after it, so the fade reaches a little outside the snip on both sides."
-      >
-        <input
-          type="checkbox"
-          checked={on}
-          onChange={(e) => onChange({ type: "skip", fade_ms: e.target.checked ? 600 : 0 })}
-        />
-        Crossfade audio across the cut
-      </label>
-      {on && (
+      <div className="text-[11px] text-fvp-muted">Audio at the cut</div>
+      <div className="grid grid-cols-3 gap-1">
+        {options.map((o) => (
+          <button
+            key={o.id}
+            onClick={() => pick(o.id)}
+            title={o.help}
+            className={clsx(
+              "px-1.5 py-1 rounded text-[11px] cursor-pointer border",
+              style === o.id
+                ? "bg-fvp-accent/20 border-fvp-accent text-fvp-text"
+                : "border-fvp-border text-fvp-muted hover:bg-fvp-surface2",
+            )}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+      <div className="text-[10px] text-fvp-muted leading-snug">
+        {options.find((o) => o.id === style)!.help}
+      </div>
+      {style === "fade" && (
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[11px]">
             <span className="text-fvp-muted">Fade length</span>

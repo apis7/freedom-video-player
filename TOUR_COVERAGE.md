@@ -18,4 +18,4 @@ Tour: `src/components/HotkeyTour.tsx` (Profile Creator only, mock UI — mode `s
 | Shortcut list | The shortcut list | `src/components/CheatsheetOverlay.tsx` | stage-set | 2026-11-07 |
 | Agenda Notice (toolbar "+ Agenda notice", editor, pre-movie scroll) | — not covered (owner asked 2026-11-28, awaiting answer) | `src/components/AgendaNotice.tsx` | — | 2026-11-28 |
 | Library: search history, resizable details panel, Full View | — not covered (tour is Creator-only) | `src/components/library/LibraryFilters.tsx`, `src/modes/Library.tsx` | — | 2026-11-30 |
-| Skip snip "Crossfade audio across the cut" option (snip detail panel) | — not covered (tour mock has no action-options panel) | `src/modes/Creator.tsx` (SkipFadeSettings) | — | 2026-12-02 |
+| Skip snip "Audio at the cut" (Hard cut / Fade out & in / Crossfade, snip detail panel) | — not covered (tour mock has no action-options panel) | `src/modes/Creator.tsx` (SkipFadeSettings) | — | 2026-12-02 |

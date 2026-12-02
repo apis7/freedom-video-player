@@ -27,6 +27,7 @@ import { useAutosaveDraft } from "./hooks/useAutosaveDraft";
 import { useLibraryMetadataPrefill } from "./hooks/useLibraryMetadataPrefill";
 import { useAudioReplaceOverlay } from "./hooks/useAudioReplaceOverlay";
 import { useAudioReplaceEngine } from "./hooks/useAudioReplaceEngine";
+import { useSkipXfade } from "./hooks/useSkipXfade";
 import { useDimensionsProbe } from "./hooks/useDimensionsProbe";
 import { useFileDropTarget } from "./hooks/useFileDropTarget";
 import { useWindowStatePersist } from "./hooks/useWindowStatePersist";
@@ -57,6 +58,7 @@ export function App() {
   useProfileApplication();
   useAudioReplaceOverlay();
   useAudioReplaceEngine();
+  useSkipXfade();
   useAutosaveDraft();
   useLibraryMetadataPrefill();
   useFileDropTarget();

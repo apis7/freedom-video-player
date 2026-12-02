@@ -127,12 +127,23 @@ export const MAX_BEEP_DURATION_MS = 3000;
 export const BEEP_DEFAULT_FREQ_HZ = 1000;
 export const BEEP_DEFAULT_LEVEL_DB = -33;
 
+/** Skip "Crossfade" length. Shortened at runtime if the skip or the
+ *  content after it is shorter. Must match the GeniusTV gateway (1.25 s). */
+export const SKIP_XFADE_AUDIO_MS = 1250;
+
 export type SnipAction =
   | {
       type: "skip";
-      /** Audio fade across the cut, total ms (half before the snip, half
-       *  after). 0 / absent = hard cut. */
+      /** "Fade out & in": audio fade across the cut, total ms (half before
+       *  the snip, half after) — no skipped audio is heard. 0 / absent =
+       *  off. Ignored when `xfade_audio` is set. */
       fade_ms?: number;
+      /** "Crossfade": the picture jumps instantly, but the audio from the
+       *  start of the skipped span fades out (equal-power cos) while the
+       *  audio after the skip fades in (sin) over SKIP_XFADE_AUDIO_MS.
+       *  Omitted when false (never write `false`) so re-serialized signed
+       *  profiles stay byte-identical. Matches the GeniusTV TV gateway. */
+      xfade_audio?: boolean;
     }
   | { type: "silence" }
   | { type: "freeze_frame" }

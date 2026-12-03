@@ -30,17 +30,5 @@ pub fn dhash_image_file(path: &Path) -> Result<u64, String> {
     Ok(hash)
 }
 
-/// Hamming distance between two 64-bit dHashes (number of differing bits).
-/// 0 = identical visual content, 64 = totally different. Per dHash research,
-/// distances under ~10 typically indicate the same source.
-pub fn hamming_distance(a: u64, b: u64) -> u32 {
-    (a ^ b).count_ones()
-}
-
-pub fn parse_hex_hash(s: &str) -> Option<u64> {
-    u64::from_str_radix(s, 16).ok()
-}
-
-pub fn format_hash(h: u64) -> String {
-    format!("{h:016x}")
-}
+// Comparing / parsing / formatting hashes is shared with the website.
+pub use fvp_core::fingerprint::phash::{format_hash, hamming_distance, parse_hex_hash};

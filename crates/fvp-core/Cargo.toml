@@ -1,0 +1,15 @@
+[package]
+name = "fvp-core"
+version = "0.1.0"
+description = "Freedom Video Player: .free profile format, signing and fingerprint matching, shared by the app and the website"
+edition = "2021"
+rust-version = "1.80"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+thiserror = "2"

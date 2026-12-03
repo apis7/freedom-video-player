@@ -8,7 +8,8 @@ mod net_share;
 pub mod logging;
 mod peaks;
 mod playback;
-mod profile;
+// The .free format, signing and I/O are shared with the website.
+use fvp_core::profile;
 mod tmdb;
 
 use playback::MpvPlayer;

@@ -1431,6 +1431,7 @@ dependencies = [
  "blake3",
  "chrono",
  "ed25519-dalek",
+ "fvp-core",
  "image",
  "libmpv2",
  "libmpv2-sys",
@@ -1454,6 +1455,19 @@ dependencies = [
  "ureq",
  "uuid",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "fvp-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "rand",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "uuid",
 ]
 
 [[package]]

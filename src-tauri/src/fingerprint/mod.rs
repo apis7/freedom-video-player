@@ -1,6 +1,7 @@
 pub mod compute;
 pub mod phash;
-pub mod scoring;
+// Match scoring is shared with the website (crates/fvp-core).
+pub use fvp_core::fingerprint::scoring;
 
 pub use compute::compute_for_file;
 pub use scoring::{scan_folder, score_against, MatchQuality, MatchResult, MatchScore};

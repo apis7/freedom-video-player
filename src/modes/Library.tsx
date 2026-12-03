@@ -2130,11 +2130,7 @@ export function LibraryMode() {
             }}
             onOpenAnalytics={() => setAnalyticsOpen(true)}
             onOpenFvpWebsite={() => {
-              void import("../utils/openExternalUrl").then((m) =>
-                m.openExternalUrl("https://freedomvideoplayer.com", {
-                  trustedHostSuffixes: ["freedomvideoplayer.com"],
-                }),
-              );
+              void import("../siteConfig").then((m) => m.openFvpSite());
             }}
             onRefreshScopeMetadata={(kind, id) => {
               const memberRows = rows.filter((r) => {

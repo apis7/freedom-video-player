@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { FVP_SITE_URL, openFvpSite } from "../../siteConfig";
 import { useAppStore } from "../../state/appStore";
 import {
   libraryIpc,
@@ -280,14 +281,10 @@ export function LibrarySettingsPanel() {
             </span>
           </label>
           <a
-            href="https://example.invalid/fvp"
+            href={FVP_SITE_URL}
             onClick={(e) => {
               e.preventDefault();
-              showToast(
-                "FVP website launches with Chapter 2.",
-                "info",
-                3000,
-              );
+              void openFvpSite();
             }}
             className="text-xs text-fvp-accent hover:underline cursor-pointer"
           >

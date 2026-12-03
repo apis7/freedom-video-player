@@ -11,7 +11,7 @@ export const RELEASES_URL = "https://github.com/apis7/freedom-video-player/relea
 export const REPO_URL = "https://github.com/apis7/freedom-video-player";
 
 /** Public contact address. Set to "" to hide it everywhere; pages then show a neutral line instead. */
-export const CONTACT_EMAIL = "fvp@apsinthion.llc";
+export const CONTACT_EMAIL = "hello@freedomvideoplayer.online";
 
 // ---- derived values (no need to edit) ----
 export const ALL_RELEASES_URL = `${REPO_URL}/releases`;

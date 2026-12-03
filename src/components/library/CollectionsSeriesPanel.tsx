@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { FVP_SITE_HOST } from "../../siteConfig";
 import { useAppStore } from "../../state/appStore";
 import {
   libraryIpc,
@@ -399,7 +400,7 @@ export function CollectionsSeriesPanel({
     {
       kind: "item",
       label: "Visit FVP website",
-      title: "Opens freedomvideoplayer.com in your default browser.",
+      title: `Opens ${FVP_SITE_HOST} in your default browser.`,
       disabled: !onOpenFvpWebsite,
       onClick: () => onOpenFvpWebsite?.(),
     },

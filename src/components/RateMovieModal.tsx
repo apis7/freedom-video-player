@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import clsx from "clsx";
+import { FVP_SITE_HOST } from "../siteConfig";
 import { useAppStore } from "../state/appStore";
 
 interface Props {
@@ -21,7 +22,7 @@ interface Props {
  * POST the rating + the video's fingerprint. The stub's contract is
  * intentionally narrow so wiring it up later is just one function body.
  */
-const FVP_DOMAIN_PLACEHOLDER = "freedomvideoplayer.com";
+const FVP_DOMAIN_PLACEHOLDER = FVP_SITE_HOST;
 
 export function RateMovieModal({ movieTitle, onClose }: Props) {
   const inc = useAppStore((s) => s.incrementOpenModalCount);

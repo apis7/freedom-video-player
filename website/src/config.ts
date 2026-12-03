@@ -2,7 +2,7 @@
 // domain (or changing the contact address) is a one-line change.
 
 /** Public origin of this site, no trailing slash. Used for canonical URLs, OG tags and the sitemap. */
-export const SITE_URL = "https://fvp.apsinthion.llc";
+export const SITE_URL = "https://freedomvideoplayer.online";
 
 /** Where /download/latest sends people (nginx 302 + static fallback page). */
 export const RELEASES_URL = "https://github.com/apis7/freedom-video-player/releases/latest";

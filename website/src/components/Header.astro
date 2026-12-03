@@ -1,0 +1,98 @@
+---
+interface Props { current: string; }
+const { current } = Astro.props;
+---
+<header class="site-header">
+  <div class="wrap bar">
+    <a class="brand" href="/" aria-label="Freedom Video Player, home">
+      <img src="/img/flag-logo-96.png" width="86" height="96" alt="" />
+      <span class="brand-name">Freedom <em>Video Player</em></span>
+    </a>
+    <nav aria-label="Main">
+      <ul>
+        <li>
+          <a href="/how-it-works" class="nav-link" aria-current={current === "/how-it-works" ? "page" : undefined}>How it works</a>
+        </li>
+        <li>
+          <a href="/download" class="nav-cta" aria-current={current === "/download" ? "page" : undefined}>Download</a>
+        </li>
+      </ul>
+    </nav>
+  </div>
+  <hr class="tricolour" />
+</header>
+
+<style>
+  .site-header {
+    position: relative;
+    z-index: 10;
+    background: rgba(11, 12, 15, 0.9);
+  }
+  .tricolour { opacity: 0.55; height: 2px; }
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    min-height: 4.5rem;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.7rem;
+    text-decoration: none;
+    color: var(--white);
+  }
+  .brand img { width: 30px; height: auto; }
+  .brand-name {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 1.3rem;
+    font-variation-settings: "opsz" 28;
+    line-height: 1;
+  }
+  .brand-name em { font-style: italic; font-weight: 500; color: var(--text); }
+  nav ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    gap: clamp(0.8rem, 2.5vw, 1.75rem);
+  }
+  .nav-link {
+    color: var(--text);
+    text-decoration: none;
+    font-weight: 700;
+    font-size: 1rem;
+    padding: 0.5rem 0.1rem;
+    white-space: nowrap;
+    border-bottom: 2px solid transparent;
+  }
+  .nav-link:hover { color: var(--white); border-bottom-color: var(--border-strong); }
+  .nav-link[aria-current="page"] { border-bottom-color: var(--accent); color: var(--white); }
+  .nav-cta {
+    display: inline-block;
+    font-weight: 700;
+    font-size: 1rem;
+    text-decoration: none;
+    color: #0b0c0f;
+    background: var(--accent);
+    padding: 0.55rem 1rem;
+    border-radius: var(--radius);
+    transition: background-color 0.2s;
+  }
+  .nav-cta:hover { background: var(--accent-hi); color: #0b0c0f; }
+  @media (max-width: 560px) {
+    .brand-name em { display: none; }
+    .nav-link { font-size: 0.95rem; }
+  }
+  @media (max-width: 400px) {
+    .brand { gap: 0.5rem; }
+    .brand img { width: 24px; }
+    .brand-name { font-size: 1.1rem; }
+    nav ul { gap: 0.7rem; }
+    .nav-link { font-size: 0.9rem; }
+    .nav-cta { font-size: 0.92rem; padding: 0.45rem 0.8rem; }
+  }
+</style>

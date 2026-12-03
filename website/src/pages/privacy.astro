@@ -1,0 +1,56 @@
+---
+import Base from "../layouts/Base.astro";
+import Contact from "../components/Contact.astro";
+import { LEGAL_UPDATED } from "../config";
+---
+<Base
+  title="Privacy"
+  description="Freedom Video Player's website sets no cookies, runs no analytics and collects no personal data. Here is exactly what is and isn't kept."
+  path="/privacy"
+>
+  <div class="wrap">
+    <header class="page-head">
+      <p class="eyebrow">Legal</p>
+      <h1>Privacy</h1>
+      <p class="updated">Last updated: {LEGAL_UPDATED}</p>
+    </header>
+    <div class="prose legal">
+      <p class="lede">The short version: this website does not track you.</p>
+
+      <h2>This website</h2>
+      <ul>
+        <li>It sets <strong>no cookies</strong>.</li>
+        <li>It runs <strong>no analytics and no trackers</strong>, and loads nothing from other companies’ servers.</li>
+        <li>It has <strong>no accounts</strong> and collects <strong>no personal data</strong>.</li>
+      </ul>
+
+      <h2>Server logs</h2>
+      <p>
+        Like nearly every web server, ours keeps standard access logs: the IP address of the request, the
+        time, and the page asked for. We use them only for security and to keep the site working, and they
+        are kept for a short time.
+      </p>
+
+      <h2>Downloads</h2>
+      <p>
+        The player’s installer is served by GitHub. When you download it, GitHub’s own privacy policy
+        applies to that request.
+      </p>
+
+      <h2>The desktop app</h2>
+      <p>
+        The player works offline. It may offer optional online features, such as looking up information
+        about a movie, or sending crash reports if you enable them. Those features are described in the
+        app.
+      </p>
+
+      <h2>Questions</h2>
+      <p>Contact: <Contact subject="Privacy" /></p>
+    </div>
+  </div>
+</Base>
+
+<style>
+  .legal { padding-bottom: clamp(4rem, 9vw, 7rem); }
+  .legal h2:first-of-type { margin-top: 1.6em; }
+</style>

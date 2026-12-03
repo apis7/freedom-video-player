@@ -1,0 +1,92 @@
+---
+import Base from "../layouts/Base.astro";
+import { ALL_RELEASES_URL, REPO_URL } from "../config";
+---
+<Base
+  title="Download"
+  description="Download Freedom Video Player for Windows 10 and 11 (64-bit). Free, with no login, no email and no payment."
+  path="/download"
+>
+  <section class="wrap dl">
+    <div class="dl-main">
+      <p class="eyebrow">Download</p>
+      <h1>Get the player.</h1>
+      <p class="lede">
+        <strong>No login, no email, no payment.</strong> Just the latest release, straight from GitHub.
+      </p>
+
+      <a class="btn btn-big" href="/download/latest">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 19h16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Download for Windows<small>Latest release</small></span>
+      </a>
+
+      <dl class="specs">
+        <div><dt>System</dt><dd>Windows 10 or 11, 64-bit</dd></div>
+        <div><dt>Status</dt><dd>Alpha software. Expect rough edges.</dd></div>
+        <div><dt>Mac &amp; Linux</dt><dd>Planned.</dd></div>
+      </dl>
+
+      <p class="links">
+        <a class="link-arrow" href={ALL_RELEASES_URL} rel="noopener">All releases</a>
+        <a class="link-arrow" href={REPO_URL} rel="noopener">Source code</a>
+      </p>
+    </div>
+
+    <aside class="smartscreen" aria-labelledby="ss-h">
+      <h2 id="ss-h">If Windows shows a warning</h2>
+      <p>
+        The installer is not yet code-signed, so Windows SmartScreen may say it “protected your PC” and
+        stop the installer from starting. To go ahead:
+      </p>
+      <ol>
+        <li>Click <strong>More info</strong>.</li>
+        <li>Click <strong>Run anyway</strong>.</li>
+      </ol>
+      <p class="muted small">
+        Only run installers you downloaded through this site or from the project’s GitHub releases page.
+      </p>
+    </aside>
+  </section>
+</Base>
+
+<style>
+  .dl {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    gap: clamp(2.5rem, 6vw, 6rem);
+    padding-block: clamp(3.5rem, 8vw, 6.5rem) clamp(4rem, 9vw, 7rem);
+    align-items: start;
+  }
+  h1 { font-size: var(--step-4); }
+  .btn-big { margin-top: 1rem; padding: 1rem 1.8rem; font-size: var(--step-1); }
+  .btn-big svg { width: 1.4em; height: 1.4em; }
+  .btn-big span { display: grid; line-height: 1.15; text-align: left; }
+  .btn-big small { font-size: 0.9rem; font-weight: 400; opacity: 0.85; }
+
+  .specs { margin: 2.5rem 0 1.5rem; border-top: 1px solid var(--border); max-width: 34rem; }
+  .specs div { display: grid; grid-template-columns: 9rem 1fr; gap: 1rem; padding: 0.85rem 0; border-bottom: 1px solid var(--border); }
+  dt { font-family: var(--font-mono); font-size: 0.85rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); padding-top: 0.2rem; }
+  dd { margin: 0; }
+  .links { display: flex; flex-wrap: wrap; gap: 1rem 2rem; }
+
+  .smartscreen {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--accent);
+    border-radius: var(--radius);
+    padding: clamp(1.4rem, 3vw, 2rem);
+    margin-top: clamp(0rem, 6vw, 5rem);
+  }
+  .smartscreen h2 { font-size: var(--step-2); }
+  .smartscreen ol { padding-left: 1.3em; margin: 0 0 1.4rem; }
+  .smartscreen li { margin-bottom: 0.3rem; }
+  .smartscreen li::marker { color: var(--accent-hi); font-weight: 700; }
+  .small { font-size: 0.92rem; margin: 1rem 0 0; }
+
+
+  @media (max-width: 860px) {
+    .dl { grid-template-columns: 1fr; }
+    .smartscreen { margin-top: 0; }
+    .specs div { grid-template-columns: 7rem 1fr; }
+  }
+</style>

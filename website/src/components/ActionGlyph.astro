@@ -1,0 +1,61 @@
+---
+// Small two-lane schematic (picture on top, sound below) showing what one
+// snip action does to the stretch of film it covers. Decorative.
+type Kind = "skip" | "silence" | "freeze" | "replace" | "beep";
+interface Props { kind: Kind; }
+const { kind } = Astro.props;
+
+const W = 240, PIC_Y = 6, PIC_H = 26, SND_Y = 46, SND_H = 26;
+const A = 90, B = 160; // snip region in px
+const cols = Array.from({ length: 12 }, (_, i) => i * 20);
+// pseudo waveform heights
+const wave = Array.from({ length: 60 }, (_, i) => 4 + Math.abs(Math.sin(i * 1.7) * 9 + Math.sin(i * 0.6) * 6));
+const inSnip = (x: number) => x >= A && x < B;
+const snipColor = kind === "skip" ? "#d83a3a" : "#4f8cff";
+---
+<svg class="glyph" viewBox={`0 0 ${W} 86`} role="img" aria-hidden="true" focusable="false">
+  <!-- snip region -->
+  <rect x={A} y="1" width={B - A} height="84" rx="3" fill={snipColor} fill-opacity="0.14" stroke={snipColor} stroke-width="1.5" stroke-dasharray={kind === "skip" ? "4 3" : undefined} />
+
+  <!-- picture lane -->
+  {cols.map((x, i) => {
+    const s = inSnip(x);
+    if (kind === "skip" && s) return null;
+    const frozen = kind === "freeze" && s;
+    return <rect x={x + 1} y={PIC_Y} width="18" height={PIC_H} rx="2" fill={frozen ? "#c9ccd6" : i % 2 ? "#3b4252" : "#465065"} fill-opacity={frozen ? 0.85 : 1} />;
+  })}
+  {kind === "freeze" && <text x={(A + B) / 2} y={PIC_Y + 17} text-anchor="middle" font-size="10" font-family="Atkinson Hyperlegible Mono, monospace" fill="#0e0f12">HOLD</text>}
+
+  <!-- sound lane -->
+  {wave.map((h, i) => {
+    const x = i * 4 + 1;
+    const s = inSnip(x);
+    if (kind === "skip" && s) return null;
+    if (kind === "silence" && s) return <rect x={x} y={SND_Y + SND_H / 2 - 0.75} width="2.4" height="1.5" fill="#4f8cff" />;
+    if (kind === "beep" && s) return null;
+    const fill = kind === "replace" && s ? "#7aa8ff" : "#8a8f9c";
+    return <rect x={x} y={SND_Y + SND_H / 2 - h / 2} width="2.4" height={h} rx="1" fill={fill} />;
+  })}
+
+  {kind === "beep" && (
+    <path d={`M${A + 2} ${SND_Y + 13} ${Array.from({ length: 17 }, (_, i) => `Q ${A + 2 + i * 4 + 2} ${SND_Y + (i % 2 ? 21 : 5)} ${A + 2 + (i + 1) * 4} ${SND_Y + 13}`).join(" ")}`} fill="none" stroke="#4f8cff" stroke-width="2" />
+  )}
+
+  {kind === "skip" && (
+    <path d={`M${A - 4} 40 Q ${(A + B) / 2} 14 ${B + 2} 40`} fill="none" stroke="#ff8a8a" stroke-width="2" marker-end="url(#glyph-arrow)" />
+  )}
+  {kind === "replace" && (
+    <path d={`M${B + 30} ${SND_Y + SND_H + 6} Q ${(A + B) / 2 + 40} ${SND_Y + SND_H + 16} ${(A + B) / 2} ${SND_Y + SND_H + 4}`} fill="none" stroke="#7aa8ff" stroke-width="1.6" stroke-dasharray="3 3" />
+  )}
+  {kind === "skip" && (
+    <defs>
+      <marker id="glyph-arrow" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#ff8a8a" />
+      </marker>
+    </defs>
+  )}
+</svg>
+
+<style>
+  .glyph { width: 100%; max-width: 240px; height: auto; overflow: visible; }
+</style>

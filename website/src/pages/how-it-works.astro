@@ -1,0 +1,277 @@
+---
+import Base from "../layouts/Base.astro";
+
+const faqs = [
+  {
+    q: "Does it change my video file?",
+    a: "No. The video file is never modified. Everything happens live during playback, using the separate Profile file. Turn the profile off and you see the original.",
+  },
+  {
+    q: "Is it legal?",
+    a: "Freedom Video Player is for videos you own or have the right to watch, and to play back as you choose. It does not copy, alter, decrypt or distribute video. You are responsible for how you use it.",
+  },
+  {
+    q: "Does it work with streaming services?",
+    a: "No. It plays local video files on your own computer only.",
+  },
+  {
+    q: "What does a profile contain?",
+    a: "A list of snips: time ranges, each with an action (Skip, Silence, Freeze-frame, Audio replace or Beep), plus labels and notes. It can also carry a MAPS rating and an Agenda Notice. It contains no video or audio from the film, and it can be signed so tampering is detectable.",
+  },
+  {
+    q: "Can I undo it?",
+    a: "Yes, at any time. Turn the profile off to watch the original, or press T to compare the filtered and unfiltered versions. Because the video file is never changed, there is nothing to repair.",
+  },
+];
+---
+<Base
+  title="How it works"
+  description="How Freedom Video Player works: install it, open a video you own, load or make a profile, watch, and share the profile. Your video file is never changed."
+  path="/how-it-works"
+>
+  <header class="wrap page-head">
+    <p class="eyebrow">How it works</p>
+    <h1>Five steps from your shelf <em>to your sofa.</em></h1>
+    <p class="lede">
+      A Profile is a small file of instructions that sits next to your video. The player follows it as the
+      film plays. That is the whole idea.
+    </p>
+  </header>
+
+  <ol class="wrap steps">
+    <!-- 1 -->
+    <li class="step reveal">
+      <div class="num" aria-hidden="true">1</div>
+      <div class="body">
+        <h2>Install</h2>
+        <p>
+          Download the player for Windows 10 or 11 (64-bit) and run the installer. There is no account to
+          create. <a href="/download">Get the player</a>.
+        </p>
+      </div>
+      <div class="art" aria-hidden="true">
+        <div class="win">
+          <div class="win-bar"><i></i><i></i><i></i></div>
+          <div class="win-body">
+            <img src="/img/flag-logo-96.png" width="86" height="96" alt="" loading="lazy" />
+            <div class="progress"><span></span></div>
+          </div>
+        </div>
+      </div>
+    </li>
+
+    <!-- 2 -->
+    <li class="step reveal">
+      <div class="num" aria-hidden="true">2</div>
+      <div class="body">
+        <h2>Open a video you own</h2>
+        <p>
+          Open a video file from your own computer. FVP plays it like any other player. Your file stays
+          exactly as it is.
+        </p>
+      </div>
+      <div class="art" aria-hidden="true">
+        <div class="frame">
+          <img src="/img/stills/still_03.webp" width="520" height="218" alt="" loading="lazy" />
+          <span class="frame-tag">your-film.mkv</span>
+        </div>
+      </div>
+    </li>
+
+    <!-- 3 -->
+    <li class="step reveal">
+      <div class="num" aria-hidden="true">3</div>
+      <div class="body">
+        <h2>Load or make a profile</h2>
+        <p>
+          Put a <code>.free</code> Profile next to the video, or make your own in the Profile Creator: mark
+          snips on a timeline, give each one a category, and let <strong>AutoSnip</strong> propose snips from
+          the subtitle text.
+        </p>
+      </div>
+      <div class="art" aria-hidden="true">
+        <div class="pair">
+          <div class="chip chip-video">your-film.mkv</div>
+          <div class="chip chip-free">your-film.free</div>
+        </div>
+        <div class="tl">
+          <span class="s s-red" style="left:18%;width:9%"></span>
+          <span class="s s-blue" style="left:46%;width:12%"></span>
+          <span class="s s-blue" style="left:74%;width:6%"></span>
+        </div>
+      </div>
+    </li>
+
+    <!-- 4 -->
+    <li class="step reveal">
+      <div class="num" aria-hidden="true">4</div>
+      <div class="body">
+        <h2>Watch</h2>
+        <p>
+          Press play. Snips are applied live: Skip jumps past, Silence mutes the sound while the picture
+          continues, and so on. Press <kbd>T</kbd> to compare with the original. While watching, <strong>Skip That</strong> lets you mark a new moment with one key.
+        </p>
+      </div>
+      <div class="art" aria-hidden="true">
+        <div class="tl tl-watch">
+          <span class="s s-red" style="left:22%;width:14%"></span>
+          <span class="s s-blue" style="left:58%;width:16%"></span>
+          <span class="jump" style="left:22%;width:14%"></span>
+          <span class="ph" style="left:64%"></span>
+          <span class="mute">
+            <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path d="M17 9l5 6M22 9l-5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+          </span>
+        </div>
+      </div>
+    </li>
+
+    <!-- 5 -->
+    <li class="step reveal">
+      <div class="num" aria-hidden="true">5</div>
+      <div class="body">
+        <h2>Share</h2>
+        <p>
+          A profile is a small file you can pass to someone who owns the same film. It holds only time
+          ranges, labels and notes, never video or audio, and it can be signed so tampering is detectable.
+        </p>
+      </div>
+      <div class="art" aria-hidden="true">
+        <div class="share">
+          <div class="chip chip-free">your-film.free</div>
+          <span class="share-line"></span>
+          <div class="chip chip-free ghost">your-film.free</div>
+        </div>
+        <p class="share-note">Time ranges · labels · notes · <span class="no">no video · no audio</span></p>
+      </div>
+    </li>
+  </ol>
+
+  <section class="wrap faq" aria-labelledby="faq-h">
+    <h2 id="faq-h">Plain answers</h2>
+    <div class="qa">
+      {faqs.map((f) => (
+        <details>
+          <summary>{f.q}</summary>
+          <p>{f.a}</p>
+        </details>
+      ))}
+    </div>
+    <p class="after">
+      Ready? <a href="/download">Download the player</a>. No login, no email, no payment.
+    </p>
+  </section>
+</Base>
+
+<style>
+  .page-head h1 em { font-style: italic; }
+  .page-head .lede { max-width: 48ch; }
+
+  .steps { list-style: none; margin: 0 auto; padding-block: 1rem 5rem; counter-reset: none; }
+  .step {
+    display: grid;
+    grid-template-columns: clamp(4rem, 9vw, 7.5rem) minmax(0, 1fr) minmax(0, 0.9fr);
+    gap: 1.5rem clamp(1.5rem, 4vw, 4rem);
+    align-items: center;
+    padding-block: clamp(2.2rem, 5vw, 3.5rem);
+    border-top: 1px solid var(--border);
+  }
+  .num {
+    font-family: var(--font-display);
+    font-size: clamp(4rem, 3rem + 5vw, 7.5rem);
+    font-weight: 400;
+    line-height: 0.85;
+    color: transparent;
+    -webkit-text-stroke: 1.5px var(--border-strong);
+    font-variation-settings: "opsz" 96;
+    align-self: start;
+  }
+  .step:hover .num { -webkit-text-stroke-color: var(--accent); }
+  .body h2 { font-size: var(--step-2); margin-bottom: 0.4em; }
+  .body p { margin: 0; }
+  .art { min-width: 0; }
+
+  .win { border: 1px solid var(--border); border-radius: 6px; background: var(--surface); overflow: hidden; max-width: 320px; }
+  .win-bar { display: flex; gap: 6px; padding: 8px 10px; background: var(--surface-2); border-bottom: 1px solid var(--border); justify-content: flex-end; }
+  .win-bar i { width: 9px; height: 9px; border-radius: 2px; background: var(--border-strong); }
+  .win-body { display: grid; justify-items: center; gap: 1rem; padding: 1.4rem 1.4rem 1.6rem; }
+  .win-body img { width: 40px; height: auto; }
+  .progress { width: 100%; height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
+  .progress span { display: block; height: 100%; width: 70%; background: var(--accent); }
+
+  .frame { position: relative; border-radius: 4px; overflow: hidden; border: 1px solid var(--border); box-shadow: 0 0 0 5px #0a0b0d, 0 0 0 6px var(--border); }
+  .frame img { width: 100%; height: auto; }
+  .frame-tag, .chip {
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+  }
+  .frame-tag { position: absolute; left: 0.6rem; bottom: 0.5rem; background: rgba(0, 0, 0, 0.7); padding: 0.15rem 0.45rem; border-radius: 3px; }
+
+  .pair, .share { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-bottom: 1rem; }
+  .chip { padding: 0.4rem 0.7rem; border-radius: 4px; border: 1px solid var(--border-strong); background: var(--surface); }
+  .chip-free { border-color: var(--accent); color: var(--accent-hi); }
+  .chip.ghost { opacity: 0.75; border-style: dashed; }
+  .share-line { flex: 1; min-width: 2rem; height: 0; border-top: 2px dashed var(--border-strong); position: relative; }
+  .share-line::after { content: ""; position: absolute; right: -2px; top: -6px; border: 5px solid transparent; border-left: 8px solid var(--border-strong); }
+  .share-note { font-family: var(--font-mono); font-size: 0.82rem; color: var(--muted); margin: 0; }
+  .share-note .no { color: var(--text); }
+
+  .tl {
+    position: relative;
+    height: 2.6rem;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: repeating-linear-gradient(90deg, var(--border) 0 1px, transparent 1px 10%), #08090b;
+  }
+  .s { position: absolute; top: 4px; bottom: 4px; border-radius: 3px; }
+  .s-red { background: rgba(216, 58, 58, 0.45); box-shadow: inset 0 0 0 2px var(--red); }
+  .s-blue { background: rgba(79, 140, 255, 0.3); box-shadow: inset 0 0 0 2px var(--accent); }
+  .tl-watch { margin-top: 2rem; }
+  .jump {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    height: 1.3rem;
+    border: 2px dashed #ff8a8a;
+    border-bottom: 0;
+    border-radius: 999px 999px 0 0;
+  }
+  .ph { position: absolute; top: -10px; bottom: -6px; width: 2px; margin-left: -1px; background: var(--white); box-shadow: 0 0 8px rgba(255, 255, 255, 0.5); }
+  .mute { position: absolute; left: 64%; top: calc(100% + 8px); transform: translateX(-50%); color: var(--accent-hi); }
+
+  @media (max-width: 860px) {
+    .step { grid-template-columns: 3.5rem minmax(0, 1fr); }
+    .art { grid-column: 2; }
+    .num { font-size: 3.5rem; }
+  }
+
+  .faq { padding-block: clamp(3rem, 7vw, 6rem); border-top: 1px solid var(--border); }
+  .faq h2 { margin-bottom: 1.5rem; }
+  .qa { max-width: 50rem; border-top: 1px solid var(--border); }
+  details { border-bottom: 1px solid var(--border); }
+  summary {
+    cursor: pointer;
+    list-style: none;
+    padding: 1.2rem 2.5rem 1.2rem 0;
+    position: relative;
+    font-family: var(--font-display);
+    font-size: var(--step-1);
+    font-weight: 600;
+    font-variation-settings: "opsz" 28;
+    color: var(--white);
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary::after {
+    content: "+";
+    position: absolute;
+    right: 0.4rem;
+    top: 50%;
+    transform: translateY(-50%);
+    font-family: var(--font-body);
+    font-size: 1.6rem;
+    color: var(--accent-hi);
+    transition: transform 0.2s;
+  }
+  details[open] summary::after { content: "–"; }
+  summary:hover { color: var(--accent-hi); }
+  details p { padding-bottom: 1.3rem; margin: 0; }
+  .after { margin-top: 2.5rem; font-size: var(--step-1); }
+</style>

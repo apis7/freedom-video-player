@@ -1,0 +1,349 @@
+---
+// The hero illustration: a film timeline whose playhead jumps a red Skip
+// snip and goes quiet through a blue Silence snip. Pure HTML/CSS with a
+// small script. Static (mid-silence) without JS or with reduced motion.
+const frames = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(
+  (n) => `/img/stills/still_${String(n).padStart(2, "0")}.webp`,
+);
+// Timeline units are 0–100; each frame covers 10 units.
+const SKIP = { start: 30, end: 40 };
+const SILENCE = { start: 60, end: 75 };
+const STATIC_POS = 67;
+const staticFrame = Math.floor(STATIC_POS / 10);
+---
+<figure class="reel is-static is-muted" data-reel style={`--pos:${STATIC_POS}`}>
+  <div class="screen" aria-hidden="true">
+    {frames.map((src, i) => (
+      <img src={src} alt="" width="520" height="218" loading={i < 2 ? "eager" : "lazy"} decoding="async" class={i === staticFrame ? "on" : undefined} data-frame={i} />
+    ))}
+    <span class="badge badge-skip">Skipped</span>
+    <span class="badge badge-mute">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path d="M17 9l5 6M22 9l-5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+      Silenced
+    </span>
+    <span class="illus-tag">Illustration</span>
+  </div>
+
+  <div class="track-wrap" aria-hidden="true">
+    <div class="track">
+      <div class="strip">
+        {frames.map((src, i) => <span class:list={["cell", { gone: i === 3 }]} style={`background-image:url(${src})`}></span>)}
+      </div>
+      <span class="snip snip-skip" style={`--a:${SKIP.start};--b:${SKIP.end}`}><span class="snip-label">Skip</span></span>
+      <span class="snip snip-silence" style={`--a:${SILENCE.start};--b:${SILENCE.end}`}><span class="snip-label">Silence</span></span>
+      <span class="arc" style={`--a:${SKIP.start};--b:${SKIP.end}`}></span>
+      <span class="playhead"><span class="head"></span></span>
+    </div>
+  </div>
+
+  <figcaption>
+    <span>
+      <strong>Illustration.</strong> The playhead jumps the red <em>Skip</em> snip and plays on in silence through the blue <em>Silence</em> snip. The video file itself is never changed.
+    </span>
+    <button type="button" class="reel-toggle" data-reel-toggle hidden aria-pressed="false">Pause animation</button>
+  </figcaption>
+</figure>
+
+<script>
+  const reel = document.querySelector<HTMLElement>("[data-reel]");
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  if (reel) {
+    const imgs = Array.from(reel.querySelectorAll<HTMLImageElement>(".screen img"));
+    const toggle = reel.querySelector<HTMLButtonElement>("[data-reel-toggle]");
+    const SKIP_A = 30, SKIP_B = 40, SIL_A = 60, SIL_B = 75;
+    const PLAYED = 100 - (SKIP_B - SKIP_A); // units actually watched
+    const RUN_MS = 13000, HOLD_MS = 1400;
+    let raf = 0, start = 0, offset = 0, paused = false, lastFrame = -1, lastU = 0;
+
+    const setFrame = (i: number) => {
+      if (i === lastFrame) return;
+      imgs.forEach((img, k) => img.classList.toggle("on", k === i));
+      lastFrame = i;
+    };
+    const render = (pos: number) => {
+      reel.style.setProperty("--pos", pos.toFixed(3));
+      setFrame(Math.min(9, Math.floor(pos / 10)));
+      reel.classList.toggle("is-muted", pos >= SIL_A && pos < SIL_B);
+    };
+    const flashSkip = () => {
+      reel.classList.remove("is-skipping");
+      void reel.offsetWidth;
+      reel.classList.add("is-skipping");
+    };
+    const tick = (now: number) => {
+      if (!start) start = now - offset;
+      const t = (now - start) % (RUN_MS + HOLD_MS);
+      const u = Math.min(PLAYED, (t / RUN_MS) * PLAYED);
+      if (lastU < SKIP_A && u >= SKIP_A) flashSkip();
+      lastU = u;
+      render(u < SKIP_A ? u : u + (SKIP_B - SKIP_A));
+      offset = now - start;
+      raf = requestAnimationFrame(tick);
+    };
+    let running = false;
+    const play = () => {
+      if (running) return;
+      running = true;
+      reel.classList.remove("is-static");
+      start = 0;
+      raf = requestAnimationFrame(tick);
+    };
+    const stop = () => {
+      running = false;
+      cancelAnimationFrame(raf);
+    };
+
+    const setup = () => {
+      stop();
+      if (reduce.matches) {
+        reel.classList.add("is-static");
+        render(67);
+        reel.classList.add("is-muted");
+        if (toggle) toggle.hidden = true;
+        return;
+      }
+      if (toggle) toggle.hidden = false;
+      if (!paused) play();
+    };
+    toggle?.addEventListener("click", () => {
+      paused = !paused;
+      toggle.setAttribute("aria-pressed", String(paused));
+      toggle.textContent = paused ? "Play animation" : "Pause animation";
+      if (paused) stop(); else play();
+    });
+    // Don't burn CPU when the reel is off-screen or the tab is hidden.
+    let visible = true;
+    new IntersectionObserver(([e]) => {
+      visible = e.isIntersecting;
+      if (reduce.matches || paused) return;
+      if (visible) play(); else stop();
+    }).observe(reel);
+    document.addEventListener("visibilitychange", () => {
+      if (reduce.matches || paused) return;
+      if (document.hidden) stop(); else if (visible) play();
+    });
+    reduce.addEventListener("change", setup);
+    setup();
+  }
+</script>
+
+<style>
+  .reel {
+    --red-snip: rgba(216, 58, 58, 0.9);
+    --blue-snip: rgba(79, 140, 255, 0.85);
+    margin: 0;
+    position: relative;
+  }
+  .screen {
+    position: relative;
+    aspect-ratio: 520 / 218;
+    background: #050506;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    overflow: hidden;
+    box-shadow:
+      0 40px 80px -40px rgba(0, 0, 0, 0.9),
+      0 0 0 6px #0a0b0d,
+      0 0 0 7px var(--border);
+  }
+  .screen::after {
+    /* projector falloff */
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(ellipse 85% 85% at 50% 50%, transparent 60%, rgba(0, 0, 0, 0.55));
+    pointer-events: none;
+  }
+  .screen img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0;
+    transition: opacity 0.35s ease;
+  }
+  .screen img.on { opacity: 1; }
+
+  .badge {
+    position: absolute;
+    z-index: 2;
+    top: 0.8rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    padding: 0.3rem 0.6rem;
+    border-radius: 4px;
+    color: #fff;
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: opacity 0.25s, transform 0.25s;
+  }
+  .badge-skip { left: 0.8rem; background: #b52a2a; }
+  .badge-mute { right: 0.8rem; background: #2f5fc0; }
+  .is-muted .badge-mute { opacity: 1; transform: none; }
+  .is-skipping .badge-skip { animation: flash 1.1s ease forwards; }
+  @keyframes flash {
+    0% { opacity: 0; transform: translateY(-4px); }
+    12%, 70% { opacity: 1; transform: none; }
+    100% { opacity: 0; }
+  }
+  .illus-tag {
+    position: absolute;
+    z-index: 2;
+    left: 0.8rem;
+    bottom: 0.7rem;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.85);
+    background: rgba(0, 0, 0, 0.55);
+    padding: 0.15rem 0.45rem;
+    border-radius: 3px;
+  }
+
+  .track-wrap { padding: 2.4rem 0 0.4rem; }
+  .track {
+    position: relative;
+    height: 3.4rem;
+  }
+  .strip {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    grid-template-columns: repeat(10, 1fr);
+    gap: 2px;
+    padding: 4px 0;
+    background:
+      repeating-linear-gradient(90deg, #2a2e38 0 6px, transparent 6px 12px) top / 100% 2px no-repeat,
+      repeating-linear-gradient(90deg, #2a2e38 0 6px, transparent 6px 12px) bottom / 100% 2px no-repeat,
+      #08090b;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .cell {
+    background-size: cover;
+    background-position: center;
+    filter: saturate(0.75) brightness(0.72);
+  }
+  .cell.gone { filter: grayscale(1) brightness(0.35); }
+
+  .snip {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    left: calc(var(--a) * 1%);
+    width: calc((var(--b) - var(--a)) * 1%);
+    border-radius: 3px;
+  }
+  .snip-skip {
+    background: repeating-linear-gradient(135deg, rgba(216, 58, 58, 0.55) 0 6px, rgba(216, 58, 58, 0.3) 6px 12px);
+    box-shadow: inset 0 0 0 2px var(--red);
+  }
+  .snip-silence {
+    background: rgba(79, 140, 255, 0.28);
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  .snip-label {
+    position: absolute;
+    top: calc(100% + 0.45rem);
+    left: 0;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .snip-skip .snip-label { color: #ff8a8a; }
+  .snip-silence .snip-label { color: var(--accent-hi); }
+
+  .arc {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    left: calc(var(--a) * 1%);
+    width: calc((var(--b) - var(--a)) * 1%);
+    height: 1.6rem;
+    border: 2px dashed rgba(255, 138, 138, 0.9);
+    border-bottom: 0;
+    border-radius: 999px 999px 0 0;
+    opacity: 0;
+  }
+  .arc::after {
+    content: "";
+    position: absolute;
+    right: -6px;
+    bottom: -2px;
+    border: 5px solid transparent;
+    border-top: 7px solid rgba(255, 138, 138, 0.95);
+  }
+  .is-static .arc { opacity: 0.85; }
+  .is-skipping .arc { animation: arc 1.1s ease forwards; }
+  @keyframes arc {
+    0% { opacity: 0; }
+    10%, 65% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  .playhead {
+    position: absolute;
+    top: -14px;
+    bottom: -8px;
+    left: calc(var(--pos) * 1%);
+    width: 2px;
+    margin-left: -1px;
+    background: var(--white);
+    box-shadow: 0 0 10px rgba(255, 255, 255, 0.5);
+    z-index: 3;
+  }
+  .head {
+    position: absolute;
+    top: -2px;
+    left: 50%;
+    width: 14px;
+    height: 12px;
+    transform: translateX(-50%);
+    background: var(--white);
+    clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%);
+  }
+
+  figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem 1.5rem;
+    margin-top: 2.2rem;
+    font-size: 0.98rem;
+    color: var(--muted);
+    line-height: 1.55;
+  }
+  figcaption span { max-width: 60ch; }
+  figcaption strong { color: var(--text); }
+  figcaption em { font-style: normal; color: var(--text); }
+  .reel-toggle {
+    font: inherit;
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    padding: 0.45rem 0.9rem;
+    cursor: pointer;
+  }
+  .reel-toggle:hover { border-color: var(--accent); color: var(--white); }
+  .reel-toggle[hidden] { display: none; }
+
+  @media (max-width: 560px) {
+    .snip-label { font-size: 0.7rem; letter-spacing: 0.04em; }
+    .badge { font-size: 0.68rem; top: 0.5rem; padding: 0.2rem 0.45rem; }
+    .badge svg { width: 16px; height: 16px; }
+    .illus-tag { font-size: 0.62rem; }
+    .track { height: 2.6rem; }
+  }
+</style>

@@ -1,0 +1,46 @@
+---
+import Base from "../layouts/Base.astro";
+import Contact from "../components/Contact.astro";
+import { LEGAL_UPDATED } from "../config";
+---
+<Base
+  title="Copyright & takedown (DMCA)"
+  description="How to report content on the Freedom Video Player website that you believe infringes your copyright."
+  path="/dmca"
+>
+  <div class="wrap">
+    <header class="page-head">
+      <p class="eyebrow">Legal</p>
+      <h1>Copyright &amp; takedown</h1>
+      <p class="updated">Last updated: {LEGAL_UPDATED}</p>
+    </header>
+    <div class="prose legal">
+      <p class="lede">
+        Freedom Video Player and its profiles contain no copyrighted video or audio. A profile holds only
+        time ranges, labels and notes.
+      </p>
+      <p>
+        If you believe something on this website infringes your copyright, please send us a notice that
+        includes:
+      </p>
+      <ol>
+        <li>Identification of the copyrighted work you believe is infringed.</li>
+        <li>The URL of the material on this site that you want removed.</li>
+        <li>Your contact details: name, postal address, telephone number and email address.</li>
+        <li>A statement that you believe in good faith that the use is not authorised by the copyright owner, its agent or the law.</li>
+        <li>A statement that the information in your notice is accurate and, under penalty of perjury, that you are the owner of the right or authorised to act on the owner’s behalf.</li>
+        <li>Your physical or electronic signature.</li>
+      </ol>
+
+      <h2>Where to send it</h2>
+      <p class="send">
+        <Contact subject="Copyright notice" />
+      </p>
+    </div>
+  </div>
+</Base>
+
+<style>
+  .legal { padding-bottom: clamp(4rem, 9vw, 7rem); }
+  .send { font-size: var(--step-1); }
+</style>

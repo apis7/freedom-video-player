@@ -1,0 +1,23 @@
+---
+// Fallback for hosts without the nginx rule: in production nginx answers
+// /download/latest with a 302 to RELEASES_URL before this page is reached.
+import { RELEASES_URL } from "../../config";
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <meta http-equiv="refresh" content={`0; url=${RELEASES_URL}`} />
+    <link rel="canonical" href={RELEASES_URL} />
+    <title>Latest release · Freedom Video Player</title>
+    <style>
+      body { background: #0e0f12; color: #e6e8ee; font: 1.1rem/1.6 system-ui, sans-serif; padding: 3rem 1.5rem; }
+      a { color: #7aa8ff; }
+    </style>
+  </head>
+  <body>
+    <p>Taking you to the latest release… If nothing happens, <a href={RELEASES_URL}>open the latest release on GitHub</a>.</p>
+  </body>
+</html>

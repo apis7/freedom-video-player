@@ -1,0 +1,13 @@
+---
+// The contact address as a mailto link — or a neutral line when
+// CONTACT_EMAIL is "" in src/config.ts.
+import { CONTACT_EMAIL } from "../config";
+interface Props { subject?: string; }
+const { subject } = Astro.props;
+const href = CONTACT_EMAIL
+  ? `mailto:${CONTACT_EMAIL}${subject ? `?subject=${encodeURIComponent(subject)}` : ""}`
+  : "";
+---
+{CONTACT_EMAIL
+  ? <a href={href}>{CONTACT_EMAIL}</a>
+  : <span class="muted">A contact address will be posted here.</span>}

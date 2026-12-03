@@ -1,0 +1,63 @@
+---
+import Base from "../layouts/Base.astro";
+import Contact from "../components/Contact.astro";
+import { REPO_URL, LEGAL_UPDATED } from "../config";
+---
+<Base
+  title="Terms"
+  description="The terms for using Freedom Video Player and this website, in plain English."
+  path="/terms"
+>
+  <div class="wrap">
+    <header class="page-head">
+      <p class="eyebrow">Legal</p>
+      <h1>Terms</h1>
+      <p class="updated">Last updated: {LEGAL_UPDATED}</p>
+    </header>
+    <div class="prose legal">
+      <p class="lede">
+        These are the terms for using Freedom Video Player (“FVP”, “we”) and this website. They are short
+        on purpose. By using the software or the site, you agree to them.
+      </p>
+
+      <h2>The software is provided as-is</h2>
+      <p>
+        FVP is alpha software. It is provided as-is, without warranty of any kind. It may have bugs, and
+        features may change or be removed. Use it at your own risk.
+      </p>
+
+      <h2>Use it only with videos you have the right to watch</h2>
+      <p>
+        FVP is for videos you own or have the right to watch, and to play back as you choose. It does not
+        copy, alter, decrypt or distribute video. You are responsible for how you use it, and for following
+        the laws and agreements that apply to you.
+      </p>
+
+      <h2>Open-source licence</h2>
+      <p>
+        The source code is published on <a href={REPO_URL} rel="noopener">GitHub</a>. Your use, copying and
+        modification of the code are governed by the open-source licence in that repository.
+      </p>
+
+      <h2>This website may change</h2>
+      <p>
+        We may change or remove pages, downloads or these terms at any time. When the terms change, the date
+        at the top of this page changes too.
+      </p>
+
+      <h2>The future Hub</h2>
+      <p>
+        A profile-sharing Hub is planned for this site. It will have its own additional terms. Those terms
+        will include that profiles people upload may later be offered through a paid site.
+      </p>
+
+      <h2>Questions</h2>
+      <p>Contact: <Contact subject="Terms" /></p>
+    </div>
+  </div>
+</Base>
+
+<style>
+  .legal { padding-bottom: clamp(4rem, 9vw, 7rem); }
+  .legal h2:first-of-type { margin-top: 1.6em; }
+</style>

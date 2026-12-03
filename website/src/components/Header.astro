@@ -23,10 +23,12 @@ const { current } = Astro.props;
 </header>
 
 <style>
+  /* Sticky, solid bar: the Download button stays within reach on every page. */
   .site-header {
-    position: relative;
-    z-index: 10;
-    background: rgba(11, 12, 15, 0.9);
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: #0b0c0f;
   }
   .tricolour { opacity: 0.55; height: 2px; }
   .bar {
@@ -34,7 +36,7 @@ const { current } = Astro.props;
     align-items: center;
     justify-content: space-between;
     gap: 1rem;
-    min-height: 4.5rem;
+    min-height: 4rem;
   }
   .brand {
     display: inline-flex;

@@ -1,16 +1,21 @@
-//! FVP Hub API — phase 2: accounts.
+//! FVP Hub API — accounts (phase 2) and the profile Hub (phase 3).
 
 mod altcha;
 mod config;
 mod cookie;
 mod db;
+mod db_hub;
 mod error;
 mod guard;
+mod hub_routes;
 mod password;
+mod profiles;
 mod ratelimit;
 mod routes;
 mod state;
+mod storage;
 mod validate;
+mod wordlist;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -41,6 +46,18 @@ pub fn app(state: AppState) -> Router {
         .route("/api/account/password", post(routes::change_password))
         .route("/api/account/email", post(routes::change_email))
         .route("/api/account/delete", post(routes::delete_account))
+        .route("/api/account/profiles", get(hub_routes::my_profiles))
+        .route("/api/hub/recent", get(hub_routes::recent))
+        .route("/api/movies/search", get(hub_routes::search_movies))
+        .route("/api/movies/{id}", get(hub_routes::movie))
+        // Uploads carry the whole .free file: their own, larger body limit.
+        .route(
+            "/api/profiles",
+            post(hub_routes::upload).layer(DefaultBodyLimit::max(profiles::UPLOAD_BODY_LIMIT)),
+        )
+        .route("/api/profiles/{id}", get(hub_routes::profile))
+        .route("/api/profiles/{id}/download", get(hub_routes::download))
+        .route("/api/profiles/{id}/delete", post(hub_routes::delete_profile))
         .fallback(routes::not_found)
         .method_not_allowed_fallback(routes::method_not_allowed)
         .layer(middleware::from_fn_with_state(state.clone(), guard::csrf))
@@ -127,6 +144,13 @@ async fn main() {
     }
     tracing::info!("database ready, migrations applied");
 
+    let store = storage::ProfileStore::new(cfg.profile_dir.clone());
+    if let Err(e) = store.ensure_writable() {
+        eprintln!("fvp-hub: can't write to PROFILE_DIR ({}): {e}", store.dir().display());
+        std::process::exit(6);
+    }
+    tracing::info!(dir = %store.dir().display(), "profile storage ready");
+
     let bind = cfg.bind_addr;
     let cookie_secure = cfg.cookie_secure;
     let site_origin = cfg.site_origin.clone();
@@ -145,6 +169,7 @@ async fn main() {
                 st.login_ip.prune(now);
                 st.login_user.prune(now);
                 st.signup_ip.prune(now);
+                st.upload_limits.prune(now);
                 st.used_challenges.prune(unix_now());
                 if n % 60 == 0 {
                     match db::delete_expired_sessions(&st.db).await {
@@ -278,6 +303,38 @@ mod tests {
         let (s, _, j) = call(req).await;
         assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(j["error"], "payload_too_large");
+    }
+
+    #[tokio::test]
+    async fn hub_routes_without_db() {
+        // Download and upload need a session.
+        let (s, _, j) = call(Request::get("/api/profiles/1/download").body(Body::empty()).unwrap()).await;
+        assert_eq!((s, j["error"].as_str()), (StatusCode::UNAUTHORIZED, Some("unauthorized")));
+        let req = Request::post("/api/profiles")
+            .header(header::ORIGIN, SITE)
+            .header(header::CONTENT_TYPE, "application/json")
+            .extension(axum::extract::ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))))
+            .body(Body::from(format!(r#"{{"free":"{}"}}"#, "x".repeat(BODY_LIMIT_BYTES * 2))))
+            .unwrap();
+        let (s, _, _) = call(req).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        // Uploads and deletes obey the CSRF rules.
+        let req = Request::post("/api/profiles/1/delete")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        assert_eq!(call(req).await.0, StatusCode::FORBIDDEN);
+        // Bad ids are 404 before any query.
+        let (s, _, j) = call(Request::get("/api/profiles/abc").body(Body::empty()).unwrap()).await;
+        assert_eq!((s, j["error"].as_str()), (StatusCode::NOT_FOUND, Some("profile_not_found")));
+        let (s, _, j) = call(Request::get("/api/movies/0").body(Body::empty()).unwrap()).await;
+        assert_eq!((s, j["error"].as_str()), (StatusCode::NOT_FOUND, Some("movie_not_found")));
+        // Empty search is refused before any query.
+        let (s, _, j) = call(Request::get("/api/movies/search?q=%20").body(Body::empty()).unwrap()).await;
+        assert_eq!((s, j["error"].as_str()), (StatusCode::BAD_REQUEST, Some("query_required")));
+        // GET only.
+        let (s, _, _) = call(Request::post("/api/hub/recent").header(header::ORIGIN, SITE).header(header::CONTENT_TYPE, "application/json").body(Body::from("{}")).unwrap()).await;
+        assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
     }
 
     #[tokio::test]

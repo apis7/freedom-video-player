@@ -1,5 +1,5 @@
 // Tiny client for the Hub API (/api, proxied by nginx to the fvp-hub container).
-// Used by /signup, /login and /account. No framework.
+// Used by the account pages, the Hub pages and the header. No framework.
 
 export interface Me {
   username: string;
@@ -13,6 +13,8 @@ export class HubError extends Error {
     public code: string,
     message: string,
     public status: number,
+    /** The full JSON error body (e.g. `profile_id` on a duplicate upload). */
+    public data: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -21,8 +23,8 @@ export class HubError extends Error {
 const FALLBACK: Record<number, string> = {
   0: "Couldn’t reach the server. Check your connection and try again.",
   429: "Too many attempts. Please wait a few minutes and try again.",
-  502: "The account service isn’t available right now. Please try again in a few minutes.",
-  503: "The account service isn’t available right now. Please try again in a few minutes.",
+  502: "The FVP Hub isn’t available right now. Please try again in a few minutes.",
+  503: "The FVP Hub isn’t available right now. Please try again in a few minutes.",
 };
 
 /** GET when `body` is undefined, otherwise POST JSON. Throws HubError on any failure. */
@@ -53,7 +55,7 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
       (data && typeof data.message === "string" && data.message) ||
       FALLBACK[res.status] ||
       "Something went wrong. Please try again.";
-    throw new HubError((data && data.error) || `http_${res.status}`, message, res.status);
+    throw new HubError((data && data.error) || `http_${res.status}`, message, res.status, data && typeof data === "object" ? data : {});
   }
   return data as T;
 }
@@ -180,4 +182,217 @@ export function passwordProblem(pw: string, username: string): string | null {
 /** Loose check only (the hub has the real rule): something@something.something, no spaces. */
 export function emailProblem(e: string): string | null {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) ? null : "That doesn’t look like an email address.";
+}
+
+// ---------------------------------------------------------------------------
+// Signed-in state shared by the header and the pages (one request per page).
+
+let mePromise: Promise<Me | null> | null = null;
+
+/** `getMe()`, fetched once per page load and shared. */
+export function sharedMe(): Promise<Me | null> {
+  if (!mePromise) mePromise = getMe();
+  return mePromise;
+}
+
+/** Tell the header (and anyone else) that the signed-in state changed. */
+export function announceMe(me: Me | null) {
+  mePromise = Promise.resolve(me);
+  window.dispatchEvent(new CustomEvent<Me | null>("fvp:me", { detail: me }));
+}
+
+/**
+ * A `?next=` value that is safe to send the user to after sign-in: a path on
+ * this site only ("/hub/upload", "/hub/profile?id=3"). Anything else → null.
+ */
+export function safeNext(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  if (!raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\")) return null;
+  if (/[\u0000-\u001f\\]/.test(raw)) return null;
+  try {
+    const u = new URL(raw, location.origin);
+    if (u.origin !== location.origin) return null;
+    return u.pathname + u.search + u.hash;
+  } catch {
+    return null;
+  }
+}
+
+/** The `next` query parameter of this page, made safe. */
+export function nextParam(): string | null {
+  return safeNext(new URLSearchParams(location.search).get("next"));
+}
+
+/** "/login?next=<current page>" */
+export function loginHref(next: string = location.pathname + location.search): string {
+  return `/login?next=${encodeURIComponent(next)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Hub data and rendering. All user-supplied text goes in via textContent.
+
+export interface Category {
+  name: string;
+  count: number;
+  ms: number;
+}
+export interface MovieRef {
+  id: number;
+  title: string;
+  year: number | null;
+  imdb_id: string | null;
+}
+export interface ProfileCard {
+  id: number;
+  name: string;
+  version: number;
+  uploader: string;
+  snip_count: number;
+  total_cut_ms: number;
+  total_affected_ms: number;
+  duration_ms: number;
+  categories: Category[];
+  maps_filtered: string | null;
+  maps_unfiltered: string | null;
+  has_agenda_notice: boolean;
+  signed: boolean;
+  downloads: number;
+  created_at: string;
+  movie: MovieRef;
+}
+export interface Maps {
+  tier: string;
+  summary: string;
+}
+export interface ProfileDetail extends Omit<ProfileCard, "maps_filtered" | "maps_unfiltered"> {
+  maps_filtered: Maps | null;
+  maps_unfiltered: Maps | null;
+  agenda_notice: { text: string; author: string | null } | null;
+  signer_pubkey: string | null;
+  versions: { id: number; version: number; created_at: string }[];
+  latest_id: number;
+}
+export interface MovieSummary {
+  id: number;
+  imdb_id: string | null;
+  title: string;
+  year: number | null;
+  profile_count: number;
+}
+
+type Child = Node | string | null | undefined | false;
+
+/** Tiny element builder. Strings become text nodes (never HTML). */
+export function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string | number | boolean | undefined> = {},
+  ...children: Child[]
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === false) continue;
+    if (k === "class") el.className = String(v);
+    else el.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const c of children) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c);
+  }
+  return el;
+}
+
+/** 0 → "0 s", 45 000 → "45 s", 252 000 → "4 min 12 s", 7 380 000 → "2 h 03 min". */
+export function fmtDuration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min${s % 60 ? ` ${s % 60} s` : ""}`;
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
+}
+
+export function fmtDate(iso: string): string {
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? "" : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
+export const TIER_LABEL: Record<string, string> = {
+  family: "Family",
+  teen: "Teen",
+  adult: "Adult",
+  married_adult: "Married Adult",
+  degrading: "Degrading",
+};
+
+export function movieLabel(m: { title: string; year: number | null }): string {
+  return m.year ? `${m.title} (${m.year})` : m.title;
+}
+
+export function tierChip(tier: string | null, which: "filtered" | "unfiltered"): HTMLElement | null {
+  if (!tier) return null;
+  const label = TIER_LABEL[tier] ?? tier;
+  return h(
+    "span",
+    { class: `tier tier--${tier}`, title: which === "filtered" ? "MAPS tier with this profile" : "MAPS tier of the movie as released" },
+    h("span", { class: "tier-k" }, which === "filtered" ? "With profile" : "As released"),
+    label,
+  );
+}
+
+export function categoryChips(cats: Category[], max = 6): HTMLElement {
+  const list = h("ul", { class: "chips", "aria-label": "Categories" });
+  for (const c of cats.slice(0, max)) {
+    list.append(h("li", { class: "chip", title: `${plural(c.count, "snip")}, ${fmtDuration(c.ms)}` }, c.name));
+  }
+  if (cats.length > max) list.append(h("li", { class: "chip chip--more" }, `+${cats.length - max} more`));
+  return list;
+}
+
+/** One profile as a card (movie page, Hub home, account page). */
+export function profileCard(p: ProfileCard, opts: { showMovie?: boolean } = {}): HTMLElement {
+  const badges = h("p", { class: "badges" });
+  if (p.version > 1) badges.append(h("span", { class: "badge" }, `v${p.version}`));
+  if (p.signed) badges.append(h("span", { class: "badge badge--signed", title: "Signed by its author; the Hub checked the signature at upload" }, "Signed"));
+  if (p.has_agenda_notice) badges.append(h("span", { class: "badge badge--agenda", title: "Includes an Agenda Notice" }, "Agenda Notice"));
+  const tiers = h("p", { class: "tiers" });
+  for (const t of [tierChip(p.maps_filtered, "filtered"), tierChip(p.maps_unfiltered, "unfiltered")]) if (t) tiers.append(t);
+
+  return h(
+    "article",
+    { class: "pcard" },
+    opts.showMovie ? h("p", { class: "pcard-movie" }, h("a", { href: `/hub/movie?id=${p.movie.id}` }, movieLabel(p.movie))) : null,
+    h("h3", { class: "pcard-name" }, h("a", { href: `/hub/profile?id=${p.id}` }, p.name)),
+    h("p", { class: "pcard-by" }, "by ", h("strong", {}, p.uploader), ` · ${fmtDate(p.created_at)}`),
+    badges.childNodes.length ? badges : null,
+    h(
+      "dl",
+      { class: "pcard-stats" },
+      h("div", {}, h("dt", {}, "Snips"), h("dd", {}, p.snip_count.toLocaleString())),
+      h("div", {}, h("dt", {}, "Cut"), h("dd", {}, fmtDuration(p.total_cut_ms))),
+      h("div", {}, h("dt", {}, "Downloads"), h("dd", {}, p.downloads.toLocaleString())),
+    ),
+    p.categories.length ? categoryChips(p.categories) : null,
+    tiers.childNodes.length ? tiers : null,
+  );
+}
+
+/** Replace a container's contents. */
+export function fill(el: HTMLElement, ...children: Child[]) {
+  el.replaceChildren();
+  for (const c of children) if (c) el.append(c);
+}
+
+/** Point the page's canonical link at the current URL (pages that take ?id=). */
+export function setCanonical(pathAndQuery: string) {
+  const link = document.querySelector<HTMLLinkElement>("link[rel='canonical']");
+  if (link) link.href = new URL(pathAndQuery, link.href).href;
+}
+
+/** The page's `?id=` as a positive integer string (the Hub's public ids), or null. */
+export function parseIdParam(): string | null {
+  const v = new URLSearchParams(location.search).get("id") ?? "";
+  return /^[1-9][0-9]{0,17}$/.test(v) ? v : null;
 }

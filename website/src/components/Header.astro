@@ -14,13 +14,44 @@ const { current } = Astro.props;
           <a href="/how-it-works" class="nav-link" aria-current={current === "/how-it-works" ? "page" : undefined}>How it works</a>
         </li>
         <li>
+          <a href="/hub" class="nav-link" aria-current={current.startsWith("/hub") ? "page" : undefined}>Hub</a>
+        </li>
+        <li>
           <a href="/download" class="nav-cta" aria-current={current === "/download" ? "page" : undefined}>Download</a>
+        </li>
+        <li class="nav-acct">
+          <!-- Filled in by the script below once the sign-in state is known; the slot keeps its width meanwhile. -->
+          <a id="nav-acct" class="nav-link" href="/login" hidden aria-current={current === "/account" || current === "/login" ? "page" : undefined}></a>
         </li>
       </ul>
     </nav>
   </div>
   <hr class="tricolour" />
 </header>
+
+<script>
+  import { sharedMe, type Me } from "../scripts/hub";
+
+  const link = document.getElementById("nav-acct") as HTMLAnchorElement | null;
+  function show(me: Me | null) {
+    if (!link) return;
+    if (me) {
+      link.textContent = me.username;
+      link.href = "/account";
+      link.title = `Signed in as ${me.username}: your account`;
+    } else {
+      link.textContent = "Sign in";
+      link.href = "/login";
+      link.removeAttribute("title");
+    }
+    link.hidden = false;
+  }
+  if (link) {
+    // Unknown (Hub unreachable) counts as signed out: the link still leads somewhere useful.
+    sharedMe().then(show, () => show(null));
+    window.addEventListener("fvp:me", (e) => show((e as CustomEvent<Me | null>).detail));
+  }
+</script>
 
 <style>
   /* Sticky, solid bar: the Download button stays within reach on every page. */
@@ -85,9 +116,29 @@ const { current } = Astro.props;
     transition: background-color 0.2s;
   }
   .nav-cta:hover { background: var(--accent-hi); color: #0b0c0f; }
+  /* Fixed-width slot: the name or "Sign in" appears without moving anything. */
+  .nav-acct {
+    width: 7.5rem;
+    min-height: 1.5rem;
+    display: flex;
+  }
+  .nav-acct a {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nav-acct a[hidden] { display: none; }
+  @media (max-width: 760px) {
+    .nav-acct { width: 5.5rem; }
+  }
   @media (max-width: 560px) {
     .brand-name em { display: none; }
     .nav-link { font-size: 0.95rem; }
+  }
+  @media (max-width: 520px) {
+    /* The flag alone links home; the words would crowd the menu. */
+    .brand-name { display: none; }
   }
   @media (max-width: 400px) {
     .brand { gap: 0.5rem; }

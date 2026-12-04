@@ -9,6 +9,8 @@ use crate::altcha::{Altcha, UsedChallenges};
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::password;
+use crate::profiles::UploadLimits;
+use crate::storage::ProfileStore;
 use crate::ratelimit::Limiter;
 
 pub const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
@@ -33,6 +35,10 @@ pub struct Inner {
     pub login_user: Limiter,
     /// Successful sign-ups per client IP.
     pub signup_ip: Limiter,
+    /// Profile uploads per account and per IP (3/hour, 10/day).
+    pub upload_limits: UploadLimits,
+    /// Uploaded profile files on disk.
+    pub store: ProfileStore,
     hash_slots: Semaphore,
     /// Verified against when the username doesn't exist, so the response time
     /// doesn't reveal whether an account exists.
@@ -51,12 +57,14 @@ impl AppState {
         let dummy_hash = password::hash(&crate::cookie::new_token()).expect("argon2 works");
         AppState(Arc::new(Inner {
             altcha: Altcha::new(cfg.altcha_key.clone()),
+            store: ProfileStore::new(cfg.profile_dir.clone()),
             cfg,
             db,
             used_challenges: UsedChallenges::new(200_000),
             login_ip: Limiter::new(LOGIN_FAILS_PER_IP, LOGIN_WINDOW),
             login_user: Limiter::new(LOGIN_FAILS_PER_USERNAME, LOGIN_WINDOW),
             signup_ip: Limiter::new(SIGNUPS_PER_IP, SIGNUP_WINDOW),
+            upload_limits: UploadLimits::new(),
             hash_slots: Semaphore::new(MAX_CONCURRENT_HASHES),
             dummy_hash,
         }))

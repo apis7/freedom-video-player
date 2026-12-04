@@ -1,7 +1,7 @@
 import type { APIRoute } from "astro";
 import { SITE_URL } from "../config";
 
-const paths = ["/", "/how-it-works", "/download", "/terms", "/privacy", "/dmca"];
+const paths = ["/", "/how-it-works", "/download", "/hub", "/terms", "/privacy", "/dmca"];
 
 export const GET: APIRoute = () => {
   const urls = paths

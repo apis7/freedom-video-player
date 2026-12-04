@@ -1,0 +1,161 @@
+---
+import Base from "../../layouts/Base.astro";
+import "../../styles/hub.css";
+---
+<Base
+  title="FVP Hub: shared profiles"
+  description="Browse Freedom Video Player profiles people have shared: what each one skips or silences, how much it cuts, and its MAPS tier. Free at launch."
+  path="/hub"
+>
+  <section class="wrap hub-page">
+    <header class="page-head">
+      <p class="eyebrow">FVP Hub</p>
+      <h1>Shared profiles.</h1>
+      <p class="lede">
+        Profiles people have made in Freedom Video Player, for movies you own. Each page shows what a
+        profile changes, never the snip times themselves.
+      </p>
+      <p class="hub-free">
+        <span><strong>Free at launch.</strong> Browsing needs no account. Any account can upload and
+        download profiles at no charge. A small, fair charge will come later to support the site.</span>
+      </p>
+    </header>
+
+    <noscript><p class="noscript">The Hub needs JavaScript to search and list profiles.</p></noscript>
+
+    <div class="toolbar needs-js">
+      <form id="search-form" class="hub-form hub-search" role="search" aria-label="Search the Hub" novalidate>
+        <div class="field">
+          <label for="q">Movie title, or IMDb id or link</label>
+          <input id="q" name="q" type="search" maxlength="200" autocomplete="off" spellcheck="false" placeholder="e.g. The Princess Bride, or tt0093779" />
+        </div>
+        <div class="field">
+          <label for="year">Year <span class="optional">(optional)</span></label>
+          <input id="year" name="year" type="number" inputmode="numeric" min="1870" max="2100" step="1" />
+        </div>
+        <button type="submit" class="btn">Search</button>
+      </form>
+    </div>
+
+    <div class="actions needs-js">
+      <a class="btn btn--ghost" id="upload-link" href="/hub/upload">Upload a profile</a>
+    </div>
+
+    <section id="results" aria-labelledby="results-h" hidden>
+      <h2 class="section-h" id="results-h" tabindex="-1">Results</h2>
+      <p id="results-status" class="status" role="status" hidden></p>
+      <ul id="results-list" class="movie-list"></ul>
+    </section>
+
+    <section aria-labelledby="recent-h" class="needs-js">
+      <h2 class="section-h" id="recent-h">Newest profiles</h2>
+      <p id="recent-status" class="status" role="status">Loading…</p>
+      <div id="recent-list" class="pcards"></div>
+    </section>
+  </section>
+</Base>
+
+<script>
+  import {
+    api,
+    sharedMe,
+    HubError,
+    say,
+    h,
+    fill,
+    plural,
+    profileCard,
+    loginHref,
+    type ProfileCard,
+    type MovieSummary,
+  } from "../../scripts/hub";
+
+  const form = document.getElementById("search-form") as HTMLFormElement;
+  const q = document.getElementById("q") as HTMLInputElement;
+  const year = document.getElementById("year") as HTMLInputElement;
+  const results = document.getElementById("results") as HTMLElement;
+  const resultsH = document.getElementById("results-h") as HTMLElement;
+  const resultsStatus = document.getElementById("results-status") as HTMLElement;
+  const resultsList = document.getElementById("results-list") as HTMLElement;
+  const recentStatus = document.getElementById("recent-status") as HTMLElement;
+  const recentList = document.getElementById("recent-list") as HTMLElement;
+  const uploadLink = document.getElementById("upload-link") as HTMLAnchorElement;
+
+  // Signed out: the Upload button goes through sign-in first.
+  sharedMe()
+    .then((me) => {
+      if (!me) uploadLink.href = loginHref("/hub/upload");
+    })
+    .catch(() => {});
+
+  async function search(query: string, y: string, focus: boolean) {
+    results.hidden = false;
+    resultsList.replaceChildren();
+    say(resultsStatus, "Searching…", "info");
+    try {
+      const params = new URLSearchParams({ q: query });
+      if (y) params.set("year", y);
+      const r = await api<{ imdb_id: string | null; movies: MovieSummary[] }>(`/api/movies/search?${params}`);
+      if (r.movies.length === 0) {
+        say(
+          resultsStatus,
+          r.imdb_id
+            ? `No profiles on the Hub yet for ${r.imdb_id}.`
+            : "No movies with profiles match that. Try fewer words, or check the spelling.",
+          "info",
+        );
+      } else {
+        say(resultsStatus, `${plural(r.movies.length, "movie")} found.`, "info");
+        for (const m of r.movies) {
+          resultsList.append(
+            h(
+              "li",
+              {},
+              h("a", { href: `/hub/movie?id=${m.id}` }, m.year ? `${m.title} (${m.year})` : m.title),
+              h("span", { class: "meta" }, plural(m.profile_count, "profile")),
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      say(resultsStatus, e instanceof HubError ? e.message : "Something went wrong. Please try again.", "error");
+    }
+    if (focus) resultsH.focus();
+  }
+
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const query = q.value.trim();
+    const y = year.value.trim();
+    if (!query) {
+      q.focus();
+      return;
+    }
+    const params = new URLSearchParams({ q: query });
+    if (y) params.set("year", y);
+    history.replaceState(null, "", `/hub?${params}`);
+    search(query, y, true);
+  });
+
+  // A search in the address bar (/hub?q=...) runs on load.
+  {
+    const p = new URLSearchParams(location.search);
+    const query = (p.get("q") ?? "").trim();
+    if (query) {
+      q.value = query;
+      year.value = p.get("year") ?? "";
+      search(query, year.value.trim(), false);
+    }
+  }
+
+  api<{ profiles: ProfileCard[] }>("/api/hub/recent?limit=24")
+    .then((r) => {
+      if (r.profiles.length === 0) {
+        say(recentStatus, "No profiles have been shared yet. Be the first: upload one of yours.", "info");
+        return;
+      }
+      say(recentStatus, "");
+      fill(recentList, ...r.profiles.map((p) => profileCard(p, { showMovie: true })));
+    })
+    .catch((e) => say(recentStatus, e instanceof HubError ? e.message : "Couldn’t load profiles.", "error"));
+</script>

@@ -41,7 +41,7 @@ import "../styles/hub.css";
 
           <div class="actions">
             <button type="submit" class="btn">Sign in</button>
-            <p>New here? <a href="/signup">Create an account</a></p>
+            <p>New here? <a href="/signup" id="li-signup">Create an account</a></p>
           </div>
         </form>
       </div>
@@ -55,16 +55,20 @@ import "../styles/hub.css";
 </Base>
 
 <script>
-  import { api, getMe, HubError, say, markInvalid, busy, wirePasswordToggles, type Me } from "../scripts/hub";
+  import { api, getMe, announceMe, nextParam, HubError, say, markInvalid, busy, wirePasswordToggles, type Me } from "../scripts/hub";
 
   const form = document.getElementById("login-form") as HTMLFormElement;
   const status = document.getElementById("login-status");
   const username = document.getElementById("li-username") as HTMLInputElement;
   const password = document.getElementById("li-password") as HTMLInputElement;
 
+  // ?next=/some/path (same site only): where to go after signing in.
+  const next = nextParam();
+  if (next) (document.getElementById("li-signup") as HTMLAnchorElement).href = `/signup?next=${encodeURIComponent(next)}`;
+
   getMe()
     .then((me) => {
-      if (me) location.replace("/account");
+      if (me) location.replace(next ?? "/account");
     })
     .catch(() => {});
 
@@ -90,9 +94,10 @@ import "../styles/hub.css";
 
     busy(form, true);
     try {
-      await api<Me>("/api/account/login", { username: u, password: pw });
-      say(status, "Signed in. Taking you to your account page…", "ok");
-      location.assign("/account");
+      const me = await api<Me>("/api/account/login", { username: u, password: pw });
+      announceMe(me);
+      say(status, next ? "Signed in. Taking you back…" : "Signed in. Taking you to your account page…", "ok");
+      location.assign(next ?? "/account");
     } catch (err) {
       busy(form, false); // re-enable first, so the field can take focus
       const e = err instanceof HubError ? err : new HubError("unknown", "Something went wrong. Please try again.", 0);

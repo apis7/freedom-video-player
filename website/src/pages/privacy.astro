@@ -5,7 +5,7 @@ import { LEGAL_UPDATED } from "../config";
 ---
 <Base
   title="Privacy"
-  description="Freedom Video Player's website runs no analytics and no ad cookies. Here is exactly what is and isn't kept, including for Hub accounts."
+  description="Freedom Video Player's website runs no analytics and no ad cookies. Here is exactly what is and isn't kept, including for Hub accounts and shared profiles."
   path="/privacy"
 >
   <div class="wrap">
@@ -20,7 +20,7 @@ import { LEGAL_UPDATED } from "../config";
       <h2>This website</h2>
       <ul>
         <li>It runs <strong>no analytics, no trackers and no ad cookies</strong>, and loads nothing from other companies’ servers.</li>
-        <li>Browsing it, and downloading the player, needs <strong>no account</strong> and sets <strong>no cookies</strong>.</li>
+        <li>Browsing it, including the profiles on the Hub, and downloading the player, needs <strong>no account</strong> and sets <strong>no cookies</strong>.</li>
       </ul>
 
       <h2>Hub accounts</h2>
@@ -48,18 +48,53 @@ import { LEGAL_UPDATED } from "../config";
         <li>When the account was made and last changed, and whether it is active or suspended.</li>
       </ul>
       <p>
-        <strong>Rate-limit records.</strong> To stop password guessing and bulk sign-ups, the Hub briefly
-        remembers failed sign-ins and new accounts by IP address and by username. These records are kept in
-        memory only, never written to disk, and are forgotten within about an hour.
+        <strong>Rate-limit records.</strong> To stop password guessing, bulk sign-ups and bulk uploads, the Hub
+        briefly remembers failed sign-ins and new accounts by IP address and by username, and uploads by IP
+        address and by account. These records are kept in memory only, never written to disk, and are
+        forgotten within a day at most (an hour for sign-ins and sign-ups).
       </p>
       <p>
-        <strong>Anti-robot check.</strong> The sign-up page asks your browser to solve a small puzzle. It runs
-        on this site only; no outside captcha service is involved, and it sets no cookies.
+        <strong>Anti-robot check.</strong> The sign-up and upload pages ask your browser to solve a small
+        puzzle. It runs on this site only; no outside captcha service is involved, and it sets no cookies.
       </p>
+      <h2>Profiles you upload</h2>
+      <p>Uploading a profile to the Hub is optional. When you upload one, the Hub stores:</p>
+      <ul>
+        <li>
+          <strong>The profile file</strong>, with your copy-specific details removed first: your video’s file
+          name and its exact file size. It keeps what lets FVP match the profile to other copies of the movie:
+          the video’s length, its format, and small picture fingerprints taken from a few frames. If the profile
+          was signed, the Hub checks the signature, records that it was signed (and the signing key), and
+          stores the file without the signature. Everything else in the file is kept as you made it,
+          including its edit history (the author names it lists) and any notes.
+        </li>
+        <li><strong>Which account uploaded it, and when.</strong></li>
+        <li>
+          <strong>A summary</strong> worked out from the file: its name, movie, categories, how much it cuts,
+          its MAPS tiers and its Agenda Notice.
+        </li>
+      </ul>
+      <p>
+        <strong>Uploads are public.</strong> Anyone can see a profile’s page, with your username, the upload
+        date and the summary above. Anyone with an account can download the file.
+      </p>
+      <p>
+        <strong>Downloads.</strong> When you download a profile, the Hub records that your account downloaded
+        it, and when, once per profile. It uses this to show how many people downloaded each profile. Your own
+        uploads are not counted.
+      </p>
+      <p>
+        <strong>Removing a profile</strong> (on your account page) takes it off the Hub and deletes its file.
+        A record that you uploaded it (its summary and upload time) stays with your account until you delete
+        the account. People who already downloaded it keep their copy.
+      </p>
+
+      <h2>Deleting your account</h2>
       <p>
         <strong>Deleting your account</strong> (on your account page) deletes all of the above straight away:
-        username, password hash, email and sessions. If a database backup was made before then, the copy in that
-        backup goes when the backup is replaced.
+        username, password hash, email, sessions, every profile you uploaded (with their files and their
+        download counts) and the record of what you downloaded. If a database backup was made before then, the
+        copy in that backup goes when the backup is replaced.
       </p>
       <p>
         <strong>No email, no reset.</strong> Without an email on the account, a lost password can’t be reset, by
@@ -69,8 +104,9 @@ import { LEGAL_UPDATED } from "../config";
       <h2>Server logs</h2>
       <p>
         Like nearly every web server, ours keeps standard access logs: the IP address of the request, the
-        time, and the page asked for. The Hub also logs account events (such as “account created” or
-        “signed in”) by internal account number, never with passwords, session codes or email addresses. We
+        time, and the page asked for. The Hub also logs account and profile events (such as “account
+        created”, “signed in” or “profile uploaded”) by internal account and profile number, never with
+        passwords, session codes or email addresses. We
         use these logs only for security and to keep the site working, and they are kept for a short time.
       </p>
 

@@ -3,15 +3,16 @@ name = "fvp-hub"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "FVP Hub API: accounts (phase 2). Served under /api behind the website's nginx."
+description = "FVP Hub API: accounts and the profile Hub. Served under /api behind the website's nginx."
 
 # Standalone crate: not part of any workspace.
 [workspace]
 
 [dependencies]
+fvp-core = { path = "../crates/fvp-core" }
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net", "fs"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "time", "json"] }
 argon2 = "0.5"
 tower-http = { version = "0.6", features = ["trace", "limit", "set-header"] }
 serde = { version = "1", features = ["derive"] }

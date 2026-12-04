@@ -1,6 +1,7 @@
 //! Configuration from environment variables. Fails fast, listing every problem at once.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 #[derive(Clone)]
 pub struct Config {
@@ -11,11 +12,14 @@ pub struct Config {
     pub site_origin: String,
     pub bind_addr: SocketAddr,
     pub cookie_secure: bool,
+    /// Where uploaded profile files live (`<sha256>.free`). Default /data/profiles.
+    pub profile_dir: PathBuf,
 }
 
 // Deliberately no Debug derive: DATABASE_URL holds a password and the key is secret.
 
 pub const MIN_ALTCHA_KEY_BYTES: usize = 32;
+pub const DEFAULT_PROFILE_DIR: &str = "/data/profiles";
 
 impl Config {
     pub fn from_env() -> Result<Self, String> {
@@ -88,8 +92,10 @@ impl Config {
             }
         };
 
+        let profile_dir = PathBuf::from(non_empty("PROFILE_DIR").unwrap_or_else(|| DEFAULT_PROFILE_DIR.to_string()));
+
         if errors.is_empty() {
-            Ok(Config { database_url, altcha_key, site_origin, bind_addr, cookie_secure })
+            Ok(Config { database_url, altcha_key, site_origin, bind_addr, cookie_secure, profile_dir })
         } else {
             Err(errors.iter().map(|e| format!("  - {e}")).collect::<Vec<_>>().join("\n"))
         }
@@ -131,6 +137,7 @@ mod tests {
         assert_eq!(c.site_origin, "https://freedomvideoplayer.online");
         assert_eq!(c.bind_addr.to_string(), "0.0.0.0:8080");
         assert!(c.cookie_secure);
+        assert_eq!(c.profile_dir, PathBuf::from("/data/profiles"));
     }
 
     #[test]
@@ -162,8 +169,10 @@ mod tests {
             ("SITE_ORIGIN", "http://localhost:4321"),
             ("COOKIE_SECURE", "false"),
             ("BIND_ADDR", "127.0.0.1:9000"),
+            ("PROFILE_DIR", "C:/tmp/fvp-profiles"),
         ])
         .unwrap();
+        assert_eq!(c.profile_dir, PathBuf::from("C:/tmp/fvp-profiles"));
         assert!(!c.cookie_secure);
         assert_eq!(c.bind_addr.port(), 9000);
     }

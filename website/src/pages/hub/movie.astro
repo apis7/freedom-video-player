@@ -1,0 +1,92 @@
+---
+import Base from "../../layouts/Base.astro";
+import "../../styles/hub.css";
+---
+<Base
+  title="Movie"
+  description="Freedom Video Player profiles shared for this movie: what each one changes, its MAPS tier and how many people downloaded it."
+  path="/hub/movie"
+>
+  <section class="wrap hub-page">
+    <header class="page-head">
+      <p class="eyebrow"><a href="/hub">FVP Hub</a></p>
+      <h1 id="m-title">Movie</h1>
+      <p id="m-meta" class="lede" hidden></p>
+    </header>
+
+    <noscript><p class="noscript">This page needs JavaScript to load the movie’s profiles.</p></noscript>
+
+    <p id="m-status" class="status needs-js" role="status">Loading…</p>
+
+    <section id="m-profiles-sec" aria-labelledby="m-profiles-h" hidden>
+      <div class="toolbar">
+        <h2 class="section-h" id="m-profiles-h">Profiles</h2>
+        <a class="btn btn--ghost" id="upload-link" href="/hub/upload">Upload a profile</a>
+      </div>
+      <p id="m-empty" class="empty" hidden>No profiles for this movie right now.</p>
+      <div id="m-list" class="pcards"></div>
+    </section>
+  </section>
+</Base>
+
+<script>
+  import {
+    api,
+    sharedMe,
+    HubError,
+    say,
+    h,
+    fill,
+    plural,
+    profileCard,
+    loginHref,
+    movieLabel,
+    setCanonical,
+    parseIdParam,
+    type ProfileCard,
+    type MovieSummary,
+  } from "../../scripts/hub";
+
+  const $ = (id: string) => document.getElementById(id) as HTMLElement;
+  const status = $("m-status");
+
+  async function load() {
+    const id = parseIdParam();
+    if (!id) {
+      say(status, "No movie chosen. Search the Hub to find one.", "error");
+      return;
+    }
+    setCanonical(`/hub/movie?id=${id}`);
+    try {
+      const r = await api<{ movie: MovieSummary; profiles: ProfileCard[] }>(`/api/movies/${id}`);
+      const m = r.movie;
+      document.title = `${movieLabel(m)} · FVP Hub`;
+      $("m-title").textContent = m.title;
+      const meta = $("m-meta");
+      fill(
+        meta,
+        m.year ? `${m.year} · ` : "",
+        plural(r.profiles.length, "profile"),
+        m.imdb_id ? " · " : "",
+        m.imdb_id
+          ? h("a", { href: `https://www.imdb.com/title/${m.imdb_id}/`, rel: "noopener noreferrer", target: "_blank" }, `IMDb ${m.imdb_id}`)
+          : null,
+      );
+      meta.hidden = false;
+      say(status, "");
+      $("m-profiles-sec").hidden = false;
+      $("m-empty").hidden = r.profiles.length > 0;
+      fill($("m-list"), ...r.profiles.map((p) => profileCard(p)));
+    } catch (e) {
+      say(status, e instanceof HubError ? e.message : "Something went wrong. Please try again.", "error");
+    }
+  }
+
+  sharedMe()
+    .then((me) => {
+      if (!me) ($("upload-link") as HTMLAnchorElement).href = loginHref("/hub/upload");
+    })
+    .catch(() => {});
+
+  load();
+</script>

@@ -1,0 +1,274 @@
+---
+import Base from "../../layouts/Base.astro";
+import "../../styles/hub.css";
+---
+<Base
+  title="Profile"
+  description="A Freedom Video Player profile on the Hub: what it skips or silences, how much it cuts, its MAPS tier, Agenda Notice and version history."
+  path="/hub/profile"
+>
+  <section class="wrap hub-page">
+    <header class="page-head profile-head">
+      <p class="eyebrow" id="p-eyebrow"><a href="/hub">FVP Hub</a></p>
+      <h1 id="p-name">Profile</h1>
+      <p id="p-by" class="lede" hidden></p>
+      <p id="p-badges" class="badges" hidden></p>
+    </header>
+
+    <noscript><p class="noscript">This page needs JavaScript to load the profile.</p></noscript>
+    <p id="p-status" class="status needs-js" role="status">Loading…</p>
+
+    <div id="p-body" class="profile-grid" hidden>
+      <div>
+        <section class="panel" aria-labelledby="sum-h">
+          <h2 id="sum-h">What it changes</h2>
+          <p>A summary only. The exact snip times are in the file.</p>
+          <dl class="stat-grid" id="p-stats"></dl>
+
+          <h3 id="cat-h">By category</h3>
+          <div id="p-cats"></div>
+
+          <div id="p-maps-sec" hidden>
+            <h3>MAPS rating</h3>
+            <p class="hint">Set by the profile’s author: the movie with this profile, and as released.</p>
+            <div id="p-maps"></div>
+          </div>
+        </section>
+
+        <section class="panel" id="p-agenda-sec" aria-labelledby="agenda-h" hidden>
+          <h2 id="agenda-h">Agenda Notice</h2>
+          <p>
+            Text the author shows before the movie plays, giving their view of the film. It is opinion, and
+            the author’s alone.
+          </p>
+          <blockquote class="agenda" id="p-agenda"></blockquote>
+          <p class="agenda-by" id="p-agenda-by" hidden></p>
+        </section>
+      </div>
+
+      <div>
+        <section class="panel download-box" aria-labelledby="dl-h">
+          <h2 id="dl-h">Download</h2>
+          <div id="p-dl"></div>
+          <div id="p-after" hidden>
+            <p class="status" data-kind="ok" role="status" id="p-after-status"></p>
+            <p class="hint">
+              <strong>Put the .free file in the same folder as your video.</strong> The file name doesn’t
+              matter: when you open the video, FVP checks each .free file in that folder against your copy.
+              If it recognises your copy as the same video, it turns the profile on by itself. If it’s only a
+              close match, the profile is listed under “Profiles for this file” (click the profile label at
+              the bottom right of the player) for you to turn on.
+            </p>
+            <p class="hint">You can also pick the file by hand there, with “Load .free file…”.</p>
+          </div>
+          <p class="hint" id="p-dl-note">
+            Free during the launch period. For a video you own or have the right to watch.
+          </p>
+        </section>
+
+        <section class="panel" aria-labelledby="ver-h">
+          <h2 id="ver-h">Versions</h2>
+          <ul class="versions" id="p-versions"></ul>
+        </section>
+
+        <section class="panel" aria-labelledby="sig-h">
+          <h2 id="sig-h">Signature</h2>
+          <div id="p-sig"></div>
+        </section>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<script>
+  import {
+    api,
+    sharedMe,
+    HubError,
+    say,
+    h,
+    fill,
+    plural,
+    fmtDuration,
+    fmtDate,
+    movieLabel,
+    loginHref,
+    setCanonical,
+    parseIdParam,
+    TIER_LABEL,
+    type ProfileDetail,
+  } from "../../scripts/hub";
+
+  const $ = (id: string) => document.getElementById(id) as HTMLElement;
+  const status = $("p-status");
+
+  function stat(label: string, value: string) {
+    return h("div", {}, h("dt", {}, label), h("dd", {}, value));
+  }
+
+  function render(p: ProfileDetail) {
+    document.title = `${p.name} · ${movieLabel(p.movie)} · FVP Hub`;
+    fill($("p-eyebrow"), h("a", { href: "/hub" }, "FVP Hub"), " / ", h("a", { href: `/hub/movie?id=${p.movie.id}` }, movieLabel(p.movie)));
+    $("p-name").textContent = p.name;
+    const by = $("p-by");
+    fill(by, "by ", h("strong", {}, p.uploader), ` · version ${p.version} · ${fmtDate(p.created_at)}`);
+    by.hidden = false;
+
+    const badges = $("p-badges");
+    if (p.signed) badges.append(h("span", { class: "badge badge--signed" }, "Signed"));
+    if (p.agenda_notice) badges.append(h("span", { class: "badge badge--agenda" }, "Agenda Notice"));
+    if (p.latest_id !== p.id) badges.append(h("span", { class: "badge" }, "Older version"));
+    badges.hidden = badges.childNodes.length === 0;
+
+    fill(
+      $("p-stats"),
+      stat("Snips", p.snip_count.toLocaleString()),
+      stat("Skipped", fmtDuration(p.total_cut_ms)),
+      stat("Changed in all", fmtDuration(p.total_affected_ms)),
+      p.duration_ms > 0 ? stat("Movie length", fmtDuration(p.duration_ms)) : null,
+      stat("Downloads", p.downloads.toLocaleString()),
+    );
+
+    if (p.categories.length) {
+      const body = h("tbody", {});
+      for (const c of p.categories) {
+        body.append(h("tr", {}, h("td", {}, c.name), h("td", { class: "num" }, c.count.toLocaleString()), h("td", { class: "num" }, fmtDuration(c.ms))));
+      }
+      fill(
+        $("p-cats"),
+        h(
+          "table",
+          { class: "cat-table", "aria-labelledby": "cat-h" },
+          h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Category"), h("th", { scope: "col", class: "num" }, "Snips"), h("th", { scope: "col", class: "num" }, "Length"))),
+          body,
+        ),
+        h("p", { class: "hint" }, "A snip with several categories counts toward each of them."),
+      );
+    } else {
+      fill($("p-cats"), h("p", { class: "empty" }, "This profile has no snips."));
+    }
+
+    const maps = $("p-maps");
+    for (const [label, m] of [
+      ["With this profile", p.maps_filtered],
+      ["As released", p.maps_unfiltered],
+    ] as const) {
+      if (!m) continue;
+      maps.append(
+        h(
+          "div",
+          { class: "maps-block" },
+          h("span", { class: `tier tier--${m.tier}` }, h("span", { class: "tier-k" }, label), TIER_LABEL[m.tier] ?? m.tier),
+          m.summary ? h("p", {}, m.summary) : null,
+        ),
+      );
+    }
+    $("p-maps-sec").hidden = maps.childNodes.length === 0;
+
+    if (p.agenda_notice) {
+      $("p-agenda").textContent = p.agenda_notice.text;
+      if (p.agenda_notice.author) {
+        $("p-agenda-by").textContent = `— ${p.agenda_notice.author}`;
+        $("p-agenda-by").hidden = false;
+      }
+      $("p-agenda-sec").hidden = false;
+    }
+
+    const versions = $("p-versions");
+    for (const v of p.versions) {
+      const label = `Version ${v.version} · ${fmtDate(v.created_at)}`;
+      versions.append(
+        h("li", {}, v.id === p.id ? h("span", { "aria-current": "page" }, `${label} (this one)`) : h("a", { href: `/hub/profile?id=${v.id}` }, label)),
+      );
+    }
+
+    fill(
+      $("p-sig"),
+      p.signed
+        ? h("p", {}, "The author signed this profile, and the Hub checked the signature when it was uploaded. The copy you download is unsigned: the Hub removes the uploader’s file name and file size, which changes the signed contents.")
+        : h("p", {}, "Not signed by its author."),
+      p.signed && p.signer_pubkey ? h("p", { class: "mono-wrap" }, `Key: ${p.signer_pubkey}`) : null,
+    );
+
+    $("p-body").hidden = false;
+    say(status, "");
+  }
+
+  function renderDownload(id: string, p: ProfileDetail, signedIn: boolean) {
+    const box = $("p-dl");
+    if (!signedIn) {
+      fill(
+        box,
+        h("a", { class: "btn", href: loginHref() }, "Sign in to download"),
+        h("p", { class: "hint" }, "Downloading needs a free account. ", h("a", { href: `/signup?next=${encodeURIComponent(location.pathname + location.search)}` }, "Create one"), "."),
+      );
+      return;
+    }
+    const a = h("a", { class: "btn", href: `/api/profiles/${id}/download`, download: "" }, "Download the .free file");
+    const msg = h("p", { class: "status", role: "alert", hidden: true });
+    a.addEventListener("click", async (ev) => {
+      // Fetch it ourselves so a failure (e.g. an expired sign-in) shows a message
+      // instead of saving an error as the file.
+      ev.preventDefault();
+      if (a.getAttribute("aria-disabled") === "true") return;
+      a.setAttribute("aria-disabled", "true");
+      say(msg, "");
+      try {
+        const res = await fetch(a.href, { credentials: "same-origin" });
+        if (res.status === 401) {
+          renderDownload(id, p, false);
+          say(status, "Your sign-in has ended. Please sign in again to download.", "error");
+          return;
+        }
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          say(msg, (data && data.message) || "The download didn’t work. Please try again.", "error");
+          return;
+        }
+        const blob = await res.blob();
+        const cd = res.headers.get("Content-Disposition") ?? "";
+        const star = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+        let name = "profile.free";
+        try {
+          if (star) name = decodeURIComponent(star[1]);
+        } catch {
+          /* keep the default */
+        }
+        const url = URL.createObjectURL(blob);
+        const tmp = h("a", { href: url, download: name, hidden: true });
+        document.body.append(tmp);
+        tmp.click();
+        tmp.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+        $("p-after-status").textContent = `Downloaded “${name}”.`;
+        $("p-after").hidden = false;
+      } catch {
+        say(msg, "Couldn’t reach the server. Check your connection and try again.", "error");
+      } finally {
+        a.removeAttribute("aria-disabled");
+      }
+    });
+    fill(box, msg, a);
+  }
+
+  async function load() {
+    const id = parseIdParam();
+    if (!id) {
+      say(status, "No profile chosen. Search the Hub to find one.", "error");
+      return;
+    }
+    setCanonical(`/hub/profile?id=${id}`);
+    let p: ProfileDetail;
+    try {
+      p = await api<ProfileDetail>(`/api/profiles/${id}`);
+    } catch (e) {
+      say(status, e instanceof HubError ? e.message : "Something went wrong. Please try again.", "error");
+      return;
+    }
+    render(p);
+    const me = await sharedMe().catch(() => null);
+    renderDownload(id, p, !!me);
+  }
+
+  load();
+</script>

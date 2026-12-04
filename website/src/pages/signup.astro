@@ -86,7 +86,7 @@ import "../styles/hub.css";
 
           <div class="actions">
             <button type="submit" class="btn">Create account</button>
-            <p>Already have one? <a href="/login">Sign in</a></p>
+            <p>Already have one? <a href="/login" id="su-login">Sign in</a></p>
           </div>
         </form>
       </div>
@@ -96,11 +96,12 @@ import "../styles/hub.css";
         <ul class="trust">
           <li>
             <strong>Free at launch.</strong>
-            <span>Signing up costs nothing, and the profile-sharing Hub will be free when it opens.</span>
+            <span>Signing up costs nothing. During the launch period any account can upload and download
+            profiles on the <a href="/hub">Hub</a> at no charge.</span>
           </li>
           <li>
-            <strong>Profiles aren’t on the Hub yet.</strong>
-            <span>An account made now keeps your username ready for when they arrive.</span>
+            <strong>Browsing needs no account.</strong>
+            <span>An account is for downloading and uploading profiles.</span>
           </li>
           <li>
             <strong>Email is optional.</strong>
@@ -133,6 +134,8 @@ import "../styles/hub.css";
     usernameProblem,
     passwordProblem,
     emailProblem,
+    announceMe,
+    nextParam,
     type Me,
   } from "../scripts/hub";
 
@@ -150,10 +153,14 @@ import "../styles/hub.css";
   const ack = document.getElementById("su-ack") as HTMLInputElement;
   const widget = form.querySelector("altcha-widget") as AltchaWidget | null;
 
-  // Already signed in? Go straight to the account page.
+  // ?next=/some/path (same site only): where to go once signed up.
+  const next = nextParam();
+  if (next) (document.getElementById("su-login") as HTMLAnchorElement).href = `/login?next=${encodeURIComponent(next)}`;
+
+  // Already signed in? Go straight on.
   getMe()
     .then((me) => {
-      if (me) location.replace("/account");
+      if (me) location.replace(next ?? "/account");
     })
     .catch(() => {});
 
@@ -217,15 +224,16 @@ import "../styles/hub.css";
         return;
       }
       say(status, "Creating your account…", "info");
-      await api<Me>("/api/account/signup", {
+      const me = await api<Me>("/api/account/signup", {
         username: u,
         password: pw,
         email: em || null,
         ack_no_reset: !em && ack.checked,
         altcha: captcha,
       });
-      say(status, "Account created. Taking you to your account page…", "ok");
-      location.assign("/account");
+      announceMe(me);
+      say(status, next ? "Account created. Taking you back…" : "Account created. Taking you to your account page…", "ok");
+      location.assign(next ?? "/account");
     } catch (err) {
       busy(form, false); // re-enable first, so the field can take focus
       const e = err instanceof HubError ? err : new HubError("unknown", "Something went wrong. Please try again.", 0);

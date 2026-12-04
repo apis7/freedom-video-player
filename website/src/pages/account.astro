@@ -4,7 +4,7 @@ import "../styles/hub.css";
 ---
 <Base
   title="Your account"
-  description="Your Freedom Video Player Hub account: password, email, sign out, delete."
+  description="Your Freedom Video Player Hub account: your profiles, password, email, sign out, delete."
   path="/account"
   noindex
 >
@@ -23,7 +23,7 @@ import "../styles/hub.css";
       <h2 id="acct-out-h" tabindex="-1">You’re not signed in.</h2>
       <p id="acct-out-msg">Sign in to see your account.</p>
       <div class="actions">
-        <a class="btn" href="/login">Sign in</a>
+        <a class="btn" href="/login?next=%2Faccount">Sign in</a>
         <a class="link-arrow" href="/signup">Create an account</a>
       </div>
     </div>
@@ -47,7 +47,7 @@ import "../styles/hub.css";
             <div><dt>Email</dt><dd id="acct-email"></dd></div>
             <div><dt>Since</dt><dd id="acct-created"></dd></div>
           </dl>
-          <div class="store"><span class="store-label" id="keep-acct">We keep:</span><ul aria-labelledby="keep-acct"><li>username</li><li>password: one-way hash only</li><li>email, if you add one</li></ul></div>
+          <div class="store"><span class="store-label" id="keep-acct">We keep:</span><ul aria-labelledby="keep-acct"><li>username</li><li>password: one-way hash only</li><li>email, if you add one</li><li>profiles you upload</li><li>which profiles you downloaded</li></ul></div>
           <p class="hint">A sign-in lasts 30 days on each device. No analytics or advertising cookies.</p>
           <p id="signout-status" class="status" role="alert" hidden></p>
           <button type="button" class="btn btn--ghost" id="signout">Sign out</button>
@@ -87,6 +87,16 @@ import "../styles/hub.css";
       </div>
 
       <div>
+        <section class="panel" aria-labelledby="my-h">
+          <h2 id="my-h">My profiles</h2>
+          <p>Profiles you uploaded to the <a href="/hub">Hub</a>. Everyone can see them.</p>
+          <p id="my-status" class="status" role="status" hidden></p>
+          <ul id="my-list" class="my-list"></ul>
+          <a class="btn btn--ghost" href="/hub/upload">Upload a profile</a>
+        </section>
+      </div>
+
+      <div>
         <section class="panel" aria-labelledby="pw-h">
           <h2 id="pw-h">Change password</h2>
           <p>Signs out your other devices. This one stays signed in.</p>
@@ -122,8 +132,9 @@ import "../styles/hub.css";
       <section class="panel panel--danger" aria-labelledby="del-h">
         <h2 id="del-h">Delete account</h2>
         <p>
-          This deletes your account and its data straight away: your username, your password hash and your
-          email, if you added one. It can’t be undone.
+          This deletes your account and its data straight away: your username, your password hash, your
+          email if you added one, every profile you uploaded (all versions disappear from the Hub, and their
+          files are deleted) and the record of which profiles you downloaded. It can’t be undone.
         </p>
         <form id="del-form" class="hub-form" novalidate>
           <p id="del-status" class="status" role="alert" hidden></p>
@@ -152,6 +163,13 @@ import "../styles/hub.css";
   import {
     api,
     getMe,
+    announceMe,
+    h,
+    fill,
+    fmtDate,
+    plural,
+    movieLabel,
+    type ProfileCard,
     HubError,
     say,
     markInvalid,
@@ -179,6 +197,7 @@ import "../styles/hub.css";
   }
 
   function signedOut(message = "Sign in to see your account.", heading = "You’re not signed in.", focus = true) {
+    if (me) announceMe(null);
     me = null;
     $("acct-out-h").textContent = heading;
     $("acct-out-msg").textContent = message;
@@ -197,6 +216,61 @@ import "../styles/hub.css";
     $<HTMLInputElement>("em-email").value = m.email ?? "";
     syncEmailAck();
     show("in");
+    loadMine();
+  }
+
+  // ---- My profiles ----
+  const myStatus = $("my-status");
+  const myList = $("my-list");
+
+  async function loadMine() {
+    say(myStatus, "Loading your profiles…", "info");
+    try {
+      const r = await api<{ profiles: ProfileCard[] }>("/api/account/profiles");
+      fill(myList, ...r.profiles.map(myItem));
+      say(myStatus, r.profiles.length ? "" : "You haven’t uploaded any profiles yet.", "info");
+    } catch (e) {
+      if (e instanceof HubError && e.status === 401) return signedOut("Your session has ended. Please sign in again.", "You’ve been signed out.");
+      say(myStatus, e instanceof HubError ? e.message : "Couldn’t load your profiles.", "error");
+    }
+  }
+
+  function myItem(p: ProfileCard): HTMLElement {
+    const del = h("button", { type: "button", class: "btn btn--danger btn--small" }, "Remove");
+    del.setAttribute("aria-label", `Remove “${p.name}” version ${p.version}`);
+    del.addEventListener("click", async () => {
+      const ok = window.confirm(
+        `Remove “${p.name}” (version ${p.version}) for ${movieLabel(p.movie)} from the Hub?\n\nIts page and file are deleted. People who already downloaded it keep their copy. This can’t be undone.`,
+      );
+      if (!ok) return;
+      del.disabled = true;
+      try {
+        await api(`/api/profiles/${p.id}/delete`, {});
+        say(myStatus, `Removed “${p.name}” (version ${p.version}).`, "ok");
+        li.remove();
+        if (!myList.childElementCount) say(myStatus, `Removed “${p.name}”. You have no profiles on the Hub now.`, "ok");
+      } catch (e) {
+        del.disabled = false;
+        if (e instanceof HubError && e.status === 401) return signedOut("Your session has ended. Please sign in again.", "You’ve been signed out.");
+        say(myStatus, e instanceof HubError ? e.message : "Something went wrong. Please try again.", "error");
+      }
+    });
+    const li = h(
+      "li",
+      {},
+      h(
+        "div",
+        { class: "my-main" },
+        h("a", { href: `/hub/profile?id=${p.id}` }, p.name),
+        h(
+          "span",
+          { class: "meta" },
+          `${movieLabel(p.movie)} · version ${p.version} · ${fmtDate(p.created_at)} · ${plural(p.downloads, "download")}`,
+        ),
+      ),
+      del,
+    );
+    return li;
   }
 
   async function load() {
@@ -350,7 +424,7 @@ import "../styles/hub.css";
         await api("/api/account/delete", { current_password: current.value, confirm: confirm.value.trim() });
         busy(form, false);
         form.reset();
-        signedOut("Your account and everything stored with it have been deleted.", "Account deleted.");
+        signedOut("Your account, your profiles and everything else stored with it have been deleted.", "Account deleted.");
       } catch (err) {
         report(form, status, err, { wrong_password: current, confirm_required: confirm });
       } finally {

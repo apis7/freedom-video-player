@@ -1,0 +1,30 @@
+# Words the Hub refuses in public text on uploaded profiles: the profile name,
+# category names, MAPS summaries, the Agenda Notice (text and author line) and
+# the movie title. One word per line, lower case. Lines starting with # are ignored.
+#
+# Kept deliberately short and conservative: only slurs that have no ordinary
+# meaning, matched as WHOLE words (so "Scunthorpe"-style false hits can't
+# happen). Simple look-alike swaps are undone before matching
+# (0→o 1→i 3→e 4→a 5→s 7→t @→a $→s). Anything subtler is for the report
+# button and the review queue (phase 5), not this list.
+nigger
+niggers
+nigga
+niggas
+faggot
+faggots
+fagot
+kike
+kikes
+spic
+spics
+chink
+chinks
+gook
+gooks
+wetback
+wetbacks
+raghead
+ragheads
+beaner
+beaners

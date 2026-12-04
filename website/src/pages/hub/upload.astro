@@ -1,0 +1,308 @@
+---
+import Base from "../../layouts/Base.astro";
+import "../../styles/hub.css";
+---
+<Base
+  title="Upload a profile"
+  description="Share a Freedom Video Player profile on the FVP Hub."
+  path="/hub/upload"
+  noindex
+>
+  <section class="wrap hub-page">
+    <header class="page-head">
+      <p class="eyebrow"><a href="/hub">FVP Hub</a></p>
+      <h1>Upload a profile.</h1>
+      <p class="lede">Share a .free profile you made in FVP. Free during the launch period.</p>
+    </header>
+
+    <noscript><p class="noscript">This page needs JavaScript to upload.</p></noscript>
+    <p id="up-loading" class="status needs-js" role="status">Checking your sign-in…</p>
+
+    <div id="up-out" class="panel" hidden>
+      <h2>Sign in to upload.</h2>
+      <p>Uploading needs a free account.</p>
+      <div class="actions">
+        <a class="btn" id="up-login" href="/login?next=%2Fhub%2Fupload">Sign in</a>
+        <a class="link-arrow" id="up-signup" href="/signup?next=%2Fhub%2Fupload">Create an account</a>
+      </div>
+    </div>
+
+    <div id="up-in" class="hub-grid" hidden>
+      <div>
+        <form id="up-form" class="panel hub-form" novalidate aria-labelledby="up-h">
+          <h2 id="up-h" class="visually-hidden">Upload form</h2>
+          <p id="up-status" class="status" role="alert" hidden></p>
+
+          <div class="field">
+            <label for="up-file">Profile file (.free)</label>
+            <input id="up-file" type="file" accept=".free" aria-describedby="up-file-hint" />
+            <p class="hint" id="up-file-hint">
+              Read in your browser first, so you can check it. Nothing is sent until you press Upload.
+            </p>
+          </div>
+
+          <div id="up-preview" class="preview" hidden aria-live="polite">
+            <dl class="facts" id="up-facts"></dl>
+            <ul class="chips" id="up-cats" aria-label="Categories"></ul>
+          </div>
+
+          <fieldset id="up-movie" hidden>
+            <legend class="visually-hidden">Movie</legend>
+            <p class="hint" style="margin: 0 0 1rem">
+              Filled in from the profile. Correct them if they’re wrong or missing; the Hub files the profile
+              under this movie.
+            </p>
+            <div class="row-2">
+              <div class="field">
+                <label for="up-title">Movie title</label>
+                <input id="up-title" type="text" maxlength="300" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="up-year">Year <span class="optional">(optional)</span></label>
+                <input id="up-year" type="number" inputmode="numeric" min="1870" max="2100" step="1" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="up-imdb">IMDb id or link <span class="optional">(optional)</span></label>
+              <input id="up-imdb" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="tt0117500 or https://www.imdb.com/title/tt0117500/" aria-describedby="up-imdb-hint" />
+              <p class="hint" id="up-imdb-hint">Helps people find the right movie when titles clash.</p>
+            </div>
+
+            <div class="field">
+              <span class="label" id="up-captcha-label">Anti-robot check</span>
+              <altcha-widget
+                challenge="/api/captcha/challenge"
+                name="altcha"
+                configuration='{"hideFooter":true,"hideLogo":true}'
+                aria-labelledby="up-captcha-label"
+                aria-describedby="up-captcha-hint"
+              ></altcha-widget>
+              <p class="hint" id="up-captcha-hint">
+                Your browser solves a small puzzle to show it isn’t a bot. It runs on this site only.
+              </p>
+            </div>
+
+            <p class="terms-note">
+              Uploaded profiles are public on the Hub under your username, and may later be offered through a
+              paid site. Only upload profiles you made or may share. See the <a href="/terms">Terms</a>.
+            </p>
+
+            <div class="actions">
+              <button type="submit" class="btn">Upload</button>
+            </div>
+          </fieldset>
+        </form>
+      </div>
+
+      <aside class="hub-aside" aria-labelledby="about-h">
+        <h2 id="about-h">What happens to it</h2>
+        <ul class="trust">
+          <li>
+            <strong>Checked like FVP checks it.</strong>
+            <span>The Hub uses the player’s own code to make sure it’s a valid profile. A signed profile’s
+            signature must check out.</span>
+          </li>
+          <li>
+            <strong>Your copy stays private.</strong>
+            <span>Before storing it, the Hub removes your video’s file name and exact file size. It keeps the
+            length, format and picture fingerprints that let FVP match the profile to other copies.</span>
+          </li>
+          <li>
+            <strong>Public summary, not the times.</strong>
+            <span>The Hub page shows the profile’s name, categories, how much it cuts, MAPS tiers and Agenda
+            Notice. The snip times are only in the downloaded file.</span>
+          </li>
+          <li>
+            <strong>Updating it.</strong>
+            <span>Upload again with the same profile name for the same movie and it becomes version 2. Older
+            versions stay listed.</span>
+          </li>
+          <li>
+            <strong>Limits.</strong>
+            <span>3 uploads an hour and 10 a day per account. You can remove your uploads from your
+            <a href="/account">account page</a>.</span>
+          </li>
+        </ul>
+      </aside>
+    </div>
+  </section>
+</Base>
+
+<script>
+  import "altcha";
+  import { api, sharedMe, HubError, say, markInvalid, busy, h, fill, plural, fmtDuration, type Me } from "../../scripts/hub";
+
+  type AltchaWidget = HTMLElement & {
+    verify(): Promise<{ payload?: string | null } | null>;
+    reset(): void;
+  };
+
+  const MAX_BYTES = 768 * 1024;
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const form = $<HTMLFormElement>("up-form");
+  const status = $("up-status");
+  const fileInput = $<HTMLInputElement>("up-file");
+  const title = $<HTMLInputElement>("up-title");
+  const year = $<HTMLInputElement>("up-year");
+  const imdb = $<HTMLInputElement>("up-imdb");
+  const widget = form.querySelector("altcha-widget") as AltchaWidget | null;
+
+  let freeText: string | null = null;
+  let captcha: string | null = null;
+  widget?.addEventListener("statechange", (ev) => {
+    const d = (ev as CustomEvent<{ state?: string; payload?: string | null }>).detail;
+    captcha = d?.state === "verified" && d.payload ? d.payload : null;
+  });
+
+  function show(which: "loading" | "out" | "in") {
+    $("up-loading").hidden = which !== "loading";
+    $("up-out").hidden = which !== "out";
+    $("up-in").hidden = which !== "in";
+  }
+
+  sharedMe().then(
+    (me: Me | null) => show(me ? "in" : "out"),
+    () => show("out"),
+  );
+
+  function fail(field: HTMLElement | null, message: string) {
+    say(status, message, "error");
+    markInvalid(form, field);
+  }
+
+  function resetPreview() {
+    freeText = null;
+    $("up-preview").hidden = true;
+    $("up-movie").hidden = true;
+  }
+
+  function fact(label: string, value: string) {
+    return h("div", {}, h("dt", {}, label), h("dd", {}, value));
+  }
+
+  /** A light client-side read for the preview. The Hub does the real checks. */
+  function preview(text: string): boolean {
+    let f: any;
+    try {
+      f = JSON.parse(text);
+    } catch {
+      fail(fileInput, "That file isn’t a valid FVP profile (.free). Save it again from FVP and retry.");
+      return false;
+    }
+    const meta = f?.payload?.metadata;
+    const snips: any[] = Array.isArray(f?.payload?.snips) ? f.payload.snips : [];
+    if (!meta || typeof meta.name !== "string" || !Array.isArray(f?.payload?.snips)) {
+      fail(fileInput, "That file isn’t a valid FVP profile (.free). Save it again from FVP and retry.");
+      return false;
+    }
+    const cats = new Map<string, number>();
+    let affected = 0;
+    for (const s of snips) {
+      const names: string[] = Array.isArray(s?.categories) && s.categories.length ? s.categories : ["uncategorized"];
+      for (const n of new Set(names.map((c) => String(c).trim().toLowerCase()).filter(Boolean))) cats.set(n, (cats.get(n) ?? 0) + 1);
+      if (typeof s?.start_ms === "number" && typeof s?.end_ms === "number") affected += Math.max(0, s.end_ms - s.start_ms);
+    }
+    const fp = f?.payload?.fingerprint ?? {};
+    fill(
+      $("up-facts"),
+      fact("Profile", meta.name.trim() || "(no name)"),
+      fact("Movie", meta.movie_title ? `${meta.movie_title}${meta.movie_year ? ` (${meta.movie_year})` : ""}` : "Not set in the profile"),
+      fact("Snips", `${snips.length.toLocaleString()} (about ${fmtDuration(affected)} in all)`),
+      fact("Signed", f.signature ? "Yes (the Hub will check the signature)" : "No"),
+      fp.filename ? fact("Removed", `Your file name “${fp.filename}” and file size`) : null,
+    );
+    fill(
+      $("up-cats"),
+      ...[...cats.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 12)
+        .map(([n, c]) => h("li", { class: "chip", title: plural(c, "snip") }, `${n} · ${c}`)),
+    );
+    title.value = typeof meta.movie_title === "string" ? meta.movie_title : "";
+    year.value = typeof meta.movie_year === "number" ? String(meta.movie_year) : "";
+    const id = typeof meta.imdb_id === "string" && meta.imdb_id ? meta.imdb_id : "";
+    imdb.value = id || (typeof meta.imdb_url === "string" ? (meta.imdb_url.match(/tt\d{7,9}/)?.[0] ?? "") : "");
+    $("up-preview").hidden = false;
+    $("up-movie").hidden = false;
+    return true;
+  }
+
+  fileInput.addEventListener("change", () => {
+    say(status, "");
+    markInvalid(form, null);
+    resetPreview();
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".free")) return fail(fileInput, "Choose a .free profile file.");
+    if (file.size > MAX_BYTES) return fail(fileInput, `That profile is too large for the Hub (max ${MAX_BYTES / 1024} KB).`);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === "string" ? reader.result : "";
+      if (preview(text)) freeText = text;
+    };
+    reader.onerror = () => fail(fileInput, "Couldn’t read that file. Please try again.");
+    reader.readAsText(file);
+  });
+
+  const FIELD_FOR: Record<string, HTMLElement> = {
+    invalid_profile: fileInput,
+    tampered: fileInput,
+    text_not_allowed: fileInput,
+    payload_too_large: fileInput,
+    duplicate: fileInput,
+    title_required: title,
+    invalid_title: title,
+    invalid_year: year,
+    invalid_imdb_id: imdb,
+  };
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    say(status, "");
+    markInvalid(form, null);
+    if (!freeText) return fail(fileInput, "Choose a .free profile file to upload.");
+    if (!title.value.trim()) return fail(title, "Which movie is this profile for? Enter the movie title.");
+    const y = year.value.trim();
+    if (y && !/^\d{4}$/.test(y)) return fail(year, "The year should be four digits, like 1999.");
+
+    busy(form, true);
+    try {
+      if (!captcha && widget) {
+        say(status, "Running the anti-robot check…", "info");
+        const r = await widget.verify();
+        captcha = r?.payload ?? captcha;
+      }
+      if (!captcha) {
+        fail(null, "The anti-robot check didn’t finish. Please run it again.");
+        return;
+      }
+      say(status, "Uploading…", "info");
+      const r = await api<{ id: number }>("/api/profiles", {
+        free: freeText,
+        title: title.value.trim(),
+        year: y ? Number(y) : null,
+        imdb_id: imdb.value.trim() || null,
+        altcha: captcha,
+      });
+      say(status, "Uploaded. Taking you to its page…", "ok");
+      location.assign(`/hub/profile?id=${r.id}`);
+    } catch (err) {
+      busy(form, false);
+      const e = err instanceof HubError ? err : new HubError("unknown", "Something went wrong. Please try again.", 0);
+      if (e.status === 401) {
+        show("out");
+        return;
+      }
+      fail(FIELD_FOR[e.code] ?? null, e.message);
+      const existing = e.data["profile_id"];
+      if (e.code === "duplicate" && typeof existing === "number") {
+        status.append(" ", h("a", { href: `/hub/profile?id=${existing}` }, "See it on the Hub"), ".");
+      }
+      // A captcha solution is single-use: get a fresh one for the next try.
+      captcha = null;
+      widget?.reset();
+    } finally {
+      busy(form, false);
+    }
+  });
+</script>

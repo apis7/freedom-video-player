@@ -44,7 +44,7 @@ impl From<&UserRow> for Me {
     }
 }
 
-fn with_cookie(mut res: Response, set_cookie: Option<String>) -> Response {
+pub fn with_cookie(mut res: Response, set_cookie: Option<String>) -> Response {
     if let Some(c) = set_cookie.and_then(|c| HeaderValue::from_str(&c).ok()) {
         res.headers_mut().append(header::SET_COOKIE, c);
     }
@@ -352,8 +352,12 @@ pub async fn delete_account(
         return Err(ApiError::bad_request("confirm_required", "Type DELETE (in capitals) to confirm."));
     }
     confirm_current_password(&st, peer, &headers, &session.user, &req.current_password).await?;
+    // Their profiles (and download records) go with the account (ON DELETE CASCADE);
+    // note the stored files first so the ones nobody else uses can be deleted after.
+    let shas = crate::db_hub::user_file_shas(&st.db, session.user.id).await?;
     db::delete_user(&st.db, session.user.id).await?;
-    tracing::info!(user_id = session.user.id, "account deleted");
+    crate::hub_routes::drop_files_if_unused(&st, &shas).await;
+    tracing::info!(user_id = session.user.id, profiles = shas.len(), "account deleted");
     Ok(with_cookie(ok(), Some(cookie::clear(st.cfg.cookie_secure))))
 }
 

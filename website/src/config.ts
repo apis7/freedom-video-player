@@ -18,7 +18,7 @@ export const ALL_RELEASES_URL = `${REPO_URL}/releases`;
 export const SITE_NAME = "Freedom Video Player";
 export const TAGLINE = "Freedom Video Player. Helping you hit the ‘skip’ button.";
 /** "Last updated" on /privacy and /terms. */
-export const LEGAL_UPDATED = "3 December 2026";
+export const LEGAL_UPDATED = "4 December 2026";
 /** "Last updated" on /dmca (unchanged since the first version). */
 export const DMCA_UPDATED = "2 December 2026";
 export const FILM_CREDIT = "Sprite Fright © Blender Foundation | studio.blender.org — CC BY 4.0";

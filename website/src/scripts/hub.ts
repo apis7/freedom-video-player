@@ -81,31 +81,30 @@ export function say(el: HTMLElement | null, text: string, kind: "error" | "ok" |
 /**
  * Mark one field invalid (or clear all with `null`), and focus it.
  *
- * The form's status box (role="alert") sits at the top of the form and may be
- * off-screen by the time the field is focused, so the same message is also
- * shown right under the field (aria-hidden: the alert has already announced it).
- * With no field, the status box itself is scrolled into view.
+ * A field's error is shown once, right under the field (in its own role="alert"),
+ * instead of in the form's status box at the top. With no field, the status box
+ * keeps the message and is scrolled into view.
  */
 export function markInvalid(form: HTMLFormElement, field: HTMLElement | null) {
   form.querySelectorAll("[aria-invalid]").forEach((el) => el.removeAttribute("aria-invalid"));
   form.querySelectorAll(".field-error").forEach((el) => el.remove());
   const status = form.querySelector<HTMLElement>(".status[role='alert']");
-  // Shown again in full whenever it isn't paired with a field (see below).
-  status?.classList.remove("visually-hidden");
   const message = status && !status.hidden && status.dataset.kind === "error" ? status.textContent ?? "" : "";
   if (field) {
     field.setAttribute("aria-invalid", "true");
     if (message && status) {
-      // One visible copy only: the message under the field. The alert box stays
-      // in the page, visually hidden, so screen readers still announce it.
-      status.classList.add("visually-hidden");
+      // Shown once only: the top alert is cleared and the message moves under
+      // the field, in its own alert so screen readers still announce it.
+      status.textContent = "";
+      status.hidden = true;
       const note = document.createElement("p");
       note.className = "field-error";
-      note.setAttribute("aria-hidden", "true");
-      note.textContent = message;
+      note.setAttribute("role", "alert");
       const box = field.closest(".field");
       if (box) box.append(note);
       else field.insertAdjacentElement("afterend", note);
+      // Fill it after it is in the page, so the alert is reliably announced.
+      requestAnimationFrame(() => (note.textContent = message));
     }
     field.focus({ preventScroll: true });
     field.closest(".field")?.scrollIntoView({ block: "nearest" });
@@ -407,9 +406,9 @@ export function movieCard(m: MovieSummary): HTMLElement {
   return h(
     "article",
     { class: "pcard mcard" },
-    h("p", { class: "pcard-movie" }, "Movie"),
+    h("p", { class: "pcard-movie" }, m.year ? `Movie · ${m.year}` : "Movie"),
     h("h3", { class: "pcard-name" }, h("a", { href: `/hub/movie?id=${m.id}` }, m.title)),
-    h("p", { class: "pcard-by" }, [m.year ? String(m.year) : null, m.imdb_id ? `IMDb ${m.imdb_id}` : null].filter(Boolean).join(" · ") || " "),
+    m.imdb_id ? h("p", { class: "pcard-by" }, `IMDb ${m.imdb_id}`) : null,
     h(
       "dl",
       { class: "pcard-stats" },

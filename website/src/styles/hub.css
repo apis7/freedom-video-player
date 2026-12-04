@@ -730,3 +730,19 @@ html:not(.js) .needs-js { display: none; }
   .hub-search .field:first-child { grid-column: 1 / -1; }
   .hub-search .btn { grid-column: auto; }
 }
+
+/* /hub on phones and tablets: intro → search → results/shelf, then the call-out. */
+@media (max-width: 860px) {
+  .hub-page:has(> .hub-top) { display: flex; flex-direction: column; }
+  .hub-page > .hub-top { display: contents; }
+  .hub-page > .hub-top > .page-head { padding-bottom: 1.25rem; }
+  .hub-page > .hub-top > .hub-callout { order: 10; margin-top: clamp(2rem, 6vw, 2.5rem); }
+}
+@media (max-width: 600px) {
+  .hub-page > .hub-top > .page-head { padding-top: 1.5rem; }
+  .hub-page > .hub-top > .page-head h1 { margin-bottom: 0.3em; }
+  .hub-page > .hub-top > .page-head .lede { font-size: var(--step-0); }
+  .hub-top .hub-free { font-size: 0.95rem; margin-top: 0.75rem; }
+  .hub-page .section-h { margin-top: 1.75rem; }
+  .toolbar:has(.hub-search) { padding: 0.8rem; }
+}

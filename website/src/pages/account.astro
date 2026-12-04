@@ -90,7 +90,7 @@ import "../styles/hub.css";
         <section class="panel" aria-labelledby="my-h">
           <h2 id="my-h">My profiles</h2>
           <p>Profiles you uploaded to the <a href="/hub">Hub</a>. Everyone can see them.</p>
-          <p id="my-status" class="status" role="status" hidden></p>
+          <p id="my-status" class="status" role="status" tabindex="-1" hidden></p>
           <ul id="my-list" class="my-list"></ul>
           <p class="hint my-note" id="my-note" hidden>Your own downloads aren’t counted.</p>
           <a class="btn btn--ghost" href="/hub/upload">Upload a profile</a>
@@ -265,7 +265,12 @@ import "../styles/hub.css";
       try {
         await api(`/api/profiles/${p.id}/delete`, {});
         say(myStatus, `Removed “${p.name}” (version ${p.version}).`, "ok");
+        // Keep the keyboard user's place: the next (or previous) row's Remove, else the status.
+        const neighbour = (li.nextElementSibling ?? li.previousElementSibling) as HTMLElement | null;
         li.remove();
+        const nextBtn = neighbour?.querySelector<HTMLButtonElement>("button:not([hidden])");
+        if (nextBtn) nextBtn.focus();
+        else myStatus.focus();
         if (!myList.childElementCount) {
           say(myStatus, `Removed “${p.name}”. You have no profiles on the Hub now.`, "ok");
           $("my-note").hidden = true;

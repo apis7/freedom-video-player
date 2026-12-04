@@ -267,7 +267,8 @@ html:not(.js) .needs-js { display: none; }
   border-top: 1px solid var(--border);
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem 1rem;
+  align-items: baseline;
+  gap: 0.35rem 0.6rem;
   font-family: var(--font-mono);
   font-size: 0.8rem;
   letter-spacing: 0.06em;
@@ -275,7 +276,18 @@ html:not(.js) .needs-js { display: none; }
   color: var(--muted);
   max-width: none;
 }
-.store b { color: var(--text); font-weight: 400; }
+.store ul { list-style: none; margin: 0; padding: 0; display: contents; }
+/* Each item wraps as a whole unit; the separator belongs to the item. */
+/* Each item is a small chip that wraps as a whole unit — no separators to orphan. */
+.hub-page .store li {
+  margin: 0;
+  padding: 0.15rem 0.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+}
 
 .trust { list-style: none; margin: 0 0 1.5rem; padding: 0; display: grid; gap: 1rem; }
 .hub-aside .trust li { margin: 0; padding-left: 2.4rem; position: relative; }
@@ -311,4 +323,12 @@ html:not(.js) .needs-js { display: none; }
 }
 .danger-zone .panel { max-width: 46rem; }
 .panel .store { margin-bottom: 0.6rem; }
+/* Programmatic focus target (signed-out heading): focus for screen readers, no ring. */
+.hub-page [tabindex="-1"]:focus:not(:focus-visible),
+#acct-out-h:focus { outline: none; }
+/* Signed-in /account: one calm column, same width as the danger zone. */
+.acct-stack { max-width: 46rem; }
+.acct-stack .panel + .panel { margin-top: clamp(1.5rem, 3vw, 2rem); }
 .panel .store + .hint { margin: 0 0 1.4rem; }
+.acct-stack > div + div { margin-top: clamp(1.5rem, 3vw, 2rem); }
+.facts + .store { border-top: 0; padding-top: 0; }

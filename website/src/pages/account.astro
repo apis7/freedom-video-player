@@ -38,7 +38,7 @@ import "../styles/hub.css";
     </div>
 
     <div id="acct-in" hidden>
-    <div class="hub-grid">
+    <div class="acct-stack">
       <div>
         <section class="panel" aria-labelledby="sum-h">
           <h2 id="sum-h">Account</h2>
@@ -47,9 +47,7 @@ import "../styles/hub.css";
             <div><dt>Email</dt><dd id="acct-email"></dd></div>
             <div><dt>Since</dt><dd id="acct-created"></dd></div>
           </dl>
-          <p class="store">
-            <span>We keep:</span> <b>username</b> · <b>your password only as a one-way hash</b> · <b>email, if you add one</b>
-          </p>
+          <div class="store"><span class="store-label" id="keep-acct">We keep:</span><ul aria-labelledby="keep-acct"><li>username</li><li>password: one-way hash only</li><li>email, if you add one</li></ul></div>
           <p class="hint">A sign-in lasts 30 days on each device. No analytics or advertising cookies.</p>
           <p id="signout-status" class="status" role="alert" hidden></p>
           <button type="button" class="btn btn--ghost" id="signout">Sign out</button>
@@ -62,7 +60,7 @@ import "../styles/hub.css";
           <form id="em-form" class="hub-form" novalidate>
             <p id="em-status" class="status" role="alert" hidden></p>
             <div class="field">
-              <label for="em-email">Email <span class="optional">(optional)</span></label>
+              <label for="em-email">Email address</label>
               <input id="em-email" type="email" maxlength="254" autocomplete="email" autocapitalize="off" spellcheck="false" />
             </div>
             <div class="field ack" id="em-ack-wrap" hidden>

@@ -14,7 +14,7 @@ import "../styles/hub.css";
       <h1>Sign in.</h1>
     </header>
 
-    <div class="hub-grid">
+    <div class="hub-narrow">
       <div>
         <noscript><p class="noscript">This page needs JavaScript to sign in.</p></noscript>
         <form id="login-form" class="panel hub-form needs-js" novalidate aria-labelledby="login-h">
@@ -46,16 +46,10 @@ import "../styles/hub.css";
         </form>
       </div>
 
-      <aside class="hub-aside" aria-labelledby="forgot-h">
-        <h2 id="forgot-h">Forgot your password?</h2>
-        <p>
-          Password reset isn’t available yet. Accounts made without an email can never be reset, by FVP or
-          anyone.
-        </p>
-        <p class="muted">
-          Too many wrong tries pause sign-in for a few minutes, to stop password guessing.
-        </p>
-      </aside>
+      <p class="after-form">
+        Forgot your password? Password reset isn’t available yet, and accounts made without an email can
+        never be reset, by FVP or anyone. Too many wrong tries pause sign-in for a few minutes.
+      </p>
     </div>
   </section>
 </Base>

@@ -76,12 +76,34 @@ export function say(el: HTMLElement | null, text: string, kind: "error" | "ok" |
   el.hidden = text === "";
 }
 
-/** Mark one field invalid (or clear all with `null`), and focus it. */
+/**
+ * Mark one field invalid (or clear all with `null`), and focus it.
+ *
+ * The form's status box (role="alert") sits at the top of the form and may be
+ * off-screen by the time the field is focused, so the same message is also
+ * shown right under the field (aria-hidden: the alert has already announced it).
+ * With no field, the status box itself is scrolled into view.
+ */
 export function markInvalid(form: HTMLFormElement, field: HTMLElement | null) {
   form.querySelectorAll("[aria-invalid]").forEach((el) => el.removeAttribute("aria-invalid"));
+  form.querySelectorAll(".field-error").forEach((el) => el.remove());
+  const status = form.querySelector<HTMLElement>(".status[role='alert']");
+  const message = status && !status.hidden && status.dataset.kind === "error" ? status.textContent ?? "" : "";
   if (field) {
     field.setAttribute("aria-invalid", "true");
-    field.focus();
+    if (message) {
+      const note = document.createElement("p");
+      note.className = "field-error";
+      note.setAttribute("aria-hidden", "true");
+      note.textContent = message;
+      const box = field.closest(".field");
+      if (box) box.append(note);
+      else field.insertAdjacentElement("afterend", note);
+    }
+    field.focus({ preventScroll: true });
+    field.closest(".field")?.scrollIntoView({ block: "nearest" });
+  } else if (message && status) {
+    status.scrollIntoView({ block: "nearest" });
   }
 }
 

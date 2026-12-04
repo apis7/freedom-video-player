@@ -74,6 +74,7 @@ import "../styles/hub.css";
             <altcha-widget
               challenge="/api/captcha/challenge"
               name="altcha"
+              configuration='{"hideFooter":true,"hideLogo":true}'
               aria-labelledby="su-captcha-label"
               aria-describedby="su-captcha-hint"
             ></altcha-widget>
@@ -91,20 +92,30 @@ import "../styles/hub.css";
       </div>
 
       <aside class="hub-aside" aria-labelledby="about-h">
-        <h2 id="about-h">About the Hub</h2>
-        <p>
-          The Hub is where people who use Freedom Video Player will share their profiles. It is
-          <strong>free at launch</strong>. A small, fair charge will come later to support the site.
+        <h2 id="about-h">Before you sign up</h2>
+        <ul class="trust">
+          <li>
+            <strong>Free at launch.</strong>
+            <span>The Hub is where people who use Freedom Video Player will share their profiles.</span>
+          </li>
+          <li>
+            <strong>Profiles aren’t on the Hub yet.</strong>
+            <span>An account made now keeps your username ready for when they arrive.</span>
+          </li>
+          <li>
+            <strong>Email is optional.</strong>
+            <span>Without one, a lost password can’t be reset.</span>
+          </li>
+          <li>
+            <strong>The player never needs an account.</strong>
+            <span>Nor does the <a href="/download">download</a>.</span>
+          </li>
+        </ul>
+        <p class="store">
+          <span>We keep:</span> <b>username</b> · <b>your password only as a one-way hash</b> · <b>email, if you add one</b>
         </p>
-        <p>
-          Profiles aren’t on the Hub yet. An account made now keeps your username ready for when they arrive.
-        </p>
-        <p>
-          The player itself, and the <a href="/download">download</a>, never need an account.
-        </p>
-        <p class="muted">
-          What an account stores, and what it doesn’t: see <a href="/privacy">Privacy</a> and
-          <a href="/terms">Terms</a>.
+        <p class="muted after-form">
+          More in <a href="/privacy">Privacy</a> and <a href="/terms">Terms</a>.
         </p>
       </aside>
     </div>

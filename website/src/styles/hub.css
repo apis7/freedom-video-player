@@ -3,6 +3,13 @@
 .hub-page {
   padding-bottom: clamp(4rem, 9vw, 7rem);
 }
+/* `hidden` must always win: several containers here set their own display
+   (e.g. .hub-grid is a grid), which would otherwise show — and make tabbable —
+   content the script has hidden. */
+.hub-page [hidden] { display: none !important; }
+/* Top-level state boxes on /account stack with breathing room. */
+.hub-page > .panel,
+.hub-page > .status { margin-bottom: clamp(1.5rem, 3vw, 2rem); }
 .hub-page .page-head { padding-bottom: clamp(1.5rem, 3vw, 2.25rem); }
 .hub-page .page-head .lede { margin-bottom: 0; }
 
@@ -32,7 +39,7 @@
 .panel--danger { border-top-color: var(--red); }
 .panel + .panel { margin-top: clamp(1.5rem, 3vw, 2rem); }
 
-.hub-aside h2 { font-size: var(--step-2); }
+.hub-aside h2 { font-size: var(--step-1); font-variation-settings: "opsz" 28; }
 .hub-aside p, .hub-aside li { color: var(--text); }
 .hub-aside ul { padding-left: 1.2em; margin: 0 0 1.2em; }
 .hub-aside li { margin-bottom: 0.45em; }
@@ -125,7 +132,55 @@
 }
 .ack label { color: var(--white); }
 
-altcha-widget { display: block; max-width: 100%; }
+/* ---- ALTCHA anti-robot widget, restyled to match the inputs ---- */
+altcha-widget {
+  display: block;
+  max-width: 100%;
+  --altcha-max-width: 100%;
+  --altcha-padding: 0.8rem 0.85rem;
+  --altcha-border-width: 1px;
+  --altcha-border-radius: var(--radius);
+  --altcha-border-color: var(--border-strong);
+  --altcha-color-base: var(--bg);
+  --altcha-color-base-content: var(--white);
+  --altcha-color-neutral: var(--border-strong);
+  --altcha-color-neutral-content: var(--text);
+  --altcha-color-primary: var(--accent);
+  --altcha-color-primary-content: #0b0c0f;
+  --altcha-color-success: var(--accent);
+  --altcha-color-success-content: #0b0c0f;
+  --altcha-color-error: var(--red);
+  --altcha-color-error-content: var(--white);
+  --altcha-input-background-color: var(--surface);
+  --altcha-input-border-radius: 4px;
+  --altcha-checkbox-size: 1.3rem;
+  --altcha-checkbox-border-width: 2px;
+  --altcha-checkbox-border-color: var(--muted-app);
+  --altcha-checkbox-border-radius: 4px;
+  --altcha-checkbox-outline: 3px solid var(--accent-hi);
+  --altcha-checkbox-outline-color: var(--accent-hi);
+  --altcha-checkbox-outline-offset: 3px;
+  --altcha-checkbox-native-accent-color: var(--accent);
+  --altcha-spinner-color: var(--accent-hi);
+  --altcha-shadow: none;
+}
+altcha-widget .altcha-main { transition: border-color 0.15s; }
+altcha-widget .altcha-main:hover { border-color: var(--muted-app); }
+altcha-widget .altcha-checkbox-wrap { gap: 0.75rem; }
+altcha-widget .altcha label { color: var(--text); font-size: 1rem; cursor: pointer; }
+/* No third-party branding or links: hidden (the configuration attribute also turns them off). */
+altcha-widget .altcha-footer,
+altcha-widget .altcha-logo { display: none !important; }
+
+/* Inline copy of a validation message, under the field it belongs to. */
+.field-error {
+  margin: 0.45rem 0 0;
+  padding-left: 0.6rem;
+  border-left: 3px solid var(--red);
+  color: #ffb3b3;
+  font-size: 0.95rem;
+  max-width: none;
+}
 
 /* ---- buttons ---- */
 .hub-form .btn,
@@ -137,10 +192,16 @@ altcha-widget { display: block; max-width: 100%; }
   transform: none;
   box-shadow: none;
 }
-.btn--danger { --b: var(--red); color: var(--white); }
-.btn--danger:hover {
-  background: #e65050;
-  border-color: #e65050;
+/* The one destructive action: outlined in red, filled only on hover/focus. */
+.btn--danger {
+  --b: var(--red);
+  background: transparent;
+  color: #ff9a9a;
+}
+.btn--danger:hover,
+.btn--danger:focus-visible {
+  background: var(--red);
+  border-color: var(--red);
   color: var(--white);
   box-shadow: 0 10px 30px -12px rgba(216, 58, 58, 0.7);
 }
@@ -198,3 +259,56 @@ altcha-widget { display: block; max-width: 100%; }
 
 /* The forms need JavaScript; without it, show the <noscript> note instead. */
 html:not(.js) .needs-js { display: none; }
+
+/* ---- "what we store" strip and trust list (signup aside, account page) ---- */
+.store {
+  margin: 0;
+  padding: 0.8rem 0 0;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  max-width: none;
+}
+.store b { color: var(--text); font-weight: 400; }
+
+.trust { list-style: none; margin: 0 0 1.5rem; padding: 0; display: grid; gap: 1rem; }
+.hub-aside .trust li { margin: 0; padding-left: 2.4rem; position: relative; }
+.trust li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.75em;
+  width: 1.6rem;
+  height: 2px;
+  background: linear-gradient(90deg, var(--red) 0 33%, var(--white) 33% 66%, var(--accent) 66%);
+}
+.trust strong { display: block; color: var(--white); }
+.trust span { color: var(--muted); font-size: 0.98rem; }
+
+/* ---- /login: one compact centred column ---- */
+.hub-narrow { max-width: 32rem; }
+.after-form { margin: 1.1rem 0 0; color: var(--muted); font-size: 0.98rem; }
+
+/* ---- /account: danger zone sits below everything else ---- */
+.danger-zone {
+  margin-top: clamp(2.5rem, 5vw, 3.5rem);
+  padding-top: clamp(1.5rem, 3vw, 2rem);
+  border-top: 1px solid rgba(216, 58, 58, 0.45);
+}
+.danger-zone .zone-label {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #ff9a9a;
+  margin: 0 0 1rem;
+}
+.danger-zone .panel { max-width: 46rem; }
+.panel .store { margin-bottom: 0.6rem; }
+.panel .store + .hint { margin: 0 0 1.4rem; }

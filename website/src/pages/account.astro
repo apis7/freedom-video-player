@@ -37,7 +37,8 @@ import "../styles/hub.css";
       </div>
     </div>
 
-    <div id="acct-in" class="hub-grid" hidden>
+    <div id="acct-in" hidden>
+    <div class="hub-grid">
       <div>
         <section class="panel" aria-labelledby="sum-h">
           <h2 id="sum-h">Account</h2>
@@ -46,37 +47,14 @@ import "../styles/hub.css";
             <div><dt>Email</dt><dd id="acct-email"></dd></div>
             <div><dt>Since</dt><dd id="acct-created"></dd></div>
           </dl>
+          <p class="store">
+            <span>We keep:</span> <b>username</b> · <b>your password only as a one-way hash</b> · <b>email, if you add one</b>
+          </p>
+          <p class="hint">A sign-in lasts 30 days on each device. No analytics or advertising cookies.</p>
           <p id="signout-status" class="status" role="alert" hidden></p>
           <button type="button" class="btn btn--ghost" id="signout">Sign out</button>
         </section>
 
-        <section class="panel" aria-labelledby="pw-h">
-          <h2 id="pw-h">Change password</h2>
-          <p>Signs out your other devices. This one stays signed in.</p>
-          <form id="pw-form" class="hub-form" novalidate>
-            <p id="pw-status" class="status" role="alert" hidden></p>
-            <div class="field">
-              <label for="pw-current">Current password</label>
-              <div class="pw">
-                <input id="pw-current" type="password" required maxlength="128" autocomplete="current-password" />
-                <button type="button" class="pw-toggle" data-toggle-password="pw-current" aria-controls="pw-current" hidden>
-                  <span data-label>Show</span><span class="visually-hidden"> password</span>
-                </button>
-              </div>
-            </div>
-            <div class="field">
-              <label for="pw-new">New password</label>
-              <div class="pw">
-                <input id="pw-new" type="password" required minlength="10" maxlength="128" autocomplete="new-password" aria-describedby="pw-new-hint" />
-                <button type="button" class="pw-toggle" data-toggle-password="pw-new" aria-controls="pw-new" hidden>
-                  <span data-label>Show</span><span class="visually-hidden"> password</span>
-                </button>
-              </div>
-              <p class="hint" id="pw-new-hint">At least 10 characters, and not the same as your username.</p>
-            </div>
-            <button type="submit" class="btn">Change password</button>
-          </form>
-        </section>
 
         <section class="panel" aria-labelledby="em-h">
           <h2 id="em-h">Email</h2>
@@ -111,31 +89,63 @@ import "../styles/hub.css";
       </div>
 
       <div>
-        <section class="panel panel--danger" aria-labelledby="del-h">
-          <h2 id="del-h">Delete account</h2>
-          <p>
-            This deletes your account and everything stored with it, straight away. It can’t be undone, and
-            the username becomes free for anyone to take.
-          </p>
-          <form id="del-form" class="hub-form" novalidate>
-            <p id="del-status" class="status" role="alert" hidden></p>
+        <section class="panel" aria-labelledby="pw-h">
+          <h2 id="pw-h">Change password</h2>
+          <p>Signs out your other devices. This one stays signed in.</p>
+          <form id="pw-form" class="hub-form" novalidate>
+            <p id="pw-status" class="status" role="alert" hidden></p>
             <div class="field">
-              <label for="del-current">Current password</label>
+              <label for="pw-current">Current password</label>
               <div class="pw">
-                <input id="del-current" type="password" required maxlength="128" autocomplete="current-password" />
-                <button type="button" class="pw-toggle" data-toggle-password="del-current" aria-controls="del-current" hidden>
+                <input id="pw-current" type="password" required maxlength="128" autocomplete="current-password" />
+                <button type="button" class="pw-toggle" data-toggle-password="pw-current" aria-controls="pw-current" hidden>
                   <span data-label>Show</span><span class="visually-hidden"> password</span>
                 </button>
               </div>
             </div>
             <div class="field">
-              <label for="del-confirm">Type <code>DELETE</code> to confirm</label>
-              <input id="del-confirm" type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false" />
+              <label for="pw-new">New password</label>
+              <div class="pw">
+                <input id="pw-new" type="password" required minlength="10" maxlength="128" autocomplete="new-password" aria-describedby="pw-new-hint" />
+                <button type="button" class="pw-toggle" data-toggle-password="pw-new" aria-controls="pw-new" hidden>
+                  <span data-label>Show</span><span class="visually-hidden"> password</span>
+                </button>
+              </div>
+              <p class="hint" id="pw-new-hint">At least 10 characters, and not the same as your username.</p>
             </div>
-            <button type="submit" class="btn btn--danger">Delete my account</button>
+            <button type="submit" class="btn">Change password</button>
           </form>
         </section>
       </div>
+    </div>
+
+    <div class="danger-zone">
+      <p class="zone-label" aria-hidden="true">Danger zone</p>
+      <section class="panel panel--danger" aria-labelledby="del-h">
+        <h2 id="del-h">Delete account</h2>
+        <p>
+          This deletes your account and its data straight away: your username, your password hash and your
+          email, if you added one. It can’t be undone.
+        </p>
+        <form id="del-form" class="hub-form" novalidate>
+          <p id="del-status" class="status" role="alert" hidden></p>
+          <div class="field">
+            <label for="del-current">Current password</label>
+            <div class="pw">
+              <input id="del-current" type="password" required maxlength="128" autocomplete="current-password" />
+              <button type="button" class="pw-toggle" data-toggle-password="del-current" aria-controls="del-current" hidden>
+                <span data-label>Show</span><span class="visually-hidden"> password</span>
+              </button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="del-confirm">Type <code>DELETE</code> to confirm</label>
+            <input id="del-confirm" type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false" />
+          </div>
+          <button type="submit" class="btn btn--danger">Delete my account</button>
+        </form>
+      </section>
+    </div>
     </div>
   </section>
 </Base>
@@ -196,7 +206,7 @@ import "../styles/hub.css";
     try {
       const m = await getMe();
       if (m) render(m);
-      else signedOut(undefined, undefined, false);
+      else signedOut();
     } catch (e) {
       $("acct-error-msg").textContent =
         e instanceof HubError ? e.message : "Something went wrong. Please try again.";

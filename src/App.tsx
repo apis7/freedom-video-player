@@ -8,6 +8,7 @@ import { CheatsheetOverlay } from "./components/CheatsheetOverlay";
 import { HotkeyTourHost } from "./components/HotkeyTour";
 import { ToastOverlay } from "./components/Toast";
 import { DialogHost } from "./components/DialogHost";
+import { SubtitleReviewModal } from "./components/SubtitleReviewModal";
 import { BulkProgressBar } from "./components/BulkProgressBar";
 import { FullscreenTransitionIndicator } from "./components/FullscreenTransitionIndicator";
 import { LoadTimeoutModal } from "./components/LoadTimeoutModal";
@@ -28,6 +29,7 @@ import { useLibraryMetadataPrefill } from "./hooks/useLibraryMetadataPrefill";
 import { useAudioReplaceOverlay } from "./hooks/useAudioReplaceOverlay";
 import { useAudioReplaceEngine } from "./hooks/useAudioReplaceEngine";
 import { useSkipXfade } from "./hooks/useSkipXfade";
+import { useCleanSubtitles } from "./hooks/useCleanSubtitles";
 import { useDimensionsProbe } from "./hooks/useDimensionsProbe";
 import { useFileDropTarget } from "./hooks/useFileDropTarget";
 import { useWindowStatePersist } from "./hooks/useWindowStatePersist";
@@ -59,6 +61,7 @@ export function App() {
   useAudioReplaceOverlay();
   useAudioReplaceEngine();
   useSkipXfade();
+  useCleanSubtitles();
   useAutosaveDraft();
   useLibraryMetadataPrefill();
   useFileDropTarget();
@@ -258,6 +261,7 @@ export function App() {
       <HotkeyTourHost />
       <ToastOverlay />
       <DialogHost />
+      <SubtitleReviewModal />
       <BulkProgressBar />
       <FullscreenTransitionIndicator />
       <LoadTimeoutModal />

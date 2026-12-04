@@ -264,6 +264,9 @@ export async function openVideoPath(
     imdbRating: null,
     imdbId: null,
     agendaNotice: null,
+    subtitleAllows: [],
+    cleanSubsMasked: 0,
+    cleanSubsFlags: [],
     agendaPlaying: false,
     // Reset save tracking for the new file. Tracker will recompute on the
     // first state change after this clear; empty + no saved-snapshot = clean.
@@ -490,6 +493,7 @@ function applyDraft(
     imdbRating: meta?.imdb_rating ?? null,
     imdbId: meta?.imdb_id ?? null,
     agendaNotice: meta?.agenda_notice ?? null,
+    subtitleAllows: draft.freeFile?.payload.subtitle_allows ?? [],
     selectedSnipId: null,
     selectedSnipIds: [],
     past: [],

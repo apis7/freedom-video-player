@@ -471,6 +471,8 @@ pub fn run() {
             commands::playback::clear_audio_overlay,
             commands::autosnip::parse_subtitle_file,
             commands::autosnip::write_subtitle_file,
+            commands::autosnip::clean_subtitle_terms,
+            commands::autosnip::clean_subtitle_path,
             commands::autosnip::trash_subtitle_file,
             commands::autosnip::extract_embedded_subtitle,
             commands::autosnip::autosnip_run_on_entries,

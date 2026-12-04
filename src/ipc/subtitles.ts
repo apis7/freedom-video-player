@@ -40,4 +40,14 @@ export const subtitlesIpc = {
     invoke<void>("replace_subtitle", { path, replaces }),
   /** Ranked subtitle files for a video (its folder + Subs/Subtitles subfolders). */
   candidates: (videoPath: string) => invoke<string[]>("subtitle_candidates", { videoPath }),
+  /** Words and phrases Clean subtitles masks, for a language (ISO-639-1). */
+  cleanTerms: (lang: string | null) =>
+    invoke<{ term: string; category: string }[]>("clean_subtitle_terms", { lang }),
+  /** Where this video's cleaned subtitle copy is written (system temp folder). */
+  cleanPath: (videoPath: string) => invoke<string>("clean_subtitle_path", { videoPath }),
 };
+
+/** True for the cleaned copy FVP writes (never parsed back as the source). */
+export function isCleanSubtitlePath(p: string | null | undefined): boolean {
+  return !!p && /[\/]fvp-clean-subs[\/]/i.test(p);
+}

@@ -34,6 +34,7 @@ export function SettingsMode() {
   const setPlayerShowProfileIcon = useAppStore((s) => s.setPlayerShowProfileIcon);
   const playerShowPathOnStart = useAppStore((s) => s.playerShowPathOnStart);
   const playerShowAgendaNotice = useAppStore((s) => s.playerShowAgendaNotice);
+  const cleanSubtitles = useAppStore((s) => s.cleanSubtitles);
   const setPlayerShowAgendaNotice = useAppStore((s) => s.setPlayerShowAgendaNotice);
   const setPlayerShowPathOnStart = useAppStore((s) => s.setPlayerShowPathOnStart);
   const playerBackgroundOverlay = useAppStore((s) => s.playerBackgroundOverlay);
@@ -116,7 +117,13 @@ export function SettingsMode() {
           checked={playerShowAgendaNotice}
           onChange={setPlayerShowAgendaNotice}
           label="Play the Agenda Notice before movies"
-          help="When a movie's profile has an Agenda Notice, it scrolls on screen (with its music, if set) before the movie starts from the beginning. Esc or Skip jumps straight to the movie."
+          help="When a movie's profile has an Agenda Notice, it fades in (with its music, if set) before the movie starts from the beginning. Play/Pause pauses it; Next, Esc or Skip goes straight to the movie."
+        />
+        <Toggle
+          checked={cleanSubtitles}
+          onChange={(v) => useAppStore.setState({ cleanSubtitles: v })}
+          label="Clean subtitles"
+          help="Masks listed swear words, sexual terms and blasphemy as ***** in the subtitles shown, plus any word spoken while a snip mutes the audio. Review and allow words from the Subtitle menu. The original subtitle file is never changed."
         />
         <Toggle
           checked={playerBackgroundOverlay}

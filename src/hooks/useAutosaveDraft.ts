@@ -88,7 +88,8 @@ function isBlank(s: ReturnType<typeof useAppStore.getState>): boolean {
     s.moviePlot == null &&
     s.imdbRating == null &&
     s.imdbId == null &&
-    s.agendaNotice == null
+    s.agendaNotice == null &&
+    s.subtitleAllows.length === 0
   );
 }
 
@@ -150,6 +151,7 @@ export function useAutosaveDraft() {
         state.imdbRating !== prev.imdbRating ||
         state.imdbId !== prev.imdbId ||
         state.agendaNotice !== prev.agendaNotice ||
+        state.subtitleAllows !== prev.subtitleAllows ||
         state.currentFile !== prev.currentFile ||
         state.currentFileFingerprint !== prev.currentFileFingerprint ||
         state.autosaveDraft !== prev.autosaveDraft;
@@ -211,6 +213,7 @@ export function useAutosaveDraft() {
           work_stop_ms: state.workStopMs,
           completed_at: state.completedAt,
           authorship_history: history,
+          ...(state.subtitleAllows.length > 0 ? { subtitle_allows: state.subtitleAllows } : {}),
         },
       };
       const json = JSON.stringify(free);

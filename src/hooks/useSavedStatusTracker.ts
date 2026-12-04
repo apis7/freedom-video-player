@@ -38,6 +38,7 @@ export function useSavedStatusTracker() {
         state.imdbRating !== prev.imdbRating ||
         state.imdbId !== prev.imdbId ||
         state.agendaNotice !== prev.agendaNotice ||
+        state.subtitleAllows !== prev.subtitleAllows ||
         state.lastSavedSnapshot !== prev.lastSavedSnapshot;
       if (!relevantChanged) return;
 

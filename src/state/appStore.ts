@@ -190,6 +190,10 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
   imdbRating: null,
   imdbId: null,
   agendaNotice: null,
+  subtitleAllows: [],
+  cleanSubtitles: true,
+  cleanSubsMasked: 0,
+  cleanSubsFlags: [],
   agendaPlaying: false,
   videoReady: true,
   audioPeaks: null,
@@ -640,6 +644,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
         imdbRating: profile.payload.metadata.imdb_rating ?? null,
         imdbId: profile.payload.metadata.imdb_id ?? null,
         agendaNotice: profile.payload.metadata.agenda_notice ?? null,
+        subtitleAllows: profile.payload.subtitle_allows ?? [],
       };
     }),
   addGroup: (name) => {

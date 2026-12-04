@@ -53,6 +53,22 @@ pub struct Payload {
     /// `.free` files (pre-history schema) load with an empty list.
     #[serde(default)]
     pub authorship_history: Vec<AuthorshipEvent>,
+    /// Clean-subtitles exceptions: words the author reviewed and chose to
+    /// let through (e.g. a reverent "Thank God"). Matched by word + time
+    /// with a few seconds' tolerance, so they also apply to a different
+    /// subtitle file with similar timing. Omitted from the JSON when empty
+    /// so older signed profiles re-serialize byte-identically.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtitle_allows: Vec<SubtitleAllow>,
+}
+
+/// One "let this word through" decision for Clean subtitles.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SubtitleAllow {
+    /// Where the word is spoken, in ms on the video timeline.
+    pub ms: u64,
+    /// The word or phrase as it appears in the subtitle (lower-cased).
+    pub word: String,
 }
 
 /// One entry in the `authorship_history` log. The handle is the author's
@@ -412,6 +428,8 @@ pub const MAX_GROUP_NAME_LEN: usize = 200;
 pub const MAX_MARKER_NAME_LEN: usize = 200;
 pub const MAX_FILENAME_LEN: usize = 1_000;
 pub const MAX_AUTHORSHIP_EVENTS: usize = 1_000;
+pub const MAX_SUBTITLE_ALLOWS: usize = 5_000;
+pub const MAX_SUBTITLE_ALLOW_WORD_LEN: usize = 100;
 pub const MAX_AUTHOR_HANDLE_LEN: usize = 64;
 pub const MAX_MAPS_SUMMARY_LEN: usize = 200;
 pub const MAX_MOVIE_PLOT_LEN: usize = 5_000;
@@ -611,6 +629,18 @@ impl FreeFile {
             check_field_len("flag.category", &f.category, MAX_CATEGORY_LEN)?;
             check_field_len("flag.keyword", &f.keyword, MAX_CATEGORY_LEN)?;
             check_field_len("flag.subtitle_text", &f.subtitle_text, MAX_SNIP_NOTE_LEN)?;
+        }
+
+        // Clean-subtitles exceptions.
+        if p.subtitle_allows.len() > MAX_SUBTITLE_ALLOWS {
+            return Err(ValidationError::FieldTooLong {
+                field: "subtitle_allows".to_string(),
+                actual: p.subtitle_allows.len(),
+                max: MAX_SUBTITLE_ALLOWS,
+            });
+        }
+        for a in &p.subtitle_allows {
+            check_field_len("subtitle_allows[].word", &a.word, MAX_SUBTITLE_ALLOW_WORD_LEN)?;
         }
 
         // Authorship history.
@@ -859,6 +889,7 @@ impl FreeFile {
                 work_stop_ms: None,
                 completed_at: None,
                 authorship_history: Vec::new(),
+                subtitle_allows: Vec::new(),
             },
         }
     }
@@ -957,6 +988,18 @@ mod tests {
         let b = Snip::new(0, 100, vec![], SnipAction::SKIP);
         assert_ne!(a.id, b.id);
         assert_eq!(a.id.len(), 36); // UUID v4
+    }
+
+    #[test]
+    fn subtitle_allows_round_trip_and_are_omitted_when_empty() {
+        let mut file = FreeFile::new(sample_fingerprint(), "Allows");
+        assert!(!serde_json::to_string(&file).unwrap().contains("subtitle_allows"));
+        file.payload.subtitle_allows.push(SubtitleAllow { ms: 61_250, word: "god".into() });
+        assert!(file.validate().is_ok());
+        let back: FreeFile = serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
+        assert_eq!(back.payload.subtitle_allows, file.payload.subtitle_allows);
+        file.payload.subtitle_allows[0].word = "x".repeat(MAX_SUBTITLE_ALLOW_WORD_LEN + 1);
+        assert!(file.validate().is_err());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useAppStore } from "../state/appStore";
 import { playback, subtitlesIpc } from "../ipc";
+import { isCleanSubtitlePath } from "../ipc/subtitles";
 
 const SUBTITLE_EXTENSIONS = ["srt", "vtt", "ass", "ssa", "sub", "txt"];
 
@@ -85,7 +86,9 @@ export async function refreshSubtitleTracks(): Promise<void> {
     useAppStore.setState({ subtitleTracks: tracks, subtitleVisible: visible });
 
     const selected = tracks.find((t) => t.selected);
-    if (selected) {
+    // The cleaned copy (Clean subtitles) is shown in place of the source
+    // track; the timeline / AutoSnip keep the source's real text.
+    if (selected && !isCleanSubtitlePath(selected.external_filename)) {
       if (selected.external && selected.external_filename) {
         // mpv autoloaded an external .srt next to the video — parse it
         // so the Creator subs row gets cue blocks. Without this, the

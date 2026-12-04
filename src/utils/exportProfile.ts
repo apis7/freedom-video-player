@@ -119,6 +119,7 @@ async function buildFreeFileFromState(): Promise<
       work_stop_ms: state.workStopMs,
       completed_at: state.completedAt,
       authorship_history: history,
+      ...(state.subtitleAllows.length > 0 ? { subtitle_allows: state.subtitleAllows } : {}),
     },
   };
   return { ok: true, result: { file, history } };

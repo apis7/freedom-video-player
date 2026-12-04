@@ -21,6 +21,7 @@ interface PersistedSettings {
   playerShowProfileIcon?: boolean;
   playerShowPathOnStart?: boolean;
   playerShowAgendaNotice?: boolean;
+  cleanSubtitles?: boolean;
   playerBackgroundOverlay?: boolean;
   weatherZip?: string;
   googleCseApiKey?: string;
@@ -69,6 +70,7 @@ export function useSettingsPersist() {
             parsed.playerShowPathOnStart ?? s.playerShowPathOnStart,
           playerShowAgendaNotice:
             parsed.playerShowAgendaNotice ?? s.playerShowAgendaNotice,
+          cleanSubtitles: parsed.cleanSubtitles ?? s.cleanSubtitles,
           playerBackgroundOverlay:
             parsed.playerBackgroundOverlay ?? s.playerBackgroundOverlay,
           weatherZip: parsed.weatherZip ?? s.weatherZip,
@@ -101,6 +103,7 @@ export function useSettingsPersist() {
         state.playerShowProfileIcon !== prev.playerShowProfileIcon ||
         state.playerShowPathOnStart !== prev.playerShowPathOnStart ||
         state.playerShowAgendaNotice !== prev.playerShowAgendaNotice ||
+        state.cleanSubtitles !== prev.cleanSubtitles ||
         state.playerBackgroundOverlay !== prev.playerBackgroundOverlay ||
         state.weatherZip !== prev.weatherZip ||
         state.googleCseApiKey !== prev.googleCseApiKey ||
@@ -124,6 +127,7 @@ export function useSettingsPersist() {
         playerShowProfileIcon: state.playerShowProfileIcon,
         playerShowPathOnStart: state.playerShowPathOnStart,
         playerShowAgendaNotice: state.playerShowAgendaNotice,
+        cleanSubtitles: state.cleanSubtitles,
         playerBackgroundOverlay: state.playerBackgroundOverlay,
         weatherZip: state.weatherZip,
         googleCseApiKey: state.googleCseApiKey,

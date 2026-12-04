@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../state/appStore";
+import { isCleanSubtitlePath } from "../ipc/subtitles";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { playerController } from "../controller/playerController";
 import { openFileFlow } from "../utils/openFileFlow";
 import { actlog } from "../utils/actlog";
-import { addSubtitleFlow, refreshSubtitleTracks, refreshTracks, rememberSubtitle } from "../utils/addSubtitleFlow";
+import { addSubtitleFlow, refreshSubtitleTracks, refreshTracks, rememberSubtitle, subtitleEntriesSource } from "../utils/addSubtitleFlow";
 import { subtitlesIpc, tracksIpc, playback } from "../ipc";
 import * as adj from "../controller/playerAdjust";
 import { queueNext, queuePrev } from "../utils/queue";
@@ -544,6 +545,19 @@ function buildItemsFor(menu: string): MenuItem[] {
         },
         {
           kind: "item",
+          label: `${state.cleanSubtitles ? "✓ " : "    "}Clean subtitles${state.cleanSubtitles && state.cleanSubsMasked > 0 ? `  (${state.cleanSubsMasked} masked)` : ""}`,
+          title: "Masks listed words, and words spoken while the audio is muted by a snip, in the subtitles shown. The original subtitle file is never changed.",
+          onClick: () => useAppStore.setState({ cleanSubtitles: !state.cleanSubtitles }),
+        },
+        {
+          kind: "item",
+          label: "Review masked words…",
+          disabled: !state.cleanSubtitles || state.cleanSubsFlags.length === 0,
+          title: "See each masked word and choose Mask or Allow. Your choices are saved in the profile.",
+          onClick: () => window.dispatchEvent(new CustomEvent("fvp:open-subtitle-review")),
+        },
+        {
+          kind: "item",
           label: "Refresh subtitle track list",
           disabled: !hasFile,
           onClick: () => void refreshSubtitleTracks(),
@@ -586,11 +600,19 @@ function buildItemsFor(menu: string): MenuItem[] {
                 useAppStore.getState().showToast(`Set sub failed: ${err}`, "error"),
               ),
         });
+        // The cleaned copy stands in for its source track: list the source
+        // (ticked) and hide the copy itself.
+        const cleanShown = tracks.some((t) => t.selected && isCleanSubtitlePath(t.external_filename));
+        const source = subtitleEntriesSource();
+        const isSource = (t: (typeof tracks)[number]) =>
+          source != null && (source === `embedded:${t.id}` ? !t.external : t.external_filename === source);
         for (const t of tracks) {
+          if (isCleanSubtitlePath(t.external_filename)) continue;
           const label = subtitleLabel(t);
+          const ticked = t.selected || (cleanShown && isSource(t));
           items.push({
             kind: "item",
-            label: `${t.selected ? "✓ " : "    "}${label}`,
+            label: `${ticked ? "✓ " : "    "}${label}${cleanShown && isSource(t) ? "  (cleaned)" : ""}`,
             onClick: () =>
               subtitlesIpc
                 .setTrack(t.id)

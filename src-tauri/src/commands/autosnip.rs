@@ -63,6 +63,50 @@ pub async fn parse_subtitle_file(path: String) -> Result<Vec<SubtitleEntry>, Str
     .map_err(|e| format!("join: {e}"))?
 }
 
+/// One word or phrase Clean subtitles masks.
+#[derive(serde::Serialize)]
+pub struct CleanTerm {
+    pub term: String,
+    pub category: String,
+}
+
+/// The words and phrases Clean subtitles masks: the AutoSnip word-list
+/// categories for profanity, sexual terms and blasphemy (including
+/// "god" on its own, which the author can review and allow). Uses the
+/// list for `lang` (ISO-639-1), falling back to English.
+#[tauri::command]
+pub fn clean_subtitle_terms(lang: Option<String>) -> Vec<CleanTerm> {
+    const MASKED: &[&str] = &["language", "sex", "blasphemy", "blasphemy-possible"];
+    let wl = crate::autosnip::wordlist::parse_for(lang.as_deref().unwrap_or("en"));
+    let mut out = Vec::new();
+    for cat in &wl.categories {
+        let name = cat.name.trim().to_lowercase();
+        if !MASKED.contains(&name.as_str()) {
+            continue;
+        }
+        for kw in &cat.keywords {
+            let t = kw.trim().to_lowercase();
+            if !t.is_empty() {
+                out.push(CleanTerm { term: t, category: name.clone() });
+            }
+        }
+    }
+    out
+}
+
+/// Where the cleaned copy of a video's subtitles is written: a per-video
+/// file in the system temp folder (never next to the video, so nothing is
+/// added to the user's movie folders).
+#[tauri::command]
+pub fn clean_subtitle_path(video_path: String) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let dir = std::env::temp_dir().join("fvp-clean-subs");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let hash = Sha256::digest(video_path.to_lowercase().as_bytes());
+    let name: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    Ok(dir.join(format!("{name}.clean.srt")).to_string_lossy().into_owned())
+}
+
 /// Write edited subtitle entries to `path` as SRT. The Creator's subtitle
 /// editor saves to "<name>-fvp.srt" beside the original. Written to a temp
 /// file first, then renamed over the target, so a failed write never leaves

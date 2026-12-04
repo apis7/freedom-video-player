@@ -276,6 +276,18 @@ export interface AppState {
   imdbId: string | null;
   /** Agenda Notice preface (`.free` metadata.agenda_notice). */
   agendaNotice: import("../ipc/types").AgendaNotice | null;
+  /** Clean-subtitles exceptions in the working profile (`.free`
+   *  payload.subtitle_allows). */
+  subtitleAllows: import("../ipc/types").SubtitleAllow[];
+  /** Setting — mask listed words and words under muted audio in the
+   *  subtitles shown. Default on. */
+  cleanSubtitles: boolean;
+  /** How many words are masked in the subtitles currently shown (0 when
+   *  Clean subtitles is off or nothing is masked). For the status line. */
+  cleanSubsMasked: number;
+  /** Every word Clean subtitles flagged in the current subtitles (masked
+   *  and allowed), for the review list. Not persisted. */
+  cleanSubsFlags: import("../utils/cleanSubtitles").SubtitleFlag[];
   /** True while the Agenda Notice preface is playing. The Apply Engine
    *  and watch tracker stand down so the music cue (usually the credits)
    *  isn't filtered or saved as the resume point. */

@@ -31,6 +31,7 @@ export function snapshotKey(state: AppState): string {
     imdbRating: state.imdbRating,
     imdbId: state.imdbId,
     agendaNotice: state.agendaNotice,
+    subtitleAllows: state.subtitleAllows,
   });
 }
 
@@ -61,5 +62,6 @@ export const EMPTY_SNAPSHOT: string = (() => {
     imdbRating: null,
     imdbId: null,
     agendaNotice: null,
+    subtitleAllows: [],
   });
 })();

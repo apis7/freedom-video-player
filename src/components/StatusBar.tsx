@@ -40,6 +40,7 @@ export function StatusBar() {
         <span className="text-fvp-accent">{cutTotalText}</span>
       </span>
       <span className="flex-1" />
+      <CleanSubsStatus />
       <span>A/B: {abToggleOn ? "ON" : "OFF"}</span>
       <span>·</span>
       <span>Vol {muted ? "mute" : `${Math.round(volume)}%`}</span>
@@ -52,5 +53,25 @@ export function StatusBar() {
         ? shortcuts
       </button>
     </footer>
+  );
+}
+
+/** "Subtitles cleaned (N)": shown while Clean subtitles is masking words.
+ *  Click to review them. */
+function CleanSubsStatus() {
+  const on = useAppStore((s) => s.cleanSubtitles);
+  const masked = useAppStore((s) => s.cleanSubsMasked);
+  if (!on || masked === 0) return null;
+  return (
+    <>
+      <button
+        onClick={() => window.dispatchEvent(new CustomEvent("fvp:open-subtitle-review"))}
+        className="hover:text-fvp-text cursor-pointer"
+        title="Clean subtitles is masking words in the subtitles shown. Click to review."
+      >
+        Subtitles cleaned ({masked})
+      </button>
+      <span>·</span>
+    </>
   );
 }

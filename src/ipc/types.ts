@@ -286,6 +286,17 @@ export interface Payload {
    *  Optional in older .free files; new exports always include the
    *  current edit as the latest entry. */
   authorship_history: AuthorshipEvent[];
+  /** Clean-subtitles exceptions (words the author let through). Absent when none. */
+  subtitle_allows?: SubtitleAllow[];
+}
+
+/** "Let this word through" for Clean subtitles: matched by word + time
+ *  (within a few seconds), so it works with similar subtitle files too. */
+export interface SubtitleAllow {
+  /** When the word is spoken, ms on the video timeline. */
+  ms: number;
+  /** The word or phrase, lower-cased. */
+  word: string;
 }
 
 export interface AuthorshipEvent {

@@ -119,8 +119,7 @@ import "../../styles/hub.css";
           </li>
           <li>
             <strong>Limits.</strong>
-            <span>3 uploads an hour and 10 a day per account. You can remove your uploads from your
-            <a href="/account">account page</a>.</span>
+            <span>3 uploads an hour and 10 a day per account. You can remove your uploads from your <a href="/account">account page</a>.</span>
           </li>
         </ul>
       </aside>
@@ -293,10 +292,14 @@ import "../../styles/hub.css";
         show("out");
         return;
       }
-      fail(FIELD_FOR[e.code] ?? null, e.message);
       const existing = e.data["profile_id"];
       if (e.code === "duplicate" && typeof existing === "number") {
+        // Keep this one in the top alert: it carries a link.
+        fail(null, e.message);
+        fileInput.setAttribute("aria-invalid", "true");
         status.append(" ", h("a", { href: `/hub/profile?id=${existing}` }, "See it on the Hub"), ".");
+      } else {
+        fail(FIELD_FOR[e.code] ?? null, e.message);
       }
       // A captcha solution is single-use: get a fresh one for the next try.
       captcha = null;

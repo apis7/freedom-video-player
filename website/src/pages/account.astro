@@ -92,6 +92,7 @@ import "../styles/hub.css";
           <p>Profiles you uploaded to the <a href="/hub">Hub</a>. Everyone can see them.</p>
           <p id="my-status" class="status" role="status" hidden></p>
           <ul id="my-list" class="my-list"></ul>
+          <p class="hint my-note" id="my-note" hidden>Your own downloads aren’t counted.</p>
           <a class="btn btn--ghost" href="/hub/upload">Upload a profile</a>
         </section>
       </div>
@@ -229,6 +230,7 @@ import "../styles/hub.css";
       const r = await api<{ profiles: ProfileCard[] }>("/api/account/profiles");
       fill(myList, ...r.profiles.map(myItem));
       say(myStatus, r.profiles.length ? "" : "You haven’t uploaded any profiles yet.", "info");
+      $("my-note").hidden = r.profiles.length === 0;
     } catch (e) {
       if (e instanceof HubError && e.status === 401) return signedOut("Your session has ended. Please sign in again.", "You’ve been signed out.");
       say(myStatus, e instanceof HubError ? e.message : "Couldn’t load your profiles.", "error");
@@ -238,19 +240,39 @@ import "../styles/hub.css";
   function myItem(p: ProfileCard): HTMLElement {
     const del = h("button", { type: "button", class: "btn btn--danger btn--small" }, "Remove");
     del.setAttribute("aria-label", `Remove “${p.name}” version ${p.version}`);
-    del.addEventListener("click", async () => {
-      const ok = window.confirm(
-        `Remove “${p.name}” (version ${p.version}) for ${movieLabel(p.movie)} from the Hub?\n\nIts page and file are deleted. People who already downloaded it keep their copy. This can’t be undone.`,
-      );
-      if (!ok) return;
-      del.disabled = true;
+    // Inline confirmation, like the rest of the site (no browser pop-up).
+    const yes = h("button", { type: "button", class: "btn btn--danger btn--small" }, "Yes, remove");
+    const keep = h("button", { type: "button", class: "btn btn--ghost btn--small" }, "Keep");
+    const ask = h(
+      "div",
+      { class: "my-confirm", role: "group", "aria-label": `Remove “${p.name}” version ${p.version}?`, hidden: true },
+      h("p", {}, `Remove it from the Hub? Its page and file are deleted. People who already downloaded it keep their copy. This can’t be undone.`),
+      h("div", { class: "my-confirm-btns" }, yes, keep),
+    );
+    del.addEventListener("click", () => {
+      del.hidden = true;
+      ask.hidden = false;
+      yes.focus();
+    });
+    keep.addEventListener("click", () => {
+      ask.hidden = true;
+      del.hidden = false;
+      del.focus();
+    });
+    yes.addEventListener("click", async () => {
+      yes.disabled = true;
+      keep.disabled = true;
       try {
         await api(`/api/profiles/${p.id}/delete`, {});
         say(myStatus, `Removed “${p.name}” (version ${p.version}).`, "ok");
         li.remove();
-        if (!myList.childElementCount) say(myStatus, `Removed “${p.name}”. You have no profiles on the Hub now.`, "ok");
+        if (!myList.childElementCount) {
+          say(myStatus, `Removed “${p.name}”. You have no profiles on the Hub now.`, "ok");
+          $("my-note").hidden = true;
+        }
       } catch (e) {
-        del.disabled = false;
+        yes.disabled = false;
+        keep.disabled = false;
         if (e instanceof HubError && e.status === 401) return signedOut("Your session has ended. Please sign in again.", "You’ve been signed out.");
         say(myStatus, e instanceof HubError ? e.message : "Something went wrong. Please try again.", "error");
       }
@@ -269,6 +291,7 @@ import "../styles/hub.css";
         ),
       ),
       del,
+      ask,
     );
     return li;
   }

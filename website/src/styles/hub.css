@@ -603,3 +603,130 @@ html:not(.js) .needs-js { display: none; }
 .my-list .meta { display: block; color: var(--muted); font-size: 0.92rem; }
 .btn--small { min-height: 2.5rem; padding: 0.4rem 0.9rem; font-size: 0.95rem; }
 .hub-form fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+
+/* =====================================================================
+   Hub polish (round 2)
+   ===================================================================== */
+
+/* /hub top: intro on the left, the upload call-out on the right. */
+.hub-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.9fr);
+  gap: clamp(1.5rem, 4vw, 3.5rem);
+  align-items: end;
+  padding-bottom: clamp(1.5rem, 3vw, 2.25rem);
+}
+.hub-top .page-head { padding-bottom: 0; }
+.hub-top .hub-free { margin-bottom: 0; }
+.hub-callout {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--accent);
+  border-radius: var(--radius);
+  padding: clamp(1.2rem, 2.5vw, 1.6rem);
+}
+.hub-callout h2 { font-size: var(--step-1); font-variation-settings: "opsz" 28; margin: 0 0 0.6rem; }
+.callout-steps { margin: 0 0 1.2rem; padding-left: 1.4em; font-size: 0.98rem; }
+.callout-steps li { margin-bottom: 0.35rem; }
+.callout-steps li::marker { color: var(--accent-hi); font-family: var(--font-mono); }
+@media (max-width: 860px) {
+  .hub-top { grid-template-columns: 1fr; align-items: start; }
+}
+
+/* Search: one full-width bar; both labels sit on one line, same baseline. */
+.hub-search { grid-template-columns: minmax(0, 1fr) 9rem auto; }
+.hub-search label { white-space: nowrap; }
+.toolbar:has(.hub-search) {
+  display: block;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: clamp(0.9rem, 2vw, 1.2rem);
+}
+@media (max-width: 640px) {
+  .hub-search { grid-template-columns: minmax(0, 1fr) 6rem; }
+}
+
+/* A quiet count line instead of a status box. */
+.results-line { color: var(--muted); font-size: 0.95rem; margin: -0.4rem 0 1rem; }
+.results-line[data-kind="error"] { color: #ffb3b3; }
+
+/* Movie cards (search hits) share the profile-card look. */
+.mcard .pcard-movie {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.mcard { position: relative; }
+.mcard .pcard-name a::after { content: ""; position: absolute; inset: 0; } /* whole card clickable */
+.mcard:hover { border-color: var(--accent); }
+.mcard-go { margin-top: auto !important; padding-top: 0.3rem; }
+
+/* Empty shelf: an empty film strip, a line, and the upload action. */
+.shelf-empty {
+  display: grid;
+  justify-items: start;
+  gap: 0.6rem;
+  max-width: 40rem;
+  padding: clamp(1.4rem, 3vw, 2rem);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background:
+    radial-gradient(ellipse 70% 90% at 0% 0%, rgba(79, 140, 255, 0.08), transparent 70%),
+    var(--surface);
+}
+.shelf-empty-h { font-size: var(--step-1); margin: 0.4rem 0 0; }
+.shelf-empty p { margin: 0 0 0.4rem; color: var(--text); }
+.empty-strip {
+  position: relative;
+  width: min(100%, 22rem);
+  height: 2.2rem;
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 2px;
+  padding: 4px 0;
+  border-radius: 3px;
+  background:
+    repeating-linear-gradient(90deg, #2a2e38 0 5px, transparent 5px 10px) top / 100% 2px no-repeat,
+    repeating-linear-gradient(90deg, #2a2e38 0 5px, transparent 5px 10px) bottom / 100% 2px no-repeat,
+    #08090b;
+}
+.empty-cell { background: linear-gradient(160deg, #262a33, #15171c); }
+.empty-head {
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  left: 8%;
+  width: 2px;
+  background: var(--white);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.45);
+}
+#m-empty { margin-top: 0.5rem; }
+
+/* Profile page breadcrumb: on phones only the movie, with a back arrow. */
+.profile-head .eyebrow a { white-space: nowrap; }
+@media (max-width: 480px) {
+  .profile-head .eyebrow { letter-spacing: 0.06em; }
+  .profile-head .crumb-hub,
+  .profile-head .crumb-sep { display: none; }
+  .profile-head .crumb-movie { white-space: normal; }
+  .profile-head .crumb-movie::before { content: "← "; }
+}
+
+/* Small note under a stat (the uploader's Downloads). */
+.stat-note { margin: 0.2rem 0 0; font-size: 0.85rem; color: var(--muted); max-width: 16rem; }
+
+/* My profiles: inline Remove confirmation. */
+.my-confirm { flex: 1 1 100%; }
+.my-confirm p { margin: 0 0 0.6rem; font-size: 0.95rem; color: var(--text); }
+.my-confirm-btns { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.my-note { margin: -0.4rem 0 1rem; }
+.hub-top .hub-free { margin-top: 1rem; }
+@media (max-width: 640px) {
+  /* Phones: title on its own row, then Year + Search side by side. */
+  .hub-search { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .hub-search .field:first-child { grid-column: 1 / -1; }
+  .hub-search .btn { grid-column: auto; }
+}

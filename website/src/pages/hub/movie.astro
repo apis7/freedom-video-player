@@ -23,7 +23,7 @@ import "../../styles/hub.css";
         <h2 class="section-h" id="m-profiles-h">Profiles</h2>
         <a class="btn btn--ghost" id="upload-link" href="/hub/upload">Upload a profile</a>
       </div>
-      <p id="m-empty" class="empty" hidden>No profiles for this movie right now.</p>
+      <div id="m-empty" hidden></div>
       <div id="m-list" class="pcards"></div>
     </section>
   </section>
@@ -39,6 +39,7 @@ import "../../styles/hub.css";
     fill,
     plural,
     profileCard,
+    emptyShelf,
     loginHref,
     movieLabel,
     setCanonical,
@@ -53,7 +54,8 @@ import "../../styles/hub.css";
   async function load() {
     const id = parseIdParam();
     if (!id) {
-      say(status, "No movie chosen. Search the Hub to find one.", "error");
+      say(status, "That isn’t a movie on the Hub. ", "info");
+      status.append(h("a", { href: "/hub" }, "Search the Hub"), " to find one.");
       return;
     }
     setCanonical(`/hub/movie?id=${id}`);
@@ -75,18 +77,29 @@ import "../../styles/hub.css";
       meta.hidden = false;
       say(status, "");
       $("m-profiles-sec").hidden = false;
-      $("m-empty").hidden = r.profiles.length > 0;
+      if (r.profiles.length === 0) {
+        // A movie whose profiles were all removed: a calm empty state, not an error.
+        $("upload-link").hidden = true;
+        fill(
+          $("m-empty"),
+          emptyShelf({
+            heading: "No profiles for this film yet.",
+            line: "If you’ve made one in FVP, you can share it here.",
+            uploadHref: await uploadHref,
+          }),
+        );
+        $("m-empty").hidden = false;
+      }
       fill($("m-list"), ...r.profiles.map((p) => profileCard(p)));
     } catch (e) {
       say(status, e instanceof HubError ? e.message : "Something went wrong. Please try again.", "error");
     }
   }
 
-  sharedMe()
-    .then((me) => {
-      if (!me) ($("upload-link") as HTMLAnchorElement).href = loginHref("/hub/upload");
-    })
-    .catch(() => {});
+  const uploadHref = sharedMe()
+    .then((me) => (me ? "/hub/upload" : loginHref("/hub/upload")))
+    .catch(() => loginHref("/hub/upload"));
+  uploadHref.then((href) => (($("upload-link") as HTMLAnchorElement).href = href));
 
   load();
 </script>

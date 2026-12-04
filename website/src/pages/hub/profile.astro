@@ -102,13 +102,18 @@ import "../../styles/hub.css";
   const $ = (id: string) => document.getElementById(id) as HTMLElement;
   const status = $("p-status");
 
-  function stat(label: string, value: string) {
-    return h("div", {}, h("dt", {}, label), h("dd", {}, value));
+  function stat(label: string, value: string, key?: string) {
+    return h("div", { "data-stat": key }, h("dt", {}, label), h("dd", {}, value));
   }
 
   function render(p: ProfileDetail) {
     document.title = `${p.name} · ${movieLabel(p.movie)} · FVP Hub`;
-    fill($("p-eyebrow"), h("a", { href: "/hub" }, "FVP Hub"), " / ", h("a", { href: `/hub/movie?id=${p.movie.id}` }, movieLabel(p.movie)));
+    fill(
+      $("p-eyebrow"),
+      h("a", { class: "crumb-hub", href: "/hub" }, "FVP Hub"),
+      h("span", { class: "crumb-sep", "aria-hidden": "true" }, " / "),
+      h("a", { class: "crumb-movie", href: `/hub/movie?id=${p.movie.id}` }, movieLabel(p.movie)),
+    );
     $("p-name").textContent = p.name;
     const by = $("p-by");
     fill(by, "by ", h("strong", {}, p.uploader), ` · version ${p.version} · ${fmtDate(p.created_at)}`);
@@ -126,7 +131,7 @@ import "../../styles/hub.css";
       stat("Skipped", fmtDuration(p.total_cut_ms)),
       stat("Changed in all", fmtDuration(p.total_affected_ms)),
       p.duration_ms > 0 ? stat("Movie length", fmtDuration(p.duration_ms)) : null,
-      stat("Downloads", p.downloads.toLocaleString()),
+      stat("Downloads", p.downloads.toLocaleString(), "downloads"),
     );
 
     if (p.categories.length) {
@@ -242,6 +247,13 @@ import "../../styles/hub.css";
         setTimeout(() => URL.revokeObjectURL(url), 10_000);
         $("p-after-status").textContent = `Downloaded “${name}”.`;
         $("p-after").hidden = false;
+        // Refresh the count (it only moves for downloads by other accounts).
+        api<ProfileDetail>(`/api/profiles/${id}`)
+          .then((fresh) => {
+            const dd = document.querySelector('[data-stat="downloads"] dd');
+            if (dd) dd.textContent = fresh.downloads.toLocaleString();
+          })
+          .catch(() => {});
       } catch {
         say(msg, "Couldn’t reach the server. Check your connection and try again.", "error");
       } finally {
@@ -254,7 +266,8 @@ import "../../styles/hub.css";
   async function load() {
     const id = parseIdParam();
     if (!id) {
-      say(status, "No profile chosen. Search the Hub to find one.", "error");
+      say(status, "That isn’t a profile on the Hub. ", "info");
+      status.append(h("a", { href: "/hub" }, "Search the Hub"), " to find one.");
       return;
     }
     setCanonical(`/hub/profile?id=${id}`);
@@ -268,6 +281,10 @@ import "../../styles/hub.css";
     render(p);
     const me = await sharedMe().catch(() => null);
     renderDownload(id, p, !!me);
+    if (me && me.username === p.uploader) {
+      // The count is distinct other accounts, by design; say so to the uploader.
+      document.querySelector('[data-stat="downloads"]')?.append(h("p", { class: "stat-note" }, "Your own downloads aren’t counted."));
+    }
   }
 
   load();

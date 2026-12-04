@@ -90,10 +90,15 @@ export function markInvalid(form: HTMLFormElement, field: HTMLElement | null) {
   form.querySelectorAll("[aria-invalid]").forEach((el) => el.removeAttribute("aria-invalid"));
   form.querySelectorAll(".field-error").forEach((el) => el.remove());
   const status = form.querySelector<HTMLElement>(".status[role='alert']");
+  // Shown again in full whenever it isn't paired with a field (see below).
+  status?.classList.remove("visually-hidden");
   const message = status && !status.hidden && status.dataset.kind === "error" ? status.textContent ?? "" : "";
   if (field) {
     field.setAttribute("aria-invalid", "true");
-    if (message) {
+    if (message && status) {
+      // One visible copy only: the message under the field. The alert box stays
+      // in the page, visually hidden, so screen readers still announce it.
+      status.classList.add("visually-hidden");
       const note = document.createElement("p");
       note.className = "field-error";
       note.setAttribute("aria-hidden", "true");
@@ -395,4 +400,40 @@ export function setCanonical(pathAndQuery: string) {
 export function parseIdParam(): string | null {
   const v = new URLSearchParams(location.search).get("id") ?? "";
   return /^[1-9][0-9]{0,17}$/.test(v) ? v : null;
+}
+
+/** One movie (a search hit) as a card, in the same family as the profile cards. */
+export function movieCard(m: MovieSummary): HTMLElement {
+  return h(
+    "article",
+    { class: "pcard mcard" },
+    h("p", { class: "pcard-movie" }, "Movie"),
+    h("h3", { class: "pcard-name" }, h("a", { href: `/hub/movie?id=${m.id}` }, m.title)),
+    h("p", { class: "pcard-by" }, [m.year ? String(m.year) : null, m.imdb_id ? `IMDb ${m.imdb_id}` : null].filter(Boolean).join(" · ") || " "),
+    h(
+      "dl",
+      { class: "pcard-stats" },
+      h("div", {}, h("dt", {}, "Profiles"), h("dd", {}, m.profile_count.toLocaleString())),
+    ),
+    h("p", { class: "mcard-go" }, h("a", { class: "link-arrow", href: `/hub/movie?id=${m.id}`, "aria-hidden": "true", tabindex: "-1" }, "See its profiles")),
+  );
+}
+
+/**
+ * The "nothing here yet" block: an empty film strip (no snips on it), a heading,
+ * one line, and the upload action. `uploadHref` is /hub/upload, or the sign-in
+ * page with ?next= when signed out.
+ */
+export function emptyShelf(opts: { heading: string; line: string; uploadHref: string; headingLevel?: "h2" | "h3" }): HTMLElement {
+  const strip = h("div", { class: "empty-strip", "aria-hidden": "true" });
+  for (let i = 0; i < 10; i++) strip.append(h("span", { class: "empty-cell" }));
+  strip.append(h("span", { class: "empty-head" }));
+  return h(
+    "div",
+    { class: "shelf-empty" },
+    strip,
+    h(opts.headingLevel ?? "h3", { class: "shelf-empty-h" }, opts.heading),
+    h("p", {}, opts.line),
+    h("a", { class: "btn", href: opts.uploadHref }, "Upload one of yours"),
+  );
 }

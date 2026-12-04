@@ -121,6 +121,28 @@ const dl = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-5
     </li>
   </ol>
 
+  <section class="wrap promo" aria-labelledby="promo-h">
+    <div class="promo-head">
+      <h2 id="promo-h">See it in two minutes</h2>
+      <p>A short tour of the player: a profile skipping and silencing parts of a film, live.</p>
+    </div>
+    <figure class="promo-frame">
+      <video
+        controls
+        preload="none"
+        playsinline
+        poster="/media/fvp-promo-poster.jpg"
+        width="1280"
+        height="720"
+      >
+        <source src="/media/fvp-promo.mp4" type="video/mp4" />
+        <track kind="captions" src="/media/fvp-promo.en.vtt" srclang="en" label="English" />
+        <a href="/media/fvp-promo.mp4">Download the video (MP4, 9.5 MB)</a>
+      </video>
+      <figcaption>Film clips: <i>Sprite Fright</i> © Blender Foundation, CC BY 4.0.</figcaption>
+    </figure>
+  </section>
+
   <section class="wrap faq" aria-labelledby="faq-h">
     <div class="qa-col">
       <h2 id="faq-h">Plain answers</h2>
@@ -265,6 +287,21 @@ const dl = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-5
     .art { width: 112px; }
   }
 
+  .promo { margin-block: clamp(2.5rem, 6vw, 4.5rem); }
+  .promo-head { max-width: 40rem; margin-bottom: 1.1rem; }
+  .promo-head h2 { font-size: var(--step-2); margin-bottom: 0.35rem; }
+  .promo-head p { color: var(--muted); margin: 0; }
+  .promo-frame { margin: 0; }
+  .promo-frame video {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    background: #000;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .promo-frame figcaption { margin-top: 0.5rem; font-size: 0.8rem; color: var(--muted); }
   .faq {
     display: grid;
     grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);

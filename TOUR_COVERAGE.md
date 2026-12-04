@@ -19,4 +19,4 @@ Tour: `src/components/HotkeyTour.tsx` (Profile Creator only, mock UI — mode `s
 | Agenda Notice (toolbar "+ Agenda notice", editor, pre-movie scroll) | — not covered (owner asked 2026-11-28, awaiting answer) | `src/components/AgendaNotice.tsx` | — | 2026-11-28 |
 | Library: search history, resizable details panel, Full View | — not covered (tour is Creator-only) | `src/components/library/LibraryFilters.tsx`, `src/modes/Library.tsx` | — | 2026-11-30 |
 | Skip snip "Audio at the cut" (Hard cut / Fade out & in / Crossfade, snip detail panel) | — not covered (tour mock has no action-options panel) | `src/modes/Creator.tsx` (SkipFadeSettings) | — | 2026-12-02 |
-| Clean subtitles (Subtitle menu toggle, "Review masked words…", status-bar count) | — not covered (pending owner answer 2026-12-04) | `src/hooks/useCleanSubtitles.ts`, `src/components/SubtitleReviewModal.tsx` | — | 2026-12-04 |
+| Clean subtitles (Subtitle menu toggle, "Review masked words…", status-bar count) | — not covered (owner: no, 2026-12-04) | `src/hooks/useCleanSubtitles.ts`, `src/components/SubtitleReviewModal.tsx` | — | 2026-12-04 |

@@ -1,0 +1,17 @@
+# Used only by builds whose context is the repo root (hub/Dockerfile).
+# The website builds with context website/ and uses website/.dockerignore,
+# so nothing here affects it.
+# Allow-list: everything is excluded except what the hub build needs.
+*
+!hub
+!crates
+
+# ...and never their build output or local junk.
+hub/target
+crates/*/target
+**/node_modules
+**/*.mp4
+**/*.webm
+**/*.mkv
+**/*.log
+**/.env

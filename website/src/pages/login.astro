@@ -1,0 +1,114 @@
+---
+import Base from "../layouts/Base.astro";
+import "../styles/hub.css";
+---
+<Base
+  title="Sign in"
+  description="Sign in to your Freedom Video Player Hub account."
+  path="/login"
+  noindex
+>
+  <section class="wrap hub-page">
+    <header class="page-head">
+      <p class="eyebrow">FVP Hub</p>
+      <h1>Sign in.</h1>
+    </header>
+
+    <div class="hub-grid">
+      <div>
+        <noscript><p class="noscript">This page needs JavaScript to sign in.</p></noscript>
+        <form id="login-form" class="panel hub-form needs-js" novalidate aria-labelledby="login-h">
+          <h2 id="login-h" class="visually-hidden">Sign-in form</h2>
+          <p id="login-status" class="status" role="alert" hidden></p>
+
+          <div class="field">
+            <label for="li-username">Username</label>
+            <input
+              id="li-username" name="username" type="text" required maxlength="32"
+              autocomplete="username" autocapitalize="off" spellcheck="false"
+            />
+          </div>
+
+          <div class="field">
+            <label for="li-password">Password</label>
+            <div class="pw">
+              <input id="li-password" name="password" type="password" required maxlength="128" autocomplete="current-password" />
+              <button type="button" class="pw-toggle" data-toggle-password="li-password" aria-controls="li-password" hidden>
+                <span data-label>Show</span><span class="visually-hidden"> password</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button type="submit" class="btn">Sign in</button>
+            <p>New here? <a href="/signup">Create an account</a></p>
+          </div>
+        </form>
+      </div>
+
+      <aside class="hub-aside" aria-labelledby="forgot-h">
+        <h2 id="forgot-h">Forgot your password?</h2>
+        <p>
+          Password reset isn’t available yet. Accounts made without an email can never be reset, by FVP or
+          anyone.
+        </p>
+        <p class="muted">
+          Too many wrong tries pause sign-in for a few minutes, to stop password guessing.
+        </p>
+      </aside>
+    </div>
+  </section>
+</Base>
+
+<script>
+  import { api, getMe, HubError, say, markInvalid, busy, wirePasswordToggles, type Me } from "../scripts/hub";
+
+  const form = document.getElementById("login-form") as HTMLFormElement;
+  const status = document.getElementById("login-status");
+  const username = document.getElementById("li-username") as HTMLInputElement;
+  const password = document.getElementById("li-password") as HTMLInputElement;
+
+  getMe()
+    .then((me) => {
+      if (me) location.replace("/account");
+    })
+    .catch(() => {});
+
+  wirePasswordToggles(form);
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    say(status, "");
+    markInvalid(form, null);
+
+    const u = username.value.trim();
+    const pw = password.value;
+    if (!u) {
+      say(status, "Please enter your username.");
+      markInvalid(form, username);
+      return;
+    }
+    if (!pw) {
+      say(status, "Please enter your password.");
+      markInvalid(form, password);
+      return;
+    }
+
+    busy(form, true);
+    try {
+      await api<Me>("/api/account/login", { username: u, password: pw });
+      say(status, "Signed in. Taking you to your account page…", "ok");
+      location.assign("/account");
+    } catch (err) {
+      busy(form, false); // re-enable first, so the field can take focus
+      const e = err instanceof HubError ? err : new HubError("unknown", "Something went wrong. Please try again.", 0);
+      say(status, e.message);
+      if (e.code === "wrong_credentials") {
+        password.value = "";
+        markInvalid(form, password);
+      }
+    } finally {
+      busy(form, false);
+    }
+  });
+</script>

@@ -1,0 +1,355 @@
+---
+import Base from "../layouts/Base.astro";
+import "../styles/hub.css";
+---
+<Base
+  title="Your account"
+  description="Your Freedom Video Player Hub account: password, email, sign out, delete."
+  path="/account"
+  noindex
+>
+  <section class="wrap hub-page">
+    <header class="page-head">
+      <p class="eyebrow">FVP Hub</p>
+      <h1>Your account.</h1>
+    </header>
+
+    <noscript><p class="noscript">This page needs JavaScript.</p></noscript>
+
+    <p id="acct-loading" class="status needs-js" role="status">Checking your sign-in…</p>
+
+    <!-- Shown when signed out (or after deleting the account). -->
+    <div id="acct-out" class="panel" hidden>
+      <h2 id="acct-out-h" tabindex="-1">You’re not signed in.</h2>
+      <p id="acct-out-msg">Sign in to see your account.</p>
+      <div class="actions">
+        <a class="btn" href="/login">Sign in</a>
+        <a class="link-arrow" href="/signup">Create an account</a>
+      </div>
+    </div>
+
+    <!-- Shown when the account service can't be reached. -->
+    <div id="acct-error" class="panel panel--danger" hidden>
+      <h2>Can’t load your account.</h2>
+      <p id="acct-error-msg"></p>
+      <div class="actions">
+        <button type="button" class="btn btn--ghost" id="acct-retry">Try again</button>
+      </div>
+    </div>
+
+    <div id="acct-in" class="hub-grid" hidden>
+      <div>
+        <section class="panel" aria-labelledby="sum-h">
+          <h2 id="sum-h">Account</h2>
+          <dl class="facts">
+            <div><dt>Username</dt><dd id="acct-username"></dd></div>
+            <div><dt>Email</dt><dd id="acct-email"></dd></div>
+            <div><dt>Since</dt><dd id="acct-created"></dd></div>
+          </dl>
+          <p id="signout-status" class="status" role="alert" hidden></p>
+          <button type="button" class="btn btn--ghost" id="signout">Sign out</button>
+        </section>
+
+        <section class="panel" aria-labelledby="pw-h">
+          <h2 id="pw-h">Change password</h2>
+          <p>Signs out your other devices. This one stays signed in.</p>
+          <form id="pw-form" class="hub-form" novalidate>
+            <p id="pw-status" class="status" role="alert" hidden></p>
+            <div class="field">
+              <label for="pw-current">Current password</label>
+              <div class="pw">
+                <input id="pw-current" type="password" required maxlength="128" autocomplete="current-password" />
+                <button type="button" class="pw-toggle" data-toggle-password="pw-current" aria-controls="pw-current" hidden>
+                  <span data-label>Show</span><span class="visually-hidden"> password</span>
+                </button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="pw-new">New password</label>
+              <div class="pw">
+                <input id="pw-new" type="password" required minlength="10" maxlength="128" autocomplete="new-password" aria-describedby="pw-new-hint" />
+                <button type="button" class="pw-toggle" data-toggle-password="pw-new" aria-controls="pw-new" hidden>
+                  <span data-label>Show</span><span class="visually-hidden"> password</span>
+                </button>
+              </div>
+              <p class="hint" id="pw-new-hint">At least 10 characters, and not the same as your username.</p>
+            </div>
+            <button type="submit" class="btn">Change password</button>
+          </form>
+        </section>
+
+        <section class="panel" aria-labelledby="em-h">
+          <h2 id="em-h">Email</h2>
+          <p>Optional. Leave it empty to remove it.</p>
+          <form id="em-form" class="hub-form" novalidate>
+            <p id="em-status" class="status" role="alert" hidden></p>
+            <div class="field">
+              <label for="em-email">Email <span class="optional">(optional)</span></label>
+              <input id="em-email" type="email" maxlength="254" autocomplete="email" autocapitalize="off" spellcheck="false" />
+            </div>
+            <div class="field ack" id="em-ack-wrap" hidden>
+              <div class="check">
+                <input id="em-ack" type="checkbox" />
+                <label for="em-ack">
+                  I understand: without an email, a lost password can’t be reset, by FVP or anyone, and there are
+                  no refunds.
+                </label>
+              </div>
+            </div>
+            <div class="field">
+              <label for="em-current">Current password</label>
+              <div class="pw">
+                <input id="em-current" type="password" required maxlength="128" autocomplete="current-password" />
+                <button type="button" class="pw-toggle" data-toggle-password="em-current" aria-controls="em-current" hidden>
+                  <span data-label>Show</span><span class="visually-hidden"> password</span>
+                </button>
+              </div>
+            </div>
+            <button type="submit" class="btn">Save email</button>
+          </form>
+        </section>
+      </div>
+
+      <div>
+        <section class="panel panel--danger" aria-labelledby="del-h">
+          <h2 id="del-h">Delete account</h2>
+          <p>
+            This deletes your account and everything stored with it, straight away. It can’t be undone, and
+            the username becomes free for anyone to take.
+          </p>
+          <form id="del-form" class="hub-form" novalidate>
+            <p id="del-status" class="status" role="alert" hidden></p>
+            <div class="field">
+              <label for="del-current">Current password</label>
+              <div class="pw">
+                <input id="del-current" type="password" required maxlength="128" autocomplete="current-password" />
+                <button type="button" class="pw-toggle" data-toggle-password="del-current" aria-controls="del-current" hidden>
+                  <span data-label>Show</span><span class="visually-hidden"> password</span>
+                </button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="del-confirm">Type <code>DELETE</code> to confirm</label>
+              <input id="del-confirm" type="text" required autocomplete="off" autocapitalize="characters" spellcheck="false" />
+            </div>
+            <button type="submit" class="btn btn--danger">Delete my account</button>
+          </form>
+        </section>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<script>
+  import {
+    api,
+    getMe,
+    HubError,
+    say,
+    markInvalid,
+    busy,
+    wirePasswordToggles,
+    hidePasswords,
+    passwordProblem,
+    emailProblem,
+    type Me,
+  } from "../scripts/hub";
+
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+  const loading = $("acct-loading");
+  const outBox = $("acct-out");
+  const errBox = $("acct-error");
+  const inBox = $("acct-in");
+  let me: Me | null = null;
+
+  function show(which: "loading" | "out" | "error" | "in") {
+    loading.hidden = which !== "loading";
+    outBox.hidden = which !== "out";
+    errBox.hidden = which !== "error";
+    inBox.hidden = which !== "in";
+  }
+
+  function signedOut(message = "Sign in to see your account.", heading = "You’re not signed in.", focus = true) {
+    me = null;
+    $("acct-out-h").textContent = heading;
+    $("acct-out-msg").textContent = message;
+    show("out");
+    if (focus) $("acct-out-h").focus();
+  }
+
+  function render(m: Me) {
+    me = m;
+    $("acct-username").textContent = m.username;
+    $("acct-email").textContent = m.email ?? "None. A lost password can’t be reset.";
+    const d = new Date(m.created_at);
+    $("acct-created").textContent = isNaN(d.getTime())
+      ? ""
+      : d.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+    $<HTMLInputElement>("em-email").value = m.email ?? "";
+    syncEmailAck();
+    show("in");
+  }
+
+  async function load() {
+    show("loading");
+    try {
+      const m = await getMe();
+      if (m) render(m);
+      else signedOut(undefined, undefined, false);
+    } catch (e) {
+      $("acct-error-msg").textContent =
+        e instanceof HubError ? e.message : "Something went wrong. Please try again.";
+      show("error");
+    }
+  }
+
+  /** Common error handling for the account forms. Returns nothing; shows the message. */
+  function report(form: HTMLFormElement, status: HTMLElement, err: unknown, fieldFor: Record<string, HTMLElement> = {}) {
+    busy(form, false);
+    const e = err instanceof HubError ? err : new HubError("unknown", "Something went wrong. Please try again.", 0);
+    if (e.status === 401) {
+      signedOut("Your session has ended. Please sign in again.", "You’ve been signed out.");
+      return;
+    }
+    say(status, e.message, "error");
+    markInvalid(form, fieldFor[e.code] ?? null);
+  }
+
+  wirePasswordToggles(document);
+  $("acct-retry").addEventListener("click", load);
+
+  // ---- sign out ----
+  $("signout").addEventListener("click", async () => {
+    const btn = $<HTMLButtonElement>("signout");
+    const status = $("signout-status");
+    btn.disabled = true;
+    try {
+      await api("/api/account/logout", {});
+      signedOut("You can sign in again any time.", "You’re signed out.");
+    } catch (e) {
+      say(status, e instanceof HubError ? e.message : "Something went wrong. Please try again.");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // ---- change password ----
+  {
+    const form = $<HTMLFormElement>("pw-form");
+    const status = $("pw-status");
+    const current = $<HTMLInputElement>("pw-current");
+    const next = $<HTMLInputElement>("pw-new");
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      say(status, "");
+      markInvalid(form, null);
+      if (!current.value) return (say(status, "Please enter your current password."), markInvalid(form, current));
+      const problem = passwordProblem(next.value, me?.username ?? "");
+      if (problem) return (say(status, problem), markInvalid(form, next));
+      busy(form, true);
+      try {
+        await api("/api/account/password", { current_password: current.value, new_password: next.value });
+        busy(form, false);
+        form.reset();
+        hidePasswords(form);
+        say(status, "Password changed. Your other devices have been signed out.", "ok");
+      } catch (err) {
+        report(form, status, err, {
+          wrong_password: current,
+          invalid_password: next,
+          password_equals_username: next,
+        });
+      } finally {
+        busy(form, false);
+      }
+    });
+  }
+
+  // ---- email ----
+  const emInput = $<HTMLInputElement>("em-email");
+  const emAckWrap = $("em-ack-wrap");
+  const emAck = $<HTMLInputElement>("em-ack");
+  /** The acknowledgement is needed only when removing an email the account has. */
+  function syncEmailAck() {
+    const removing = emInput.value.trim() === "" && !!me?.has_email;
+    emAckWrap.hidden = !removing;
+    emAck.required = removing;
+    if (!removing) emAck.checked = false;
+  }
+  emInput.addEventListener("input", syncEmailAck);
+  {
+    const form = $<HTMLFormElement>("em-form");
+    const status = $("em-status");
+    const current = $<HTMLInputElement>("em-current");
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      say(status, "");
+      markInvalid(form, null);
+      const email = emInput.value.trim();
+      if (email) {
+        const problem = emailProblem(email);
+        if (problem) return (say(status, problem), markInvalid(form, emInput));
+      } else if (!me?.has_email) {
+        return say(status, "There’s no email on this account to remove.", "info");
+      } else if (!emAck.checked) {
+        return (
+          say(status, "To remove your email, please tick the box to confirm you understand a lost password can’t be reset."),
+          markInvalid(form, emAck)
+        );
+      }
+      if (!current.value) return (say(status, "Please enter your current password."), markInvalid(form, current));
+      busy(form, true);
+      try {
+        const m = await api<Me>("/api/account/email", {
+          email: email || null,
+          current_password: current.value,
+          ack_no_reset: !email && emAck.checked,
+        });
+        busy(form, false);
+        current.value = "";
+        hidePasswords(form);
+        render(m);
+        say(status, m.email ? "Email saved." : "Email removed.", "ok");
+      } catch (err) {
+        report(form, status, err, {
+          wrong_password: current,
+          invalid_email: emInput,
+          email_taken: emInput,
+          ack_required: emAck,
+        });
+      } finally {
+        busy(form, false);
+      }
+    });
+  }
+
+  // ---- delete ----
+  {
+    const form = $<HTMLFormElement>("del-form");
+    const status = $("del-status");
+    const current = $<HTMLInputElement>("del-current");
+    const confirm = $<HTMLInputElement>("del-confirm");
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      say(status, "");
+      markInvalid(form, null);
+      if (!current.value) return (say(status, "Please enter your current password."), markInvalid(form, current));
+      if (confirm.value.trim() !== "DELETE")
+        return (say(status, "Type DELETE (in capitals) to confirm."), markInvalid(form, confirm));
+      busy(form, true);
+      try {
+        await api("/api/account/delete", { current_password: current.value, confirm: confirm.value.trim() });
+        busy(form, false);
+        form.reset();
+        signedOut("Your account and everything stored with it have been deleted.", "Account deleted.");
+      } catch (err) {
+        report(form, status, err, { wrong_password: current, confirm_required: confirm });
+      } finally {
+        busy(form, false);
+      }
+    });
+  }
+
+  load();
+</script>

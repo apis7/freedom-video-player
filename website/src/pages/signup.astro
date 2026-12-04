@@ -1,0 +1,231 @@
+---
+import Base from "../layouts/Base.astro";
+import "../styles/hub.css";
+---
+<Base
+  title="Create an account"
+  description="Create a Freedom Video Player Hub account: a username and a password, email optional."
+  path="/signup"
+  noindex
+>
+  <section class="wrap hub-page">
+    <header class="page-head">
+      <p class="eyebrow">FVP Hub</p>
+      <h1>Create your account.</h1>
+      <p class="lede">A username and a password. Email is optional.</p>
+    </header>
+
+    <div class="hub-grid">
+      <div>
+        <noscript><p class="noscript">This page needs JavaScript to create an account.</p></noscript>
+        <form id="signup-form" class="panel hub-form needs-js" novalidate aria-labelledby="signup-h">
+          <h2 id="signup-h" class="visually-hidden">Sign-up form</h2>
+          <p id="signup-status" class="status" role="alert" hidden></p>
+
+          <div class="field">
+            <label for="su-username">Username</label>
+            <input
+              id="su-username" name="username" type="text" required
+              minlength="3" maxlength="32" autocomplete="username"
+              autocapitalize="off" spellcheck="false" aria-describedby="su-username-hint"
+            />
+            <p class="hint" id="su-username-hint">
+              3 to 32 characters: letters, digits, and _ . - (start with a letter or a digit).
+            </p>
+          </div>
+
+          <div class="field">
+            <label for="su-password">Password</label>
+            <div class="pw">
+              <input
+                id="su-password" name="password" type="password" required
+                minlength="10" maxlength="128" autocomplete="new-password" aria-describedby="su-password-hint"
+              />
+              <button type="button" class="pw-toggle" data-toggle-password="su-password" aria-controls="su-password" hidden>
+                <span data-label>Show</span><span class="visually-hidden"> password</span>
+              </button>
+            </div>
+            <p class="hint" id="su-password-hint">At least 10 characters, and not the same as your username.</p>
+          </div>
+
+          <div class="field">
+            <label for="su-email">Email <span class="optional">(optional)</span></label>
+            <input
+              id="su-email" name="email" type="email" maxlength="254" autocomplete="email"
+              autocapitalize="off" spellcheck="false" aria-describedby="su-email-hint"
+            />
+            <p class="hint" id="su-email-hint">
+              Only used to help you get back into your account. We send no newsletters.
+            </p>
+          </div>
+
+          <div class="field ack" id="su-ack-wrap">
+            <div class="check">
+              <input id="su-ack" name="ack_no_reset" type="checkbox" required />
+              <label for="su-ack">
+                I understand: without an email, a lost password can’t be reset, by FVP or anyone, and there are
+                no refunds.
+              </label>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="label" id="su-captcha-label">Anti-robot check</span>
+            <altcha-widget
+              challenge="/api/captcha/challenge"
+              name="altcha"
+              aria-labelledby="su-captcha-label"
+              aria-describedby="su-captcha-hint"
+            ></altcha-widget>
+            <p class="hint" id="su-captcha-hint">
+              Your browser solves a small puzzle to show it isn’t a bot. It runs on this site only; no
+              outside service is involved.
+            </p>
+          </div>
+
+          <div class="actions">
+            <button type="submit" class="btn">Create account</button>
+            <p>Already have one? <a href="/login">Sign in</a></p>
+          </div>
+        </form>
+      </div>
+
+      <aside class="hub-aside" aria-labelledby="about-h">
+        <h2 id="about-h">About the Hub</h2>
+        <p>
+          The Hub is where people who use Freedom Video Player will share their profiles. It is
+          <strong>free at launch</strong>. A small, fair charge will come later to support the site.
+        </p>
+        <p>
+          Profiles aren’t on the Hub yet. An account made now keeps your username ready for when they arrive.
+        </p>
+        <p>
+          The player itself, and the <a href="/download">download</a>, never need an account.
+        </p>
+        <p class="muted">
+          What an account stores, and what it doesn’t: see <a href="/privacy">Privacy</a> and
+          <a href="/terms">Terms</a>.
+        </p>
+      </aside>
+    </div>
+  </section>
+</Base>
+
+<script>
+  import "altcha";
+  import {
+    api,
+    getMe,
+    HubError,
+    say,
+    markInvalid,
+    busy,
+    wirePasswordToggles,
+    usernameProblem,
+    passwordProblem,
+    emailProblem,
+    type Me,
+  } from "../scripts/hub";
+
+  type AltchaWidget = HTMLElement & {
+    verify(): Promise<{ payload?: string | null } | null>;
+    reset(): void;
+  };
+
+  const form = document.getElementById("signup-form") as HTMLFormElement;
+  const status = document.getElementById("signup-status");
+  const username = document.getElementById("su-username") as HTMLInputElement;
+  const password = document.getElementById("su-password") as HTMLInputElement;
+  const email = document.getElementById("su-email") as HTMLInputElement;
+  const ackWrap = document.getElementById("su-ack-wrap") as HTMLElement;
+  const ack = document.getElementById("su-ack") as HTMLInputElement;
+  const widget = form.querySelector("altcha-widget") as AltchaWidget | null;
+
+  // Already signed in? Go straight to the account page.
+  getMe()
+    .then((me) => {
+      if (me) location.replace("/account");
+    })
+    .catch(() => {});
+
+  wirePasswordToggles(form);
+
+  // The no-reset acknowledgement is only asked for (and only required) without an email.
+  function syncAck() {
+    const noEmail = email.value.trim() === "";
+    ackWrap.hidden = !noEmail;
+    ack.required = noEmail;
+  }
+  email.addEventListener("input", syncAck);
+  syncAck();
+
+  let captcha: string | null = null;
+  widget?.addEventListener("statechange", (ev) => {
+    const d = (ev as CustomEvent<{ state?: string; payload?: string | null }>).detail;
+    captcha = d?.state === "verified" && d.payload ? d.payload : null;
+  });
+
+  function fail(field: HTMLElement | null, message: string) {
+    say(status, message, "error");
+    markInvalid(form, field);
+  }
+
+  const FIELD_FOR: Record<string, HTMLElement> = {
+    invalid_username: username,
+    reserved_username: username,
+    username_taken: username,
+    invalid_password: password,
+    password_equals_username: password,
+    invalid_email: email,
+    email_taken: email,
+    ack_required: ack,
+  };
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    say(status, "");
+    markInvalid(form, null);
+
+    const u = username.value.trim();
+    const pw = password.value;
+    const em = email.value.trim();
+    let problem: string | null;
+    if ((problem = usernameProblem(u))) return fail(username, problem);
+    if ((problem = passwordProblem(pw, u))) return fail(password, problem);
+    if (em && (problem = emailProblem(em))) return fail(email, problem);
+    if (!em && !ack.checked)
+      return fail(ack, "Without an email, please tick the box to confirm you understand a lost password can’t be reset.");
+
+    busy(form, true);
+    try {
+      if (!captcha && widget) {
+        say(status, "Running the anti-robot check…", "info");
+        const r = await widget.verify();
+        captcha = r?.payload ?? captcha;
+      }
+      if (!captcha) {
+        fail(null, "The anti-robot check didn’t finish. Please run it again.");
+        return;
+      }
+      say(status, "Creating your account…", "info");
+      await api<Me>("/api/account/signup", {
+        username: u,
+        password: pw,
+        email: em || null,
+        ack_no_reset: !em && ack.checked,
+        altcha: captcha,
+      });
+      say(status, "Account created. Taking you to your account page…", "ok");
+      location.assign("/account");
+    } catch (err) {
+      busy(form, false); // re-enable first, so the field can take focus
+      const e = err instanceof HubError ? err : new HubError("unknown", "Something went wrong. Please try again.", 0);
+      fail(FIELD_FOR[e.code] ?? null, e.message);
+      // A captcha solution is single-use: get a fresh one for the next try.
+      captcha = null;
+      widget?.reset();
+    } finally {
+      busy(form, false);
+    }
+  });
+</script>

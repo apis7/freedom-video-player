@@ -5,7 +5,7 @@ import { LEGAL_UPDATED } from "../config";
 ---
 <Base
   title="Privacy"
-  description="Freedom Video Player's website sets no cookies, runs no analytics and collects no personal data. Here is exactly what is and isn't kept."
+  description="Freedom Video Player's website runs no analytics and no ad cookies. Here is exactly what is and isn't kept, including for Hub accounts."
   path="/privacy"
 >
   <div class="wrap">
@@ -19,16 +19,59 @@ import { LEGAL_UPDATED } from "../config";
 
       <h2>This website</h2>
       <ul>
-        <li>It sets <strong>no cookies</strong>.</li>
-        <li>It runs <strong>no analytics and no trackers</strong>, and loads nothing from other companies’ servers.</li>
-        <li>It has <strong>no accounts</strong> and collects <strong>no personal data</strong>.</li>
+        <li>It runs <strong>no analytics, no trackers and no ad cookies</strong>, and loads nothing from other companies’ servers.</li>
+        <li>Browsing it, and downloading the player, needs <strong>no account</strong> and sets <strong>no cookies</strong>.</li>
       </ul>
+
+      <h2>Hub accounts</h2>
+      <p>
+        An account on the FVP Hub is optional. If you make one, this is everything it stores:
+      </p>
+      <ul>
+        <li><strong>Your username.</strong></li>
+        <li>
+          <strong>A hash of your password</strong> (argon2id), never the password itself. Nobody, including us,
+          can read your password back from it.
+        </li>
+        <li>
+          <strong>Your email address, only if you give one.</strong> It is optional. We send no newsletters and,
+          for now, no email at all.
+        </li>
+        <li>
+          <strong>Your sign-in sessions:</strong> when each one started, when it was last used, when it expires,
+          and your browser’s name and version as it reports them (shortened), so a session can be recognised.
+          Each session is kept in a cookie called <code>fvp_session</code>. That cookie exists only to keep you
+          signed in. It holds a random code; we store only a fingerprint (hash) of that code. A session ends when
+          you sign out, after 30 days without use, or when you change your password (which ends your other
+          sessions).
+        </li>
+        <li>When the account was made and last changed, and whether it is active or suspended.</li>
+      </ul>
+      <p>
+        <strong>Rate-limit records.</strong> To stop password guessing and bulk sign-ups, the Hub briefly
+        remembers failed sign-ins and new accounts by IP address and by username. These records are kept in
+        memory only, never written to disk, and are forgotten within about an hour.
+      </p>
+      <p>
+        <strong>Anti-robot check.</strong> The sign-up page asks your browser to solve a small puzzle. It runs
+        on this site only; no outside captcha service is involved, and it sets no cookies.
+      </p>
+      <p>
+        <strong>Deleting your account</strong> (on your account page) deletes all of the above straight away:
+        username, password hash, email and sessions. If a database backup was made before then, the copy in that
+        backup goes when the backup is replaced.
+      </p>
+      <p>
+        <strong>No email, no reset.</strong> Without an email on the account, a lost password can’t be reset, by
+        FVP or anyone. Password reset by email isn’t available yet either.
+      </p>
 
       <h2>Server logs</h2>
       <p>
         Like nearly every web server, ours keeps standard access logs: the IP address of the request, the
-        time, and the page asked for. We use them only for security and to keep the site working, and they
-        are kept for a short time.
+        time, and the page asked for. The Hub also logs account events (such as “account created” or
+        “signed in”) by internal account number, never with passwords, session codes or email addresses. We
+        use these logs only for security and to keep the site working, and they are kept for a short time.
       </p>
 
       <h2>Downloads</h2>

@@ -1,0 +1,290 @@
+//! FVP Hub API — phase 2: accounts.
+
+mod altcha;
+mod config;
+mod cookie;
+mod db;
+mod error;
+mod guard;
+mod password;
+mod ratelimit;
+mod routes;
+mod state;
+mod validate;
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+use axum::extract::DefaultBodyLimit;
+use axum::http::{header, HeaderValue};
+use axum::routing::{get, post};
+use axum::{middleware, Router};
+use sqlx::postgres::PgPoolOptions;
+use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
+use tracing::Level;
+
+use crate::config::Config;
+use crate::state::{unix_now, AppState};
+
+pub const BODY_LIMIT_BYTES: usize = 16 * 1024;
+
+pub fn app(state: AppState) -> Router {
+    Router::new()
+        .route("/api/health", get(routes::health))
+        .route("/api/captcha/challenge", get(routes::captcha_challenge))
+        .route("/api/account/signup", post(routes::signup))
+        .route("/api/account/login", post(routes::login))
+        .route("/api/account/logout", post(routes::logout))
+        .route("/api/account/me", get(routes::me))
+        .route("/api/account/password", post(routes::change_password))
+        .route("/api/account/email", post(routes::change_email))
+        .route("/api/account/delete", post(routes::delete_account))
+        .fallback(routes::not_found)
+        .method_not_allowed_fallback(routes::method_not_allowed)
+        .layer(middleware::from_fn_with_state(state.clone(), guard::csrf))
+        .layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES))
+        .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        // Logs method, path, status and latency only: no headers, bodies or cookies.
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+        )
+        .with_state(state)
+}
+
+/// `fvp-hub healthcheck`: for the Docker HEALTHCHECK (the slim image has no curl).
+fn healthcheck() -> ! {
+    let port = std::env::var("BIND_ADDR")
+        .ok()
+        .and_then(|a| a.parse::<SocketAddr>().ok())
+        .map(|a| a.port())
+        .unwrap_or(8080);
+    let result = (|| -> std::io::Result<bool> {
+        let mut s = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(3))?;
+        s.set_read_timeout(Some(Duration::from_secs(5)))?;
+        s.write_all(b"GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+        let mut buf = [0u8; 16];
+        let n = s.read(&mut buf)?;
+        Ok(buf[..n].starts_with(b"HTTP/1.1 200"))
+    })();
+    std::process::exit(if matches!(result, Ok(true)) { 0 } else { 1 });
+}
+
+#[tokio::main]
+async fn main() {
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        healthcheck();
+    }
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,sqlx=warn".into()),
+        )
+        .with_target(false)
+        .init();
+
+    let cfg = match Config::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("fvp-hub: can't start, configuration is incomplete:\n{e}");
+            std::process::exit(2);
+        }
+    };
+
+    // The database container may still be starting: retry for about a minute.
+    let mut attempt = 0;
+    let pool = loop {
+        attempt += 1;
+        match PgPoolOptions::new()
+            .max_connections(10)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&cfg.database_url)
+            .await
+        {
+            Ok(p) => break p,
+            Err(e) if attempt < 30 => {
+                tracing::warn!(attempt, error = %e, "database not reachable yet, retrying in 2s");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            Err(e) => {
+                eprintln!("fvp-hub: can't connect to the database (DATABASE_URL): {e}");
+                std::process::exit(3);
+            }
+        }
+    };
+
+    if let Err(e) = sqlx::migrate!("./migrations").run(&pool).await {
+        eprintln!("fvp-hub: database migration failed: {e}");
+        std::process::exit(4);
+    }
+    tracing::info!("database ready, migrations applied");
+
+    let bind = cfg.bind_addr;
+    let cookie_secure = cfg.cookie_secure;
+    let site_origin = cfg.site_origin.clone();
+    let state = AppState::new(cfg, pool);
+
+    // Housekeeping: forget stale rate-limit records and spent captchas every
+    // minute; delete expired sessions every hour.
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            let mut n: u64 = 0;
+            loop {
+                tick.tick().await;
+                let now = Instant::now();
+                st.login_ip.prune(now);
+                st.login_user.prune(now);
+                st.signup_ip.prune(now);
+                st.used_challenges.prune(unix_now());
+                if n % 60 == 0 {
+                    match db::delete_expired_sessions(&st.db).await {
+                        Ok(k) if k > 0 => tracing::info!(deleted = k, "expired sessions removed"),
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!(error = %e, "expired-session cleanup failed"),
+                    }
+                }
+                n += 1;
+            }
+        });
+    }
+
+    let listener = match tokio::net::TcpListener::bind(bind).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("fvp-hub: can't listen on {bind}: {e}");
+            std::process::exit(5);
+        }
+    };
+    tracing::info!(%bind, %site_origin, cookie_secure, "fvp-hub listening");
+    axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .expect("server error");
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            s.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = term => {},
+    }
+    tracing::info!("shutting down");
+}
+
+/// Router-level tests that never touch the database (the pool is lazy and
+/// these requests are all rejected before any query).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    const SITE: &str = "https://freedomvideoplayer.online";
+
+    fn test_app() -> Router {
+        let cfg = Config::from_lookup(|k| {
+            match k {
+                "DATABASE_URL" => Some("postgres://nobody:nothing@127.0.0.1:1/none"),
+                "ALTCHA_HMAC_KEY" => Some("0123456789abcdef0123456789abcdef"),
+                "SITE_ORIGIN" => Some(SITE),
+                _ => None,
+            }
+            .map(String::from)
+        })
+        .unwrap();
+        let pool = PgPoolOptions::new().connect_lazy(&cfg.database_url).unwrap();
+        app(AppState::new(cfg, pool))
+    }
+
+    async fn call(req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+        let res = test_app().oneshot(req).await.unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+    }
+
+    #[tokio::test]
+    async fn challenge_endpoint() {
+        let (s, h, j) = call(Request::get("/api/captcha/challenge").body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h.get(header::CACHE_CONTROL).unwrap(), "no-store");
+        assert_eq!(j["algorithm"], "SHA-256");
+        assert!(j["salt"].as_str().unwrap().contains("?expires="));
+        assert_eq!(j["signature"].as_str().unwrap().len(), 64);
+    }
+
+    #[tokio::test]
+    async fn post_without_origin_is_403() {
+        let req = Request::post("/api/account/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"username":"a","password":"b"}"#))
+            .unwrap();
+        let (s, _, j) = call(req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert_eq!(j["error"], "forbidden_origin");
+    }
+
+    #[tokio::test]
+    async fn post_form_encoded_is_403() {
+        let req = Request::post("/api/account/logout")
+            .header(header::ORIGIN, SITE)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("a=b"))
+            .unwrap();
+        let (s, _, j) = call(req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert_eq!(j["error"], "forbidden_content_type");
+    }
+
+    #[tokio::test]
+    async fn me_without_cookie_is_401() {
+        let (s, _, j) = call(Request::get("/api/account/me").body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        assert_eq!(j["error"], "unauthorized");
+    }
+
+    #[tokio::test]
+    async fn oversized_body_is_413_json() {
+        let big = format!(r#"{{"username":"{}","password":"x"}}"#, "a".repeat(BODY_LIMIT_BYTES));
+        let req = Request::post("/api/account/login")
+            .header(header::ORIGIN, SITE)
+            .header(header::CONTENT_TYPE, "application/json")
+            .extension(axum::extract::ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555))))
+            .body(Body::from(big))
+            .unwrap();
+        let (s, _, j) = call(req).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(j["error"], "payload_too_large");
+    }
+
+    #[tokio::test]
+    async fn unknown_route_and_wrong_method_are_json() {
+        let (s, _, j) = call(Request::get("/api/nope").body(Body::empty()).unwrap()).await;
+        assert_eq!((s, j["error"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")));
+        let (s, _, j) = call(Request::get("/api/account/login").body(Body::empty()).unwrap()).await;
+        assert_eq!((s, j["error"].as_str()), (StatusCode::METHOD_NOT_ALLOWED, Some("method_not_allowed")));
+    }
+}

@@ -10,5 +10,10 @@ export default defineConfig({
   build: { format: "file" },
   devToolbar: { enabled: false },
   // Don't inherit the desktop app's PostCSS/Tailwind config from the repo root.
-  vite: { css: { postcss: { plugins: [] } } },
+  vite: {
+    css: { postcss: { plugins: [] } },
+    // `npm run dev` only: send /api to a locally running hub (see hub/README.md).
+    // The hub's SITE_ORIGIN must then be http://localhost:4321 and COOKIE_SECURE=false.
+    server: { proxy: { "/api": "http://127.0.0.1:8080" } },
+  },
 });

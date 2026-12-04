@@ -1,0 +1,200 @@
+/* FVP Hub account pages (/signup, /login, /account). Builds on global.css. */
+
+.hub-page {
+  padding-bottom: clamp(4rem, 9vw, 7rem);
+}
+.hub-page .page-head { padding-bottom: clamp(1.5rem, 3vw, 2.25rem); }
+.hub-page .page-head .lede { margin-bottom: 0; }
+
+.hub-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: clamp(2rem, 5vw, 4.5rem);
+  align-items: start;
+}
+@media (max-width: 860px) {
+  .hub-grid { grid-template-columns: 1fr; }
+}
+
+/* A card, same treatment as the Download page's SmartScreen box. */
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--accent);
+  border-radius: var(--radius);
+  padding: clamp(1.4rem, 3vw, 2rem);
+}
+.panel > h2 {
+  font-size: var(--step-2);
+  margin-bottom: 0.4em;
+}
+.panel > h2 + p { color: var(--muted); }
+.panel--danger { border-top-color: var(--red); }
+.panel + .panel { margin-top: clamp(1.5rem, 3vw, 2rem); }
+
+.hub-aside h2 { font-size: var(--step-2); }
+.hub-aside p, .hub-aside li { color: var(--text); }
+.hub-aside ul { padding-left: 1.2em; margin: 0 0 1.2em; }
+.hub-aside li { margin-bottom: 0.45em; }
+.hub-aside li::marker { color: var(--accent); }
+
+/* ---- form fields ---- */
+.field { margin: 0 0 1.35rem; }
+.field > label,
+.field > .label {
+  display: block;
+  font-weight: 700;
+  color: var(--white);
+  margin-bottom: 0.4rem;
+}
+.field .optional {
+  font-weight: 400;
+  color: var(--muted);
+}
+.hint {
+  font-size: 0.95rem;
+  color: var(--muted);
+  margin: 0.45rem 0 0;
+}
+
+.hub-form input[type="text"],
+.hub-form input[type="email"],
+.hub-form input[type="password"] {
+  display: block;
+  width: 100%;
+  min-height: 3rem;
+  padding: 0.65rem 0.85rem;
+  background: var(--bg);
+  color: var(--white);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  font-family: var(--font-body);
+  font-size: var(--step-0);
+  line-height: 1.3;
+  transition: border-color 0.15s;
+}
+.hub-form input:hover { border-color: var(--muted-app); }
+.hub-form input:focus-visible { border-color: var(--accent-hi); outline-offset: 2px; }
+.hub-form input[aria-invalid="true"] { border-color: var(--red); }
+.hub-form input:disabled { opacity: 0.6; }
+
+/* Password + Show/Hide button side by side. */
+.pw {
+  display: flex;
+  gap: 0.5rem;
+}
+.pw input { flex: 1; min-width: 0; }
+.pw-toggle {
+  flex: none;
+  min-width: 5rem;
+  min-height: 3rem;
+  padding: 0 0.9rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pw-toggle:hover { background: var(--surface-2); border-color: var(--accent); color: var(--white); }
+
+/* Checkbox with its label to the right. */
+.check {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.75rem;
+  align-items: start;
+}
+.check input {
+  width: 1.3rem;
+  height: 1.3rem;
+  margin: 0.2rem 0 0;
+  accent-color: var(--accent);
+}
+.check label { font-weight: 400; color: var(--text); margin: 0; }
+.check input[aria-invalid="true"] { outline: 2px solid var(--red); outline-offset: 2px; }
+
+.ack {
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--red);
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem;
+  background: rgba(216, 58, 58, 0.07);
+}
+.ack label { color: var(--white); }
+
+altcha-widget { display: block; max-width: 100%; }
+
+/* ---- buttons ---- */
+.hub-form .btn,
+.hub-page button.btn { cursor: pointer; }
+.btn:disabled,
+.btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+.btn--danger { --b: var(--red); color: var(--white); }
+.btn--danger:hover {
+  background: #e65050;
+  border-color: #e65050;
+  color: var(--white);
+  box-shadow: 0 10px 30px -12px rgba(216, 58, 58, 0.7);
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 1.75rem;
+  margin-top: 0.5rem;
+}
+.actions p { margin: 0; }
+
+/* ---- status messages (role="alert" / aria-live) ---- */
+.status {
+  margin: 0 0 1.35rem;
+  padding: 0.8rem 1rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  border-left-width: 3px;
+  background: var(--surface-2);
+  color: var(--white);
+  max-width: none;
+}
+.status[data-kind="error"] { border-left-color: var(--red); background: rgba(216, 58, 58, 0.1); }
+.status[data-kind="ok"] { border-left-color: var(--accent); background: rgba(79, 140, 255, 0.1); }
+.status[hidden] { display: none; }
+
+/* ---- account summary ---- */
+.facts { margin: 0 0 1.5rem; border-top: 1px solid var(--border); }
+.facts div {
+  display: grid;
+  grid-template-columns: 9rem 1fr;
+  gap: 1rem;
+  padding: 0.85rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.facts dt {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding-top: 0.2rem;
+}
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 520px) {
+  .facts div { grid-template-columns: 1fr; gap: 0.2rem; }
+}
+
+.noscript {
+  border-left: 3px solid var(--red);
+  padding: 0.8rem 1rem;
+  background: var(--surface);
+}
+
+/* The forms need JavaScript; without it, show the <noscript> note instead. */
+html:not(.js) .needs-js { display: none; }

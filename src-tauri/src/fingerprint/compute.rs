@@ -59,7 +59,34 @@ pub fn compute_for_file(path: &Path) -> Result<Fingerprint, String> {
 
     let duration_ms = (duration_s * 1000.0) as u64;
     let container: String = mpv.get_property("file-format").unwrap_or_default();
-    let codec: String = mpv.get_property("video-codec").unwrap_or_default();
+    // `duration` can appear before the video decoder is set up, so the codec
+    // may still be empty here. If the file has a video track, give the codec
+    // a moment to arrive — reading it too early made some files fingerprint
+    // with no picture samples at all.
+    let has_video_track = {
+        let n: i64 = mpv.get_property("track-list/count").unwrap_or(0);
+        (0..n).any(|i| {
+            mpv.get_property::<String>(&format!("track-list/{i}/type")).unwrap_or_default() == "video"
+                && !mpv.get_property::<bool>(&format!("track-list/{i}/albumart")).unwrap_or(false)
+        })
+    };
+    let mut codec: String = mpv.get_property("video-codec").unwrap_or_default();
+    if codec.is_empty() && has_video_track {
+        let until = Instant::now() + Duration::from_secs(4);
+        while codec.is_empty() && Instant::now() < until {
+            thread::sleep(POLL_INTERVAL);
+            codec = mpv.get_property("video-codec").unwrap_or_default();
+        }
+        if codec.is_empty() {
+            // Still nothing: fall back to the track's codec name so the
+            // screenshots below are at least attempted.
+            let n: i64 = mpv.get_property("track-list/count").unwrap_or(0);
+            codec = (0..n)
+                .find(|i| mpv.get_property::<String>(&format!("track-list/{i}/type")).unwrap_or_default() == "video")
+                .and_then(|i| mpv.get_property::<String>(&format!("track-list/{i}/codec")).ok())
+                .unwrap_or_default();
+        }
+    }
 
     // pHash sampling — only attempt when we know the duration and the file
     // actually has video (otherwise screenshots fail).

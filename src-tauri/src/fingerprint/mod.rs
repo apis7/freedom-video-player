@@ -36,8 +36,10 @@ pub fn compute_cached(path: &std::path::Path) -> Result<crate::profile::format::
         return Ok(fp.clone());
     }
     let fp = compute_for_file(path)?;
-    // duration 0 = the load timed out; don't pin a bad result.
-    if fp.duration_ms > 0 {
+    // Don't pin an incomplete result: duration 0 means the load timed out,
+    // and no picture samples means the screenshots failed (worth retrying
+    // on the next call rather than serving the gap for the whole session).
+    if fp.duration_ms > 0 && !fp.phash_samples.is_empty() {
         *guard = Some(fp.clone());
     }
     Ok(fp)

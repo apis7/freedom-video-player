@@ -78,9 +78,6 @@ pub async fn recent(State(st): State<AppState>, q: Params) -> Result<Response, A
 pub async fn search_movies(State(st): State<AppState>, q: Params) -> Result<Response, ApiError> {
     let p = params(q)?;
     let raw = p.get("q").map(|s| s.trim()).unwrap_or("");
-    if raw.is_empty() {
-        return Err(ApiError::bad_request("query_required", "Type a movie title, or an IMDb id or link."));
-    }
     if raw.chars().count() > SEARCH_MAX_CHARS {
         return Err(ApiError::bad_request("query_too_long", "That search is too long."));
     }
@@ -93,6 +90,14 @@ pub async fn search_movies(State(st): State<AppState>, q: Params) -> Result<Resp
                 .ok_or_else(|| ApiError::bad_request("invalid_year", "The year should be four digits, like 1999."))?,
         ),
     };
+    // A year on its own lists that year's films.
+    if raw.is_empty() {
+        let Some(y) = year else {
+            return Err(ApiError::bad_request("query_required", "Type a movie title, an IMDb id or link, or a year."));
+        };
+        let movies = db_hub::movies_by_year(&st.db, y, SEARCH_LIMIT).await?;
+        return Ok(Json(json!({ "imdb_id": null, "movies": movies })).into_response());
+    }
     if let Some(imdb) = profiles::parse_imdb_id(raw) {
         let movies = db_hub::movies_by_imdb(&st.db, &imdb).await?;
         return Ok(Json(json!({ "imdb_id": imdb, "movies": movies })).into_response());

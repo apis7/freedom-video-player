@@ -167,6 +167,10 @@ altcha-widget {
   --altcha-shadow: none;
 }
 altcha-widget .altcha-main { transition: border-color 0.15s; }
+altcha-widget input[type="checkbox"]:focus-visible {
+  outline: 3px solid var(--accent-hi) !important;
+  outline-offset: 3px !important;
+}
 altcha-widget .altcha-main:hover { border-color: var(--muted-app); }
 altcha-widget .altcha-checkbox-wrap { gap: 0.75rem; }
 altcha-widget .altcha label { color: var(--text); font-size: 1rem; cursor: pointer; }

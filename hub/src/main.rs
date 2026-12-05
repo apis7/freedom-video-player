@@ -57,6 +57,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/match", post(hub_routes::match_profiles))
         .route("/api/hub/recent", get(hub_routes::recent))
         .route("/api/movies/search", get(hub_routes::search_movies))
+        .route("/api/account/session", get(routes::session))
         .route("/api/movies/{id}", get(hub_routes::movie))
         // Uploads carry the whole .free file: their own, larger body limit.
         .route(
@@ -344,7 +345,7 @@ mod tests {
         let (s, _, j) = call(Request::get("/api/movies/0").body(Body::empty()).unwrap()).await;
         assert_eq!((s, j["error"].as_str()), (StatusCode::NOT_FOUND, Some("movie_not_found")));
         // Empty search is refused before any query.
-        let (s, _, j) = call(Request::get("/api/movies/search?q=%20").body(Body::empty()).unwrap()).await;
+        let (s, _, j) = call(Request::get("/api/movies/search?q=%20&year=").body(Body::empty()).unwrap()).await;
         assert_eq!((s, j["error"].as_str()), (StatusCode::BAD_REQUEST, Some("query_required")));
         // GET only.
         let (s, _, _) = call(Request::post("/api/hub/recent").header(header::ORIGIN, SITE).header(header::CONTENT_TYPE, "application/json").body(Body::from("{}")).unwrap()).await;

@@ -117,6 +117,20 @@ impl FromRequestParts<AppState> for Auth {
     }
 }
 
+/// `Option<Auth>`: signed in → Some, signed out (or session ended) → None.
+/// Database errors still fail the request.
+impl axum::extract::OptionalFromRequestParts<AppState> for Auth {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, st: &AppState) -> Result<Option<Self>, Self::Rejection> {
+        match <Auth as FromRequestParts<AppState>>::from_request_parts(parts, st).await {
+            Ok(a) => Ok(Some(a)),
+            Err(e) if e.is_unauthorized() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
 // ---------- handlers ----------
 
 #[derive(Deserialize)]

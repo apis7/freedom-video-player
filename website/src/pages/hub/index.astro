@@ -104,7 +104,8 @@ import "../../styles/hub.css";
     resultsList.replaceChildren();
     say(resultsStatus, "Searching…", "info");
     try {
-      const params = new URLSearchParams({ q: query });
+      const params = new URLSearchParams();
+      if (query) params.set("q", query);
       if (y) params.set("year", y);
       const r = await api<{ imdb_id: string | null; movies: MovieSummary[] }>(`/api/movies/search?${params}`);
       if (r.movies.length === 0) {
@@ -112,7 +113,9 @@ import "../../styles/hub.css";
           resultsStatus,
           r.imdb_id
             ? `No profiles on the Hub yet for ${r.imdb_id}.`
-            : "No movies with profiles match that. Try fewer words, or check the spelling.",
+            : query
+              ? "No movies with profiles match that. Try fewer words, or check the spelling."
+              : `No movies from ${y} have profiles yet.`,
           "info",
         );
       } else {
@@ -129,11 +132,15 @@ import "../../styles/hub.css";
     ev.preventDefault();
     const query = q.value.trim();
     const y = year.value.trim();
-    if (!query) {
+    if (!query && !y) {
+      say(resultsStatus, "Type a movie title, an IMDb id or link, or a year.", "info");
+      results.hidden = false;
+      resultsList.replaceChildren();
       q.focus();
       return;
     }
-    const params = new URLSearchParams({ q: query });
+    const params = new URLSearchParams();
+    if (query) params.set("q", query);
     if (y) params.set("year", y);
     history.replaceState(null, "", `/hub?${params}`);
     search(query, y, true);
@@ -143,10 +150,11 @@ import "../../styles/hub.css";
   {
     const p = new URLSearchParams(location.search);
     const query = (p.get("q") ?? "").trim();
-    if (query) {
+    const y = (p.get("year") ?? "").trim();
+    if (query || y) {
       q.value = query;
-      year.value = p.get("year") ?? "";
-      search(query, year.value.trim(), false);
+      year.value = y;
+      search(query, y, false);
     }
   }
 

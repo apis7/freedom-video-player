@@ -63,7 +63,8 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
 /** The signed-in user, or null when signed out. Other failures throw. */
 export async function getMe(): Promise<Me | null> {
   try {
-    return await api<Me>("/api/account/me");
+    // Always 200 ({ me: null } when signed out), so pages don't log a 401.
+    return (await api<{ me: Me | null }>("/api/account/session")).me;
   } catch (e) {
     if (e instanceof HubError && e.status === 401) return null;
     throw e;

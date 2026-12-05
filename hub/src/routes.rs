@@ -274,6 +274,16 @@ pub async fn me(auth: crate::app_auth::Auth) -> Response {
     with_cookie(Json(Me::from(&auth.user)).into_response(), auth.renewed_cookie)
 }
 
+/// `GET /api/account/session` → `{ "me": {...} }` or `{ "me": null }`, always
+/// 200. The website's header asks this on every page; a signed-out visitor
+/// is normal, not an error, so it shouldn't produce a 401 in the console.
+pub async fn session(auth: Option<crate::app_auth::Auth>) -> Response {
+    match auth {
+        Some(a) => with_cookie(Json(serde_json::json!({ "me": Me::from(&a.user) })).into_response(), a.renewed_cookie),
+        None => Json(serde_json::json!({ "me": null })).into_response(),
+    }
+}
+
 async fn confirm_current_password(
     st: &AppState,
     peer: SocketAddr,

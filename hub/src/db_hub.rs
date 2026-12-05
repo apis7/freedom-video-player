@@ -205,6 +205,21 @@ pub async fn movies_by_imdb(pool: &PgPool, imdb_id: &str) -> Result<Vec<MovieRow
     .await
 }
 
+/// Films from one year that have at least one live profile, by title.
+pub async fn movies_by_year(pool: &PgPool, year: i32, limit: i64) -> Result<Vec<MovieRow>, sqlx::Error> {
+    sqlx::query_as::<_, MovieRow>(&format!(
+        "SELECT {MOVIE_COLS} FROM movies m JOIN latest_profiles lp ON lp.movie_id = m.id
+         WHERE m.year = $1
+         GROUP BY m.id
+         ORDER BY m.title
+         LIMIT $2"
+    ))
+    .bind(year)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
 /// Tolerant title search: substring match OR trigram similarity, on the
 /// normalised title. Exact matches first, then most similar.
 pub async fn search_movies(

@@ -16,6 +16,7 @@ import { AboutModal } from "./components/AboutModal";
 import { ReportErrorModal } from "./components/ReportErrorModal";
 import { FeatureRequestModal } from "./components/FeatureRequestModal";
 import { SafetyBanner } from "./components/SafetyBanner";
+import { HubHost } from "./components/hub/HubHost";
 import { PlayerMode } from "./modes/Player";
 import { CreatorMode } from "./modes/Creator";
 import { LibraryMode } from "./modes/Library";
@@ -269,6 +270,7 @@ export function App() {
       <ReportErrorModal />
       <FeatureRequestModal />
       <SafetyBanner />
+      <HubHost />
       {showFirstRunWizard && (
         <FirstRunWizard onDismiss={() => setShowFirstRunWizard(false)} />
       )}

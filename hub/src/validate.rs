@@ -50,6 +50,38 @@ pub fn username(u: &str) -> Result<String, ApiError> {
     Ok(lower)
 }
 
+/// A pseudonym a profile is published under: the username rules (3–32
+/// characters of `[A-Za-z0-9_.-]`, starting with a letter or digit, not
+/// reserved) plus single spaces inside. Whitespace is trimmed and collapsed
+/// first; slurs are refused. Returns `(display, lower-cased key)`.
+pub fn pseudonym(raw: &str) -> Result<(String, String), ApiError> {
+    let display = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let bad = |m: String| {
+        ApiError::bad_request(
+            "invalid_pseudonym",
+            format!("The profile’s author name “{display}” can’t be used on the Hub: {m} Set a different author name in FVP (Movie info → Author) and upload again."),
+        )
+    };
+    let len = display.chars().count();
+    if !(USERNAME_MIN..=USERNAME_MAX).contains(&len) {
+        return Err(bad(format!("author names are {USERNAME_MIN} to {USERNAME_MAX} characters long.")));
+    }
+    if !display.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | ' ')) {
+        return Err(bad("author names can only use letters A–Z, digits, spaces and the characters _ . -".into()));
+    }
+    if !display.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return Err(bad("author names must start with a letter or a digit.".into()));
+    }
+    let lower = display.to_ascii_lowercase();
+    if RESERVED_USERNAMES.contains(&lower.as_str()) {
+        return Err(bad("that name is reserved.".into()));
+    }
+    if crate::wordlist::is_blocked(&display) {
+        return Err(bad("it contains a word the Hub doesn’t allow.".into()));
+    }
+    Ok((display, lower))
+}
+
 /// 10–128 characters, and not the username (case-insensitive).
 pub fn password(pw: &str, username: &str) -> Result<(), ApiError> {
     let len = pw.chars().count();
@@ -105,6 +137,18 @@ pub fn email(raw: Option<&str>) -> Result<Option<String>, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pseudonyms() {
+        assert_eq!(pseudonym("snippy_the_happy_snipper").unwrap(), ("snippy_the_happy_snipper".into(), "snippy_the_happy_snipper".into()));
+        assert_eq!(pseudonym("  Clean   Cuts 42 ").unwrap(), ("Clean Cuts 42".into(), "clean cuts 42".into()));
+        assert_eq!(pseudonym("SnippyTheHappySnipper").unwrap().1, "snippythehappysnipper");
+        for bad in ["ab", "x".repeat(33).as_str(), "_lead", "bad!", "Admin", " ", "naïve"] {
+            assert_eq!(pseudonym(bad).unwrap_err().code, "invalid_pseudonym", "{bad}");
+        }
+        let slur = &crate::wordlist::bundled()[0];
+        assert!(pseudonym(&format!("the {slur} guy")).is_err());
+    }
 
     #[test]
     fn usernames() {

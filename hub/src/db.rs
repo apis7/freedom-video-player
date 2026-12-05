@@ -12,9 +12,12 @@ pub struct UserRow {
     pub email: Option<String>,
     pub status: String,
     pub created_at: OffsetDateTime,
+    /// The site owner's account(s): exempt from the per-account and per-IP
+    /// upload limits. Set by hand in the database; no UI.
+    pub is_admin: bool,
 }
 
-const USER_COLS: &str = "u.id, u.username, u.password_hash, u.email, u.status, u.created_at";
+const USER_COLS: &str = "u.id, u.username, u.password_hash, u.email, u.status, u.created_at, u.is_admin";
 
 /// A unique-constraint clash the API reports to the user.
 #[derive(Debug, PartialEq, Eq)]
@@ -100,6 +103,7 @@ struct SessionUserRow {
     email: Option<String>,
     status: String,
     created_at: OffsetDateTime,
+    is_admin: bool,
     needs_renewal: bool,
 }
 
@@ -123,6 +127,7 @@ pub async fn session_user(pool: &PgPool, id_hash: &[u8]) -> Result<Option<(UserR
                 email: r.email,
                 status: r.status,
                 created_at: r.created_at,
+                is_admin: r.is_admin,
             },
             r.needs_renewal,
         )
@@ -187,4 +192,141 @@ pub async fn set_email(pool: &PgPool, user_id: i64, email: Option<&str>) -> Resu
 /// Deletes the user; their sessions go with them (ON DELETE CASCADE).
 pub async fn delete_user(pool: &PgPool, user_id: i64) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM users WHERE id = $1").bind(user_id).execute(pool).await.map(|_| ())
+}
+
+// ---------- app tokens (desktop app sign-ins) ----------
+
+/// Keep at most this many app sign-ins per account; signing in on one more
+/// device ends the least recently used.
+pub const MAX_APP_TOKENS_PER_USER: i64 = 20;
+
+pub async fn create_app_token(
+    pool: &PgPool,
+    token_hash: &[u8],
+    user_id: i64,
+    device_name: &str,
+    days: i64,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO app_tokens (token_hash, user_id, device_name, expires_at)
+         VALUES ($1, $2, $3, now() + make_interval(days => $4::int))",
+    )
+    .bind(token_hash)
+    .bind(user_id)
+    .bind(device_name)
+    .bind(days as i32)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM app_tokens WHERE user_id = $1 AND id NOT IN (
+            SELECT id FROM app_tokens WHERE user_id = $1 ORDER BY last_used_at DESC, id DESC LIMIT $2)",
+    )
+    .bind(user_id)
+    .bind(MAX_APP_TOKENS_PER_USER)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+#[derive(Debug, FromRow)]
+struct AppTokenUserRow {
+    id: i64,
+    username: String,
+    password_hash: String,
+    email: Option<String>,
+    status: String,
+    created_at: OffsetDateTime,
+    is_admin: bool,
+    token_id: i64,
+    needs_renewal: bool,
+}
+
+/// The active user behind a live app token, the token's id, and whether the
+/// token is due its (at most daily) sliding renewal.
+pub async fn app_token_user(pool: &PgPool, token_hash: &[u8]) -> Result<Option<(UserRow, i64, bool)>, sqlx::Error> {
+    let row = sqlx::query_as::<_, AppTokenUserRow>(&format!(
+        "SELECT {USER_COLS}, t.id AS token_id, (t.last_used_at < now() - interval '1 day') AS needs_renewal
+         FROM app_tokens t JOIN users u ON u.id = t.user_id
+         WHERE t.token_hash = $1 AND t.expires_at > now() AND u.status = 'active'"
+    ))
+    .bind(token_hash)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| {
+        (
+            UserRow {
+                id: r.id,
+                username: r.username,
+                password_hash: r.password_hash,
+                email: r.email,
+                status: r.status,
+                created_at: r.created_at,
+                is_admin: r.is_admin,
+            },
+            r.token_id,
+            r.needs_renewal,
+        )
+    }))
+}
+
+pub async fn renew_app_token(pool: &PgPool, token_id: i64, days: i64) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE app_tokens SET last_used_at = now(), expires_at = now() + make_interval(days => $2::int)
+         WHERE id = $1",
+    )
+    .bind(token_id)
+    .bind(days as i32)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
+pub async fn delete_app_token_by_hash(pool: &PgPool, token_hash: &[u8]) -> Result<u64, sqlx::Error> {
+    sqlx::query("DELETE FROM app_tokens WHERE token_hash = $1")
+        .bind(token_hash)
+        .execute(pool)
+        .await
+        .map(|r| r.rows_affected())
+}
+
+/// Owner only. `false` when it isn't theirs or doesn't exist.
+pub async fn delete_app_token(pool: &PgPool, token_id: i64, user_id: i64) -> Result<bool, sqlx::Error> {
+    sqlx::query("DELETE FROM app_tokens WHERE id = $1 AND user_id = $2")
+        .bind(token_id)
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .map(|r| r.rows_affected() > 0)
+}
+
+pub async fn delete_user_app_tokens(pool: &PgPool, user_id: i64) -> Result<u64, sqlx::Error> {
+    sqlx::query("DELETE FROM app_tokens WHERE user_id = $1")
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .map(|r| r.rows_affected())
+}
+
+#[derive(Debug, FromRow)]
+pub struct AppTokenRow {
+    pub id: i64,
+    pub device_name: String,
+    pub created_at: OffsetDateTime,
+    pub last_used_at: OffsetDateTime,
+}
+
+/// The account's live app sign-ins, most recently used first.
+pub async fn user_app_tokens(pool: &PgPool, user_id: i64) -> Result<Vec<AppTokenRow>, sqlx::Error> {
+    sqlx::query_as::<_, AppTokenRow>(
+        "SELECT id, device_name, created_at, last_used_at FROM app_tokens
+         WHERE user_id = $1 AND expires_at > now() ORDER BY last_used_at DESC, id DESC",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn delete_expired_app_tokens(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    sqlx::query("DELETE FROM app_tokens WHERE expires_at <= now()").execute(pool).await.map(|r| r.rows_affected())
 }

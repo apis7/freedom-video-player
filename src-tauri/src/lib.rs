@@ -2,6 +2,7 @@ mod autosnip;
 mod commands;
 mod console_attach;
 mod fingerprint;
+mod hub;
 mod library;
 mod net_share;
 #[macro_use]
@@ -65,8 +66,18 @@ pub fn run() {
             if let Some(path) = first_existing_file_arg(&argv) {
                 log!("startup", "forwarding file to existing instance: {path}");
                 let _ = app.emit("cli-open-file", path);
+            } else if let Some(url) = commands::hub::deep_link_arg(&argv) {
+                // "Open in FVP" on the website (fvp://profile/<id>) while FVP
+                // is already running: Windows starts a second instance with
+                // the URL; hand it to this one.
+                log!("startup", "forwarding fvp:// link to existing instance: {url}");
+                let _ = app.emit("deep-link-open", url);
             }
         }))
+        // Registers the fvp:// scheme (the NSIS installer writes it from the
+        // `plugins.deep-link` config). URLs arrive as a command-line argument:
+        // handled above (FVP already running) and in setup() (first launch).
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // ────────────────────────────────────────────────────────
@@ -367,6 +378,11 @@ pub fn run() {
             // path for both. Delay slightly so the frontend listener is
             // attached before we fire.
             let argv: Vec<String> = std::env::args().collect();
+            // fvp:// link on first launch: keep it until the UI asks for it
+            // (hub_take_pending_deep_link), so it can't race the listener.
+            app.manage(commands::hub::PendingDeepLink(parking_lot::Mutex::new(
+                commands::hub::deep_link_arg(&argv),
+            )));
             if let Some(path) = first_existing_file_arg(&argv) {
                 log!("startup", "launch argv contains file: {path} — will emit after frontend mounts");
                 let app_handle = app.app_handle().clone();
@@ -428,6 +444,7 @@ pub fn run() {
             commands::parents_guide::parents_guide_fetch,
             commands::playback::detect_stereo,
             commands::playback::get_file_info,
+            commands::playback::get_source_details,
             commands::playback::extract_audio_clip,
             commands::playback::set_volume_gain,
             commands::playback::audio_replace_log,
@@ -612,6 +629,16 @@ pub fn run() {
             commands::tmdb::tmdb_tv_season,
             commands::peaks::load_peaks,
             commands::peaks::build_peaks,
+            commands::hub::hub_status,
+            commands::hub::hub_check,
+            commands::hub::hub_sign_in,
+            commands::hub::hub_sign_out,
+            commands::hub::hub_find_matches,
+            commands::hub::hub_profile,
+            commands::hub::hub_download,
+            commands::hub::hub_upload,
+            commands::hub::hub_take_pending_deep_link,
+            commands::hub::hub_library_candidates,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FVP");

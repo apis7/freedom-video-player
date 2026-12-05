@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { useAppStore } from "../state/appStore";
+import { useHubStore, hubHintDone, markHubHintDone } from "../state/hubStore";
 
 /**
  * Top-right overlay in Player Mode. Always visible when a file is loaded —
@@ -10,6 +12,8 @@ export function ProfileChip() {
   const detected = useAppStore((s) => s.detectedProfiles);
   const abToggleOn = useAppStore((s) => s.abToggleOn);
   const setSwitcherOpen = useAppStore((s) => s.setSwitcherOpen);
+  const scanPending = useAppStore((s) => s.profileScanPending);
+  const [hintDone, setHintDone] = useState(hubHintDone);
 
   if (!currentFile) return null;
 
@@ -48,7 +52,33 @@ export function ProfileChip() {
     active: "bg-fvp-surface/85 text-fvp-text border-fvp-muted/60 hover:bg-fvp-accent hover:border-fvp-accent hover:text-white",
   } as const;
 
+  // One-time, unobtrusive pointer to the Hub when no local profile matched.
+  // Gone for good once used or closed.
+  const showHint = !hintDone && !scanPending && detected.length === 0;
+  const endHint = () => {
+    markHubHintDone();
+    setHintDone(true);
+  };
+
   return (
+    <>
+    {showHint && (
+      <div className="absolute bottom-12 right-3 z-20 flex items-center gap-1 px-2 py-1 rounded text-[11px] bg-fvp-surface/85 border border-fvp-border text-fvp-muted backdrop-blur-sm">
+        <button
+          className="hover:text-fvp-text"
+          onClick={() => {
+            endHint();
+            useHubStore.getState().openFind();
+          }}
+          title="Look for shared profiles that fit this video"
+        >
+          Find profiles on the FVP Hub
+        </button>
+        <button className="ml-1 hover:text-fvp-text" onClick={endHint} title="Don’t show this again" aria-label="Dismiss">
+          ✕
+        </button>
+      </div>
+    )}
     <button
       onClick={() => setSwitcherOpen(true)}
       title={
@@ -63,5 +93,6 @@ export function ProfileChip() {
     >
       {label}
     </button>
+    </>
   );
 }

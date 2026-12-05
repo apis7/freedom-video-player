@@ -161,6 +161,23 @@ function buildItemsFor(menu: string): MenuItem[] {
       }
       items.push({
         kind: "item",
+        label: "Find profiles on the FVP Hub…",
+        title: "Look for shared profiles that fit this video (sends only its fingerprint)",
+        disabled: !hasFile,
+        onClick: () => void import("../state/hubStore").then((m) => m.useHubStore.getState().openFind()),
+      });
+      if (mode === "creator") {
+        items.push({
+          kind: "item",
+          label: "Upload to FVP Hub…",
+          title: "Share this profile on the FVP Hub (public)",
+          disabled: !hasFile,
+          onClick: () => void import("../state/hubStore").then((m) => m.useHubStore.getState().openUpload()),
+        });
+      }
+      items.push({ kind: "separator" });
+      items.push({
+        kind: "item",
         label: "Save Now Playing as .m3u…",
         disabled: !hasFile,
         onClick: () => void import("../utils/savePlaylist").then((m) => m.savePlaylistFlow()),

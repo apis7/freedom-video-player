@@ -5,6 +5,7 @@ import { HotkeyRecorder } from "../components/HotkeyRecorder";
 import { MAX_AUTHOR_HANDLE_LEN } from "../ipc/types";
 import { LibrarySettingsPanel } from "../components/library/LibrarySettingsPanel";
 import { FamilyViewPinSection } from "../components/FamilyViewPinSection";
+import { HubSettingsSection } from "../components/hub/HubSettingsSection";
 import { STEREO_MODES, getDefaultStereoMode, setDefaultStereoMode, type StereoMode } from "../utils/stereo";
 
 /** Sections shown in the jump-to index at the top of Settings.
@@ -14,6 +15,7 @@ const SECTION_INDEX: { id: string; label: string; icon: string }[] = [
   { id: "settings-section-player-mode", label: "Player Mode", icon: "▶" },
   { id: "settings-section-profile-creator", label: "Profile Creator", icon: "✂️" },
   { id: "settings-section-author-handle", label: "Author handle", icon: "✍️" },
+  { id: "settings-section-fvp-hub", label: "FVP Hub", icon: "🌐" },
   { id: "settings-section-library", label: "Library", icon: "📚" },
   { id: "settings-section-autosnip-subtitle-language", label: "AutoSnip language", icon: "🌐" },
   { id: "settings-section-autosnip-snip-padding", label: "AutoSnip padding", icon: "⏱️" },
@@ -163,12 +165,17 @@ export function SettingsMode() {
       <Section title="Author handle">
         <p className="text-[11px] text-fvp-muted mb-2">
           Optional alias attached to your edits. Stored in each profile's
-          edit history so the sharing site can group your work together
-          and let others find more of your profiles. Use an{" "}
+          edit history, and used as the profile's author (pseudonym) unless
+          you set a different one in the Creator's Movie info. On the FVP
+          Hub, a pseudonym belongs to the first account that uploads with it. Use an{" "}
           <strong className="text-fvp-text">anonymous handle</strong> —
           not your real name. Leave blank to stay fully anonymous.
         </p>
         <AuthorHandleField />
+      </Section>
+
+      <Section title="FVP Hub">
+        <HubSettingsSection />
       </Section>
 
       <Section title="Library">

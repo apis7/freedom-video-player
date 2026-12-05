@@ -276,6 +276,9 @@ export interface AppState {
   imdbId: string | null;
   /** Agenda Notice preface (`.free` metadata.agenda_notice). */
   agendaNotice: import("../ipc/types").AgendaNotice | null;
+  /** Pseudonym the working profile is published under (`.free`
+   *  metadata.author). null = use the Settings author handle on save. */
+  profileAuthor: string | null;
   /** Clean-subtitles exceptions in the working profile (`.free`
    *  payload.subtitle_allows). */
   subtitleAllows: import("../ipc/types").SubtitleAllow[];
@@ -367,6 +370,8 @@ export interface Toast {
   kind: "info" | "warn" | "error";
   /** Duration in ms before auto-dismiss. */
   durationMs: number;
+  /** Optional button inside the toast (e.g. "View on the Hub"). */
+  action?: { label: string; onClick: () => void };
 }
 
 export interface HistorySnapshot {
@@ -439,7 +444,7 @@ export interface AppActions {
   setGoogleCseId: (v: string) => void;
   setFmrSummary: (s: FmrSummary | null) => void;
   setSnipFilterCategory: (c: string | null) => void;
-  showToast: (message: string, kind?: Toast["kind"], durationMs?: number) => void;
+  showToast: (message: string, kind?: Toast["kind"], durationMs?: number, action?: Toast["action"]) => void;
   dismissToast: () => void;
   setBulkProgress: (p: { label: string; completed: number; total: number } | null) => void;
   incrementOpenModalCount: () => void;

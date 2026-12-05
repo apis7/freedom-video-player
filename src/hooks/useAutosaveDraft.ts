@@ -205,6 +205,7 @@ export function useAutosaveDraft() {
             imdb_rating: state.imdbRating,
             imdb_id: state.imdbId,
             agenda_notice: state.agendaNotice,
+            ...(state.profileAuthor ? { author: state.profileAuthor } : {}),
           },
           snips: state.snips,
           groups: state.groups,

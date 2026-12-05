@@ -60,6 +60,11 @@ pub struct Payload {
     /// so older signed profiles re-serialize byte-identically.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subtitle_allows: Vec<SubtitleAllow>,
+    /// The video file the profile was made from (resolution, length,
+    /// bitrate, format, codecs, frame rate). Omitted when unset so older
+    /// signed profiles re-serialize byte-identically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceDetails>,
 }
 
 /// One "let this word through" decision for Clean subtitles.
@@ -197,6 +202,40 @@ pub struct ProfileMetadata {
     /// re-serialize byte-identically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agenda_notice: Option<AgendaNotice>,
+    /// The pseudonym the profile is published under (defaults to the
+    /// app's Settings "Author handle"). ≤ `MAX_AUTHOR_HANDLE_LEN` chars, no
+    /// control characters. Omitted when unset so older signed profiles
+    /// re-serialize byte-identically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+}
+
+/// Technical details of the video file the profile was made from, so
+/// someone with another copy can compare. Never the file name or size
+/// (copy-specific; the Hub strips those). Every field is optional: the
+/// app fills what libmpv reports.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SourceDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Exact length in ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Overall bitrate, bits per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate_bps: Option<u64>,
+    /// Container / format, e.g. "matroska".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_codec: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_codecs: Vec<String>,
+    /// Frames per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
 }
 
 /// Preface text + optional music taken from the movie itself (usually the
@@ -431,6 +470,8 @@ pub const MAX_AUTHORSHIP_EVENTS: usize = 1_000;
 pub const MAX_SUBTITLE_ALLOWS: usize = 5_000;
 pub const MAX_SUBTITLE_ALLOW_WORD_LEN: usize = 100;
 pub const MAX_AUTHOR_HANDLE_LEN: usize = 64;
+pub const MAX_SOURCE_FIELD_LEN: usize = 100;
+pub const MAX_SOURCE_AUDIO_CODECS: usize = 32;
 pub const MAX_MAPS_SUMMARY_LEN: usize = 200;
 pub const MAX_MOVIE_PLOT_LEN: usize = 5_000;
 pub const MAX_AGENDA_NOTICE_LEN: usize = 20_000;
@@ -477,6 +518,8 @@ pub enum ValidationError {
     BeepOutOfRange { snip_id: String, reason: String },
     #[error("imdb_url must start with https:// and reference imdb.com (got {url:?})")]
     BadImdbUrl { url: String },
+    #[error("field \"{field}\" has an invalid value")]
+    InvalidValue { field: String },
 }
 
 impl FreeFile {
@@ -566,6 +609,39 @@ impl FreeFile {
         }
         if let Some(s) = &p.metadata.imdb_id {
             check_field_len("metadata.imdb_id", s, MAX_IMDB_ID_LEN)?;
+        }
+        if let Some(a) = &p.metadata.author {
+            check_field_len("metadata.author", a, MAX_AUTHOR_HANDLE_LEN)?;
+            if a.chars().any(char::is_control) {
+                return Err(ValidationError::InvalidValue { field: "metadata.author".into() });
+            }
+        }
+        if let Some(src) = &p.source {
+            for (field, v) in [("source.container", &src.container), ("source.video_codec", &src.video_codec)] {
+                if let Some(v) = v {
+                    check_field_len(field, v, MAX_SOURCE_FIELD_LEN)?;
+                }
+            }
+            if src.audio_codecs.len() > MAX_SOURCE_AUDIO_CODECS {
+                return Err(ValidationError::FieldTooLong {
+                    field: "source.audio_codecs".into(),
+                    actual: src.audio_codecs.len(),
+                    max: MAX_SOURCE_AUDIO_CODECS,
+                });
+            }
+            for c in &src.audio_codecs {
+                check_field_len("source.audio_codecs[]", c, MAX_SOURCE_FIELD_LEN)?;
+            }
+            if let Some(f) = src.fps {
+                if !f.is_finite() || !(0.0..=1000.0).contains(&f) {
+                    return Err(ValidationError::InvalidValue { field: "source.fps".into() });
+                }
+            }
+            for (field, v) in [("source.width", src.width), ("source.height", src.height)] {
+                if v.is_some_and(|v| v > 100_000) {
+                    return Err(ValidationError::InvalidValue { field: field.into() });
+                }
+            }
         }
 
         // Fingerprint sanity.
@@ -881,6 +957,7 @@ impl FreeFile {
                     imdb_rating: None,
                     imdb_id: None,
                     agenda_notice: None,
+                    author: None,
                 },
                 snips: Vec::new(),
                 groups: Vec::new(),
@@ -890,6 +967,7 @@ impl FreeFile {
                 completed_at: None,
                 authorship_history: Vec::new(),
                 subtitle_allows: Vec::new(),
+                source: None,
             },
         }
     }
@@ -1199,5 +1277,66 @@ mod tests {
             }
             _ => panic!("expected AudioReplace"),
         }
+    }
+
+    #[test]
+    fn author_and_source_omitted_when_none() {
+        let f = FreeFile::new(sample_fingerprint(), "X");
+        let json = serde_json::to_string(&f).unwrap();
+        assert!(!json.contains("\"author\""));
+        assert!(!json.contains("\"source\""));
+        // Older files without them load with None.
+        let back: FreeFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.payload.metadata.author, None);
+        assert_eq!(back.payload.source, None);
+    }
+
+    #[test]
+    fn author_and_source_round_trip() {
+        let mut f = FreeFile::new(sample_fingerprint(), "X");
+        f.payload.metadata.author = Some("snippy_the_happy_snipper".into());
+        f.payload.source = Some(SourceDetails {
+            width: Some(1920),
+            height: Some(800),
+            duration_ms: Some(7_201_234),
+            bitrate_bps: Some(8_500_000),
+            container: Some("matroska".into()),
+            video_codec: Some("hevc".into()),
+            audio_codecs: vec!["eac3".into(), "aac".into()],
+            fps: Some(23.976),
+        });
+        f.validate().unwrap();
+        let back: FreeFile = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+        assert_eq!(back, f);
+        // Partial source: empty parts are left out of the JSON.
+        f.payload.source = Some(SourceDetails { width: Some(640), ..Default::default() });
+        let json = serde_json::to_string(&f.payload.source).unwrap();
+        assert_eq!(json, "{\"width\":640}");
+    }
+
+    #[test]
+    fn author_and_source_validation() {
+        let mut f = FreeFile::new(sample_fingerprint(), "X");
+        f.payload.metadata.author = Some("a".repeat(MAX_AUTHOR_HANDLE_LEN));
+        assert!(f.validate().is_ok());
+        f.payload.metadata.author = Some("a".repeat(MAX_AUTHOR_HANDLE_LEN + 1));
+        assert!(matches!(f.validate(), Err(ValidationError::FieldTooLong { .. })));
+        f.payload.metadata.author = Some("bad
+name".into());
+        assert!(matches!(f.validate(), Err(ValidationError::InvalidValue { .. })));
+        f.payload.metadata.author = None;
+
+        f.payload.source = Some(SourceDetails { fps: Some(f64::INFINITY), ..Default::default() });
+        assert!(f.validate().is_err());
+        f.payload.source = Some(SourceDetails { fps: Some(-1.0), ..Default::default() });
+        assert!(f.validate().is_err());
+        f.payload.source = Some(SourceDetails { width: Some(200_000), ..Default::default() });
+        assert!(f.validate().is_err());
+        f.payload.source = Some(SourceDetails { container: Some("x".repeat(MAX_SOURCE_FIELD_LEN + 1)), ..Default::default() });
+        assert!(f.validate().is_err());
+        f.payload.source = Some(SourceDetails { audio_codecs: vec!["aac".into(); MAX_SOURCE_AUDIO_CODECS + 1], ..Default::default() });
+        assert!(f.validate().is_err());
+        f.payload.source = Some(SourceDetails { fps: Some(29.97), audio_codecs: vec!["aac".into()], ..Default::default() });
+        assert!(f.validate().is_ok());
     }
 }

@@ -276,6 +276,29 @@ mod tests {
         assert_eq!(used.len(), 0);
     }
 
+    /// The desktop app solves upload challenges with fvp-core's solver; the
+    /// server must accept its answers exactly like the browser widget's.
+    #[test]
+    fn app_solver_is_accepted_by_the_verifier() {
+        let a = Altcha::new(KEY.to_vec()); // real difficulty (MAX_NUMBER)
+        let used = UsedChallenges::new(10);
+        for seed in 0..3 {
+            let c = a.create(1_000_000, &mut StdRng::seed_from_u64(seed));
+            // Round-trip through JSON, as the app receives it.
+            let app_c: fvp_core::altcha::Challenge = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+            let payload = fvp_core::altcha::solve(&app_c).unwrap();
+            let v = a.verify(&payload, 1_000_010).unwrap();
+            assert!(used.spend(&v, 1_000_010).is_ok());
+            // ...and it's single use like any other.
+            assert_eq!(used.spend(&a.verify(&payload, 1_000_011).unwrap(), 1_000_011), Err(AltchaError::AlreadyUsed));
+        }
+        // A challenge from another key still fails, solver or not.
+        let other = Altcha::new(b"another-key-another-key-another-key".to_vec());
+        let c = other.create(1_000_000, &mut StdRng::seed_from_u64(9));
+        let app_c: fvp_core::altcha::Challenge = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(a.verify(&fvp_core::altcha::solve(&app_c).unwrap(), 1_000_010), Err(AltchaError::BadSignature));
+    }
+
     #[test]
     fn used_set_full_fails_closed_until_pruned() {
         let used = UsedChallenges::new(2);

@@ -1,6 +1,8 @@
-//! FVP Hub API — accounts (phase 2) and the profile Hub (phase 3).
+//! FVP Hub API — accounts (phase 2), the profile Hub (phase 3) and the
+//! desktop app's access to it (phase 4: app sign-in, matching).
 
 mod altcha;
+mod app_auth;
 mod config;
 mod cookie;
 mod db;
@@ -8,6 +10,7 @@ mod db_hub;
 mod error;
 mod guard;
 mod hub_routes;
+mod matching;
 mod password;
 mod profiles;
 mod ratelimit;
@@ -47,6 +50,11 @@ pub fn app(state: AppState) -> Router {
         .route("/api/account/email", post(routes::change_email))
         .route("/api/account/delete", post(routes::delete_account))
         .route("/api/account/profiles", get(hub_routes::my_profiles))
+        .route("/api/account/apps", get(app_auth::list))
+        .route("/api/account/apps/{id}/revoke", post(app_auth::revoke))
+        .route("/api/app/login", post(app_auth::login))
+        .route("/api/app/logout", post(app_auth::logout))
+        .route("/api/match", post(hub_routes::match_profiles))
         .route("/api/hub/recent", get(hub_routes::recent))
         .route("/api/movies/search", get(hub_routes::search_movies))
         .route("/api/movies/{id}", get(hub_routes::movie))
@@ -169,6 +177,7 @@ async fn main() {
                 st.login_ip.prune(now);
                 st.login_user.prune(now);
                 st.signup_ip.prune(now);
+                st.match_ip.prune(now);
                 st.upload_limits.prune(now);
                 st.used_challenges.prune(unix_now());
                 if n % 60 == 0 {
@@ -176,6 +185,11 @@ async fn main() {
                         Ok(k) if k > 0 => tracing::info!(deleted = k, "expired sessions removed"),
                         Ok(_) => {}
                         Err(e) => tracing::warn!(error = %e, "expired-session cleanup failed"),
+                    }
+                    match db::delete_expired_app_tokens(&st.db).await {
+                        Ok(k) if k > 0 => tracing::info!(deleted = k, "expired app sign-ins removed"),
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!(error = %e, "expired app sign-in cleanup failed"),
                     }
                 }
                 n += 1;
@@ -335,6 +349,79 @@ mod tests {
         // GET only.
         let (s, _, _) = call(Request::post("/api/hub/recent").header(header::ORIGIN, SITE).header(header::CONTENT_TYPE, "application/json").body(Body::from("{}")).unwrap()).await;
         assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    fn peer() -> axum::extract::ConnectInfo<SocketAddr> {
+        axum::extract::ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5555)))
+    }
+
+    #[tokio::test]
+    async fn app_endpoints_without_db() {
+        // App sign-in needs no Origin (the app has none). An empty username is
+        // refused before any query, with the generic error.
+        let req = Request::post("/api/app/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .extension(peer())
+            .body(Body::from(r#"{"username":"","password":"x","device_name":"PC"}"#))
+            .unwrap();
+        let (s, _, j) = call(req).await;
+        assert_eq!((s, j["error"].as_str()), (StatusCode::UNAUTHORIZED, Some("wrong_credentials")));
+        assert!(j.get("token").is_none());
+        // ...but it still has to be JSON.
+        let req = Request::post("/api/app/login")
+            .header(header::CONTENT_TYPE, "text/plain")
+            .extension(peer())
+            .body(Body::from("x"))
+            .unwrap();
+        assert_eq!(call(req).await.2["error"], "forbidden_content_type");
+
+        // Matching: no Origin, no account; a bad fingerprint is refused before any query.
+        let req = Request::post("/api/match")
+            .header(header::CONTENT_TYPE, "application/json")
+            .extension(peer())
+            .body(Body::from(r#"{"duration_ms":0,"container":"","codec":"","phash_samples":[]}"#))
+            .unwrap();
+        let (s, _, j) = call(req).await;
+        assert_eq!((s, j["error"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_fingerprint")));
+
+        // A malformed bearer token is 401, and it skips the Origin check (not 403).
+        let bad = "Bearer not-a-token";
+        let (s, _, j) = call(Request::get("/api/account/me").header(header::AUTHORIZATION, bad).body(Body::empty()).unwrap()).await;
+        assert_eq!((s, j["error"].as_str()), (StatusCode::UNAUTHORIZED, Some("unauthorized")));
+        let req = Request::post("/api/profiles")
+            .header(header::AUTHORIZATION, bad)
+            .header(header::CONTENT_TYPE, "application/json")
+            .extension(peer())
+            .body(Body::from(r#"{"free":"x"}"#))
+            .unwrap();
+        assert_eq!(call(req).await.0, StatusCode::UNAUTHORIZED);
+        let (s, _, _) = call(Request::get("/api/profiles/1/download").header(header::AUTHORIZATION, bad).body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let req = Request::post("/api/app/logout")
+            .header(header::AUTHORIZATION, bad)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        assert_eq!(call(req).await.0, StatusCode::UNAUTHORIZED);
+        // Without a token, app logout is an ordinary POST: Origin required.
+        let req = Request::post("/api/app/logout").header(header::CONTENT_TYPE, "application/json").body(Body::from("{}")).unwrap();
+        assert_eq!(call(req).await.2["error"], "forbidden_origin");
+
+        // Account management never takes a bearer token, even a well-formed one.
+        let good = format!("Bearer {}", cookie::new_token());
+        let req = Request::post("/api/account/password")
+            .header(header::AUTHORIZATION, &good)
+            .header(header::CONTENT_TYPE, "application/json")
+            .extension(peer())
+            .body(Body::from(r#"{"current_password":"a","new_password":"b"}"#))
+            .unwrap();
+        let (s, _, j) = call(req).await;
+        assert_eq!((s, j["error"].as_str()), (StatusCode::FORBIDDEN, Some("browser_only")));
+        let (s, _, j) = call(Request::get("/api/account/apps").header(header::AUTHORIZATION, &good).body(Body::empty()).unwrap()).await;
+        assert_eq!((s, j["error"].as_str()), (StatusCode::FORBIDDEN, Some("browser_only")));
+        // The website's list of app sign-ins needs the session cookie.
+        let (s, _, _) = call(Request::get("/api/account/apps").body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

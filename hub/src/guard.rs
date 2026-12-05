@@ -10,18 +10,30 @@ use axum::response::{IntoResponse, Response};
 use crate::error::ApiError;
 use crate::state::AppState;
 
+/// Paths the desktop app POSTs to before it has a token (or without one):
+/// app sign-in (the token comes back in the body, no cookie is set) and the
+/// read-only fingerprint match. Exempt from the Origin check only.
+pub const ORIGIN_EXEMPT_PATHS: &[&str] = &["/api/app/login", "/api/match"];
+
 /// Every state-changing request must be `Content-Type: application/json`
 /// and carry `Origin` equal to SITE_ORIGIN. Otherwise 403.
+///
+/// `origin_exempt`: the request uses bearer-token auth (the desktop app), or
+/// goes to one of `ORIGIN_EXEMPT_PATHS`. CSRF needs a browser that attaches
+/// credentials by itself; a bearer token is never attached automatically
+/// (and a cross-site page can't add an `Authorization` header without a CORS
+/// preflight, which this API never approves). The JSON rule still applies.
 pub fn csrf_check(
     method: &Method,
     content_type: Option<&str>,
     origin: Option<&str>,
     site_origin: &str,
+    origin_exempt: bool,
 ) -> Result<(), ApiError> {
     if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
         return Ok(());
     }
-    if origin != Some(site_origin) {
+    if !origin_exempt && origin != Some(site_origin) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "forbidden_origin",
@@ -45,7 +57,8 @@ pub async fn csrf(State(st): State<AppState>, req: Request, next: Next) -> Respo
     let h = req.headers();
     let ct = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
     let origin = h.get(header::ORIGIN).and_then(|v| v.to_str().ok());
-    if let Err(e) = csrf_check(req.method(), ct, origin, &st.cfg.site_origin) {
+    let exempt = crate::app_auth::has_bearer_scheme(h) || ORIGIN_EXEMPT_PATHS.contains(&req.uri().path());
+    if let Err(e) = csrf_check(req.method(), ct, origin, &st.cfg.site_origin, exempt) {
         return e.into_response();
     }
     next.run(req).await
@@ -98,21 +111,32 @@ mod tests {
     #[test]
     fn csrf_rules() {
         let json = Some("application/json");
-        assert!(csrf_check(&Method::GET, None, None, SITE).is_ok());
-        assert!(csrf_check(&Method::POST, json, Some(SITE), SITE).is_ok());
-        assert!(csrf_check(&Method::POST, Some("application/json; charset=utf-8"), Some(SITE), SITE).is_ok());
+        assert!(csrf_check(&Method::GET, None, None, SITE, false).is_ok());
+        assert!(csrf_check(&Method::POST, json, Some(SITE), SITE, false).is_ok());
+        assert!(csrf_check(&Method::POST, Some("application/json; charset=utf-8"), Some(SITE), SITE, false).is_ok());
 
-        let e = csrf_check(&Method::POST, json, None, SITE).unwrap_err();
+        let e = csrf_check(&Method::POST, json, None, SITE, false).unwrap_err();
         assert_eq!((e.status, e.code), (StatusCode::FORBIDDEN, "forbidden_origin"));
-        let e = csrf_check(&Method::POST, json, Some("https://evil.example"), SITE).unwrap_err();
+        let e = csrf_check(&Method::POST, json, Some("https://evil.example"), SITE, false).unwrap_err();
         assert_eq!(e.code, "forbidden_origin");
-        let e = csrf_check(&Method::POST, json, Some("https://freedomvideoplayer.online.evil.example"), SITE).unwrap_err();
+        let e = csrf_check(&Method::POST, json, Some("https://freedomvideoplayer.online.evil.example"), SITE, false).unwrap_err();
         assert_eq!(e.code, "forbidden_origin");
-        let e = csrf_check(&Method::POST, Some("text/plain"), Some(SITE), SITE).unwrap_err();
+        let e = csrf_check(&Method::POST, Some("text/plain"), Some(SITE), SITE, false).unwrap_err();
         assert_eq!((e.status, e.code), (StatusCode::FORBIDDEN, "forbidden_content_type"));
-        let e = csrf_check(&Method::POST, Some("application/x-www-form-urlencoded"), Some(SITE), SITE).unwrap_err();
+        let e = csrf_check(&Method::POST, Some("application/x-www-form-urlencoded"), Some(SITE), SITE, false).unwrap_err();
         assert_eq!(e.code, "forbidden_content_type");
-        assert!(csrf_check(&Method::DELETE, None, Some(SITE), SITE).is_err());
+        assert!(csrf_check(&Method::DELETE, None, Some(SITE), SITE, false).is_err());
+    }
+
+    #[test]
+    fn bearer_requests_skip_origin_but_not_json() {
+        let json = Some("application/json");
+        // The desktop app sends no Origin.
+        assert!(csrf_check(&Method::POST, json, None, SITE, true).is_ok());
+        assert!(csrf_check(&Method::POST, json, Some("https://evil.example"), SITE, true).is_ok());
+        let e = csrf_check(&Method::POST, Some("text/plain"), None, SITE, true).unwrap_err();
+        assert_eq!(e.code, "forbidden_content_type");
+        assert_eq!(csrf_check(&Method::POST, None, None, SITE, true).unwrap_err().code, "forbidden_content_type");
     }
 
     fn xff(v: &str) -> HeaderMap {

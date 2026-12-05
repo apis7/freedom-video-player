@@ -19,7 +19,8 @@ use crate::error::{ApiError, ApiJson};
 use crate::guard::client_ip_from;
 use crate::profiles::{self, MovieForm};
 use crate::ratelimit::retry_secs;
-use crate::routes::{with_cookie, Session};
+use crate::app_auth::Auth;
+use crate::routes::with_cookie;
 use crate::state::{unix_now, AppState};
 
 const RECENT_DEFAULT: i64 = 20;
@@ -112,18 +113,30 @@ pub async fn movie(State(st): State<AppState>, Path(raw): Path<String>) -> Resul
     Ok(Json(json!({ "movie": m, "profiles": rows.iter().map(|r| r.card()).collect::<Vec<_>>() })).into_response())
 }
 
-pub async fn profile(State(st): State<AppState>, Path(raw): Path<String>) -> Result<Response, ApiError> {
+pub async fn profile(State(st): State<AppState>, headers: HeaderMap, Path(raw): Path<String>) -> Result<Response, ApiError> {
     let id = path_id(&raw, profile_not_found)?;
     let row = db_hub::active_profile(&st.db, id).await?.ok_or_else(profile_not_found)?;
     let versions = db_hub::versions(&st.db, row.lineage_id).await?;
-    Ok(Json(row.detail(&versions)).into_response())
+    let mut v = row.detail(&versions);
+    // The page shows the pseudonym, not the account; tell a signed-in
+    // uploader that this one is theirs (for "your own downloads aren't counted").
+    let mine = match crate::cookie::read(&headers) {
+        Some(t) => crate::db::session_user(&st.db, &crate::cookie::hash_token(&t))
+            .await?
+            .is_some_and(|(u, _)| u.id == row.uploader_id),
+        None => false,
+    };
+    if let Some(o) = v.as_object_mut() {
+        o.insert("uploaded_by_you".into(), json!(mine));
+    }
+    Ok(Json(v).into_response())
 }
 
 // ---------- signed in ----------
 
 pub async fn download(
     State(st): State<AppState>,
-    session: Session,
+    session: Auth,
     Path(raw): Path<String>,
 ) -> Result<Response, ApiError> {
     let id = path_id(&raw, profile_not_found)?;
@@ -163,13 +176,16 @@ pub async fn upload(
     State(st): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    session: Session,
+    session: Auth,
     ApiJson(req): ApiJson<UploadReq>,
 ) -> Result<Response, ApiError> {
     let ip = client_ip_from(&ConnectInfo(peer), &headers).to_string();
     let user_key = session.user.id.to_string();
     let now = Instant::now();
-    if let Err(wait) = st.upload_limits.check(&user_key, &ip, now) {
+    // The site owner's account(s) skip the per-account and per-IP limits;
+    // the site-wide daily cap below still applies.
+    let exempt = session.user.is_admin;
+    if let (false, Err(wait)) = (exempt, st.upload_limits.check(&user_key, &ip, now)) {
         let mut e = ApiError::rate_limited(retry_secs(wait));
         e.message = format!(
             "You’ve reached the upload limit ({} an hour, {} a day). Please try again later.",
@@ -193,6 +209,23 @@ pub async fn upload(
     .map_err(|_| ApiError::internal())?;
     let (prepared, altcha) = prepared?;
 
+    // The pseudonym it's published under: the file's, else the username.
+    // Checked before the captcha is spent.
+    let (author_display, author_lower) = match &prepared.author {
+        Some(a) => a.clone(),
+        None => (session.user.username.clone(), session.user.username.to_ascii_lowercase()),
+    };
+    let pseudonym_taken = || {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "pseudonym_taken",
+            format!("The pseudonym “{author_display}” belongs to another account. Sign in as that account, or set a different author name in FVP."),
+        )
+    };
+    if !db_hub::pseudonym_available(&st.db, &author_lower, session.user.id).await? {
+        return Err(pseudonym_taken());
+    }
+
     let unix = unix_now();
     if let Err(e) = st.altcha.verify(&altcha, unix).and_then(|v| st.used_challenges.spend(&v, unix)) {
         let message = match e {
@@ -215,7 +248,10 @@ pub async fn upload(
     }
 
     let mut tx = st.db.begin().await?;
-    let created = match db_hub::create_profile(&mut *tx, session.user.id, &prepared).await {
+    if !db_hub::claim_pseudonym(&mut *tx, &author_display, &author_lower, session.user.id).await? {
+        return Err(pseudonym_taken());
+    }
+    let created = match db_hub::create_profile(&mut *tx, session.user.id, &prepared, &author_display).await {
         Ok(c) => c,
         Err(CreateError::Duplicate) => {
             drop(tx);
@@ -234,13 +270,16 @@ pub async fn upload(
         drop_file_if_unused(&st, &prepared.sha256).await;
         return Err(e.into());
     }
-    st.upload_limits.record(&user_key, &ip, now);
+    if !exempt {
+        st.upload_limits.record(&user_key, &ip, now);
+    }
     tracing::info!(
         user_id = session.user.id,
         profile_id = created.id,
         movie_id = created.movie_id,
         version = created.version,
         signed = prepared.signed,
+        from_app = session.app_token_id.is_some(),
         "profile uploaded"
     );
     let res = (StatusCode::CREATED, Json(json!({ "id": created.id, "movie_id": created.movie_id, "version": created.version })))
@@ -248,7 +287,7 @@ pub async fn upload(
     Ok(with_cookie(res, session.renewed_cookie))
 }
 
-pub async fn my_profiles(State(st): State<AppState>, session: Session) -> Result<Response, ApiError> {
+pub async fn my_profiles(State(st): State<AppState>, session: Auth) -> Result<Response, ApiError> {
     let rows = db_hub::user_profiles(&st.db, session.user.id).await?;
     let res = Json(json!({ "profiles": rows.iter().map(|r| r.card()).collect::<Vec<_>>() })).into_response();
     Ok(with_cookie(res, session.renewed_cookie))
@@ -256,7 +295,7 @@ pub async fn my_profiles(State(st): State<AppState>, session: Session) -> Result
 
 pub async fn delete_profile(
     State(st): State<AppState>,
-    session: Session,
+    session: crate::routes::Session,
     Path(raw): Path<String>,
     ApiJson(_body): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
@@ -267,4 +306,55 @@ pub async fn delete_profile(
     drop_file_if_unused(&st, &sha).await;
     tracing::info!(user_id = session.user.id, profile_id = id, "profile removed by its uploader");
     Ok(with_cookie(Json(json!({ "ok": true })).into_response(), session.renewed_cookie))
+}
+
+// ---------- matching ----------
+
+/// `POST /api/match` (no account needed): Hub profiles for a video, from its
+/// fingerprint. Exact matches first, then close ones; at most 20.
+pub async fn match_profiles(
+    State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    ApiJson(req): ApiJson<crate::matching::MatchReq>,
+) -> Result<Response, ApiError> {
+    use crate::matching;
+    let ip = client_ip_from(&ConnectInfo(peer), &headers).to_string();
+    let now = Instant::now();
+    if let Err(wait) = st.match_ip.check(&ip, now) {
+        let mut e = ApiError::rate_limited(retry_secs(wait));
+        e.message = "Too many profile searches from your network. Please wait a few minutes and try again.".into();
+        return Err(e);
+    }
+    st.match_ip.record(&ip, now);
+    let req = matching::validate(req)?;
+    let (lo, hi) = matching::duration_window(req.duration_ms);
+    let candidates =
+        db_hub::match_candidates(&st.db, lo, hi, req.duration_ms as i64, matching::MAX_CANDIDATES).await?;
+    let ranked = tokio::task::spawn_blocking(move || matching::rank(&candidates, &req))
+        .await
+        .map_err(|_| ApiError::internal())?;
+    let ids: Vec<i64> = ranked.iter().map(|(id, _)| *id).collect();
+    let rows = db_hub::profiles_by_ids(&st.db, &ids).await?;
+    let by_id: HashMap<i64, &db_hub::ProfileRow> = rows.iter().map(|r| (r.id, r)).collect();
+    // Exact first, then close; within each, most downloaded, then newest.
+    let mut hits: Vec<(matching::HubQuality, &db_hub::ProfileRow)> =
+        ranked.iter().filter_map(|(id, q)| by_id.get(id).map(|r| (*q, *r))).collect();
+    hits.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then(b.1.downloads.cmp(&a.1.downloads))
+            .then(b.1.created_at.cmp(&a.1.created_at))
+    });
+    hits.truncate(matching::MAX_RESULTS);
+    let matches: Vec<Value> = hits
+        .into_iter()
+        .map(|(q, r)| {
+            let mut card = r.card();
+            if let Some(o) = card.as_object_mut() {
+                o.insert("quality".into(), json!(q.as_str()));
+            }
+            card
+        })
+        .collect();
+    Ok(Json(json!({ "matches": matches })).into_response())
 }

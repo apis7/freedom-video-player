@@ -35,6 +35,18 @@ export function ToastOverlay() {
       title="Click to dismiss"
     >
       {toast.message}
+      {toast.action && (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            toast.action!.onClick();
+            dismiss();
+          }}
+          className="ml-3 px-2 py-0.5 rounded bg-fvp-accent text-white text-xs font-medium hover:opacity-90"
+        >
+          {toast.action.label}
+        </button>
+      )}
     </div>
   );
 }

@@ -7,6 +7,7 @@ import {
   MAX_MAPS_SUMMARY_LEN,
   MAX_MOVIE_PLOT_LEN,
   MAX_STARS_PER_MOVIE,
+  MAX_AUTHOR_HANDLE_LEN,
   type MapsRating,
   type MapsTier,
   type TmdbMovieDetails,
@@ -40,6 +41,7 @@ export function MovieInfoPanel({ mode }: Props) {
       <PlotField mode={mode} />
       <MapsRatings mode={mode} />
       <ExternalRatings mode={mode} />
+      <ProfileAuthorAndFinished mode={mode} />
       <SnipSummarySection rows={snipSummary} />
       <FileInfoSection />
     </div>
@@ -264,6 +266,60 @@ function filenameStem(path: string | null): string {
   if (!path) return "";
   const file = path.split(/[\\/]/).pop() ?? "";
   return file.replace(/\.[^.]+$/, "");
+}
+
+/* ──────────────── Author (pseudonym) / Finished date ─────────────── */
+
+/** "Finished <date>" from a profile's `completed_at` (Unix seconds). */
+export function finishedLabel(completedAt: number | null | undefined): string | null {
+  if (!completedAt) return null;
+  const d = new Date(completedAt * 1000);
+  if (isNaN(d.getTime())) return null;
+  return `Finished ${d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}`;
+}
+
+function ProfileAuthorAndFinished({ mode }: { mode: "edit" | "view" }) {
+  const author = useAppStore((s) => s.profileAuthor);
+  const handle = useAppStore((s) => s.authorHandle);
+  const completedAt = useAppStore((s) => s.completedAt);
+  const finished = finishedLabel(completedAt);
+
+  if (mode === "view") {
+    if (!author && !finished) return null;
+    return (
+      <div className="space-y-0.5">
+        {author && (
+          <div>
+            <span className="text-fvp-muted">Profile author:</span> <span className="text-fvp-text">{author}</span>
+          </div>
+        )}
+        {finished && <div className="text-fvp-muted">{finished}</div>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-1">
+      <label className="flex flex-col gap-1">
+        <span className="text-fvp-muted">Author (pseudonym)</span>
+        <input
+          value={author ?? ""}
+          onChange={(e) => {
+            const v = e.target.value.replace(/[ -]/g, "").slice(0, MAX_AUTHOR_HANDLE_LEN);
+            useAppStore.setState({ profileAuthor: v.trim().length > 0 ? v : null });
+          }}
+          placeholder={handle ? `${handle} (your Settings author handle)` : "Anonymous: leave blank, or pick a pseudonym"}
+          maxLength={MAX_AUTHOR_HANDLE_LEN}
+          className="w-full bg-fvp-bg border border-fvp-border focus:border-fvp-accent rounded px-2 py-1 text-fvp-text outline-none"
+        />
+        <span className="text-[11px] text-fvp-muted">
+          The name this profile is published under, saved in the .free. Blank = your Settings author handle. Use a
+          pseudonym, not your real name. On the FVP Hub, a pseudonym belongs to the first account that uploads with it.
+        </span>
+      </label>
+      {finished && <div className="text-fvp-muted">{finished}</div>}
+    </div>
+  );
 }
 
 /* ─────────────────────── Director / Stars ──────────────────────── */

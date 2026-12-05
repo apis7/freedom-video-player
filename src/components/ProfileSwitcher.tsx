@@ -2,10 +2,12 @@ import { useEffect } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import clsx from "clsx";
 import { useAppStore } from "../state/appStore";
+import { useHubStore } from "../state/hubStore";
 import { profileIpc } from "../ipc";
 import type { DetectedProfile } from "../state/types";
 import type { MatchQuality } from "../ipc/types";
 import { sanitizeForDisplay } from "../utils/sanitize";
+import { finishedLabel } from "./MovieInfoPanel";
 
 const QUALITY_STYLE: Record<MatchQuality, string> = {
   exact: "bg-fvp-ok/20 text-fvp-ok border-fvp-ok/40",
@@ -103,7 +105,17 @@ export function ProfileSwitcher() {
           )}
         </div>
 
-        <footer className="px-4 py-3 border-t border-fvp-border">
+        <footer className="px-4 py-3 border-t border-fvp-border flex flex-col gap-2">
+          <button
+            onClick={() => {
+              setOpen(false);
+              useHubStore.getState().openFind();
+            }}
+            className="w-full px-3 py-2 bg-fvp-surface2 hover:bg-fvp-border text-fvp-text text-xs rounded"
+            title="Look for shared profiles that fit this video (sends only its fingerprint)"
+          >
+            Find profiles on the FVP Hub…
+          </button>
           <button
             onClick={handleLoadManual}
             className="w-full px-3 py-2 bg-fvp-surface2 hover:bg-fvp-border text-fvp-text text-xs rounded"
@@ -126,7 +138,8 @@ function ProfileRow({
 }) {
   const meta = profile.profile.payload.metadata;
   const snipCount = profile.profile.payload.snips.length;
-  const uploader = profile.profile.uploader ?? "your local";
+  const uploader = meta.author ?? profile.profile.uploader ?? "your local";
+  const finished = finishedLabel(profile.profile.payload.completed_at);
   // Autosaves are written by this app; anything else is "imported" (manual
   // export, copied from another folder, downloaded). The provenance badge
   // helps the user remember which profiles they CREATED vs RECEIVED.
@@ -162,6 +175,7 @@ function ProfileRow({
           <div className="mt-1 text-[11px] text-fvp-muted flex items-center gap-1.5 flex-wrap">
             <span>
               {snipCount} snip{snipCount === 1 ? "" : "s"} · by {sanitizeForDisplay(uploader)}
+              {finished ? ` · ${finished}` : ""}
             </span>
             {profile.profile.signature && (
               <span title="Profile is signed (cryptographic provenance)">

@@ -1,7 +1,7 @@
 import { useAppStore } from "../state/appStore";
 import { withAutoActive } from "./profileMatches";
 import { playback, profileIpc } from "../ipc";
-import type { FreeFile } from "../ipc/types";
+import type { FreeFile, SourceDetails } from "../ipc/types";
 import { flagsToDto } from "../ipc/types";
 import { snapshotKey } from "./snapshotKey";
 
@@ -51,6 +51,23 @@ export function computeExportPath(videoPath: string, filename: string): string {
   return `${dir}${ensureFreeExtension(filename)}`;
 }
 
+/** Technical details of the open video for `payload.source` (resolution,
+ *  length, bitrate, format, codecs, fps — never its name or size). Only
+ *  when libmpv is playing that very file; null if nothing is known. */
+async function sourceDetailsFor(videoPath: string): Promise<SourceDetails | null> {
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const r = await invoke<{ path: string | null; source: SourceDetails }>("get_source_details");
+    const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
+    if (!r.path || norm(r.path) !== norm(videoPath)) return null;
+    const s = r.source;
+    const any = Object.values(s).some((v) => (Array.isArray(v) ? v.length > 0 : v != null));
+    return any ? s : null;
+  } catch {
+    return null;
+  }
+}
+
 interface BuildFreeFileResult {
   file: FreeFile;
   /** History as appended (may differ from state.authorshipHistory). The
@@ -74,6 +91,8 @@ async function buildFreeFileFromState(): Promise<
   } catch (err) {
     return { ok: false, error: `Fingerprint failed: ${err}` };
   }
+  const author = (state.profileAuthor ?? state.authorHandle ?? "").trim().slice(0, 64) || null;
+  const source = await sourceDetailsFor(state.currentFile);
   const now = Math.floor(Date.now() / 1000);
   const { appendAuthorshipEvent } = await import("./authorship");
   const history = appendAuthorshipEvent(
@@ -111,6 +130,9 @@ async function buildFreeFileFromState(): Promise<
         imdb_rating: state.imdbRating,
         imdb_id: state.imdbId,
         agenda_notice: state.agendaNotice,
+        // The pseudonym it's published under: the profile's own, else the
+        // Settings author handle.
+        ...(author ? { author } : {}),
       },
       snips: state.snips,
       groups: state.groups,
@@ -120,6 +142,7 @@ async function buildFreeFileFromState(): Promise<
       completed_at: state.completedAt,
       authorship_history: history,
       ...(state.subtitleAllows.length > 0 ? { subtitle_allows: state.subtitleAllows } : {}),
+      ...(source ? { source } : {}),
     },
   };
   return { ok: true, result: { file, history } };
@@ -218,4 +241,28 @@ export async function saveProfileToExactPath(savePath: string): Promise<ExportRe
   }
   await applyPostSaveSideEffects(savePath);
   return { ok: true, path: savePath };
+}
+
+/** Why the current Creator state can't be uploaded to the FVP Hub, or null.
+ *  Same checks as Save, plus a movie title (the Hub files profiles by movie). */
+export function uploadBlocker(): string | null {
+  const err = preflightSaveOrError();
+  if (err) return err;
+  const title = useAppStore.getState().movieTitle?.trim() ?? "";
+  if (!title) {
+    return "Add the movie’s title in Movie info first (the “+ Movie info…” button in the Creator toolbar). The FVP Hub files every profile under its movie.";
+  }
+  return null;
+}
+
+/** The `.free` to upload: built exactly like Save / Export, but nothing is
+ *  written to disk and the store isn't changed. */
+export async function buildFreeFileForUpload(): Promise<
+  { ok: true; file: FreeFile } | { ok: false; error: string }
+> {
+  const blocker = uploadBlocker();
+  if (blocker) return { ok: false, error: blocker };
+  const built = await buildFreeFileFromState();
+  if (!built.ok) return { ok: false, error: built.error };
+  return { ok: true, file: built.result.file };
 }

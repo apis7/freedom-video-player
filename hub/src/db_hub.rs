@@ -42,20 +42,24 @@ pub struct ProfileRow {
     pub movie_year: Option<i32>,
     pub movie_imdb_id: Option<String>,
     pub downloads: i64,
+    pub finished_at: Option<OffsetDateTime>,
+    pub source: Option<Value>,
+    pub uploader_id: i64,
 }
 
 /// `{src}` is `profiles` or the `latest_profiles` view. `downloads` counts the
 /// distinct accounts that downloaded any version of the profile.
 fn select_from(src: &str) -> String {
     format!(
-        "SELECT p.id, p.lineage_id, p.version, p.name, u.username AS uploader,
+        "SELECT p.id, p.lineage_id, p.version, p.name, COALESCE(p.author, u.username) AS uploader,
                 p.snip_count, p.total_cut_ms, p.total_affected_ms, p.categories,
                 p.maps_filtered_tier, p.maps_filtered_summary, p.maps_unfiltered_tier, p.maps_unfiltered_summary,
                 p.has_agenda_notice, p.agenda_notice, p.agenda_author, p.duration_ms,
                 p.signed, p.signer_pubkey, p.created_at,
                 m.id AS movie_id, m.title AS movie_title, m.year AS movie_year, m.imdb_id AS movie_imdb_id,
                 (SELECT count(DISTINCT d.user_id) FROM downloads d JOIN profiles q ON q.id = d.profile_id
-                  WHERE q.lineage_id = p.lineage_id) AS downloads
+                  WHERE q.lineage_id = p.lineage_id) AS downloads,
+                p.completed_at AS finished_at, p.source, p.uploader_id
          FROM {src} p
          JOIN movies m ON m.id = p.movie_id
          JOIN users u ON u.id = p.uploader_id"
@@ -92,6 +96,8 @@ impl ProfileRow {
             "signed": self.signed,
             "downloads": self.downloads,
             "created_at": rfc3339(&self.created_at),
+            "finished_at": self.finished_at.as_ref().map(rfc3339),
+            "source": self.source,
             "movie": self.movie_json(),
         })
     }
@@ -346,7 +352,12 @@ impl From<sqlx::Error> for CreateError {
 /// Insert the profile row (and movie if new) inside the caller's transaction.
 /// Same uploader + same movie + same profile name (case-insensitive) = a new
 /// version of their existing profile.
-pub async fn create_profile(c: &mut PgConnection, uploader_id: i64, p: &Prepared) -> Result<Created, CreateError> {
+pub async fn create_profile(
+    c: &mut PgConnection,
+    uploader_id: i64,
+    p: &Prepared,
+    author_display: &str,
+) -> Result<Created, CreateError> {
     let movie_id = find_or_create_movie(c, p).await?;
     let name_lower = p.name.to_lowercase();
     let prev: Option<(i64, i64, i32)> = sqlx::query_as(
@@ -379,8 +390,10 @@ pub async fn create_profile(c: &mut PgConnection, uploader_id: i64, p: &Prepared
             file_sha256, file_size, snip_count, total_cut_ms, total_affected_ms, categories,
             maps_filtered_tier, maps_filtered_summary, maps_unfiltered_tier, maps_unfiltered_summary,
             has_agenda_notice, agenda_notice, agenda_author,
-            duration_ms, container, codec, phash_samples, signed, signer_pubkey)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)",
+            duration_ms, container, codec, phash_samples, signed, signer_pubkey,
+            author, completed_at, source)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,
+                 $28, to_timestamp($29::bigint), $30)",
     )
     .bind(id)
     .bind(lineage_id)
@@ -409,6 +422,9 @@ pub async fn create_profile(c: &mut PgConnection, uploader_id: i64, p: &Prepared
     .bind(&p.phash_samples)
     .bind(p.signed)
     .bind(&p.signer_pubkey)
+    .bind(author_display)
+    .bind(p.completed_at)
+    .bind(&p.source)
     .execute(&mut *c)
     .await?;
     Ok(Created { id, movie_id, version })
@@ -456,4 +472,96 @@ pub async fn user_file_shas(pool: &PgPool, user_id: i64) -> Result<Vec<String>, 
         .bind(user_id)
         .fetch_all(pool)
         .await
+}
+
+// ---------- matching ("profiles for my file") ----------
+
+#[derive(Debug, FromRow)]
+struct CandidateRow {
+    id: i64,
+    duration_ms: i64,
+    container: String,
+    codec: String,
+    phash_samples: Value,
+}
+
+/// Latest live versions whose stored duration is within `[lo, hi]` ms,
+/// closest length first.
+pub async fn match_candidates(
+    pool: &PgPool,
+    lo: i64,
+    hi: i64,
+    target: i64,
+    limit: i64,
+) -> Result<Vec<crate::matching::Stored>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, CandidateRow>(
+        "SELECT id, duration_ms, container, codec, phash_samples FROM latest_profiles
+         WHERE duration_ms BETWEEN $1 AND $2
+         ORDER BY abs(duration_ms - $3), id DESC
+         LIMIT $4",
+    )
+    .bind(lo)
+    .bind(hi)
+    .bind(target)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| crate::matching::Stored {
+            id: r.id,
+            duration_ms: r.duration_ms,
+            container: r.container,
+            codec: r.codec,
+            phash_samples: r.phash_samples,
+        })
+        .collect())
+}
+
+/// Cards for these (latest, live) profile ids, in no particular order.
+pub async fn profiles_by_ids(pool: &PgPool, ids: &[i64]) -> Result<Vec<ProfileRow>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as::<_, ProfileRow>(&format!("{} WHERE p.id = ANY($1)", select_from("latest_profiles")))
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+}
+
+// ---------- pseudonyms ----------
+
+/// Who may publish under this pseudonym: `Ok(true)` if `user_id` owns it or
+/// it's free (and isn't another account's username), `Ok(false)` otherwise.
+pub async fn pseudonym_available(pool: &PgPool, name_lower: &str, user_id: i64) -> Result<bool, sqlx::Error> {
+    let owner: Option<i64> = sqlx::query_scalar("SELECT user_id FROM pseudonyms WHERE name_lower = $1")
+        .bind(name_lower)
+        .fetch_optional(pool)
+        .await?;
+    if let Some(o) = owner {
+        return Ok(o == user_id);
+    }
+    // Nobody may publish under another account's username.
+    let clash: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE username_lower = $1 AND id <> $2)")
+        .bind(name_lower)
+        .bind(user_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(!clash)
+}
+
+/// Claim the pseudonym for `user_id` inside the upload's transaction.
+/// `Ok(false)` when another account got it first.
+pub async fn claim_pseudonym(c: &mut PgConnection, display: &str, name_lower: &str, user_id: i64) -> Result<bool, sqlx::Error> {
+    sqlx::query("INSERT INTO pseudonyms (name_lower, display, user_id) VALUES ($1, $2, $3) ON CONFLICT (name_lower) DO NOTHING")
+        .bind(name_lower)
+        .bind(display)
+        .bind(user_id)
+        .execute(&mut *c)
+        .await?;
+    let owner: i64 = sqlx::query_scalar("SELECT user_id FROM pseudonyms WHERE name_lower = $1")
+        .bind(name_lower)
+        .fetch_one(&mut *c)
+        .await?;
+    Ok(owner == user_id)
 }

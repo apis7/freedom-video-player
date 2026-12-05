@@ -6,6 +6,9 @@ The server behind the FVP Hub on https://freedomvideoplayer.online.
 - Phase 3: **the profile Hub** (upload, browse / search, movie and profile pages, download, "My
   profiles"). Everything is free during the launch period: any signed-in account can upload and
   download; browsing needs no account. No payments, votes, reports or moderation UI yet.
+- Phase 4: **the desktop app** — app sign-in with bearer tokens, "find profiles for this file" by
+  fingerprint (`POST /api/match`), uploads and downloads from the app; author pseudonyms, the
+  "finished" date and the source file details of each profile; the owner's upload-limit exemption.
 
 Depends on `../crates/fvp-core` (the `.free` format, validation and Ed25519 verification shared with
 the desktop app), so the Hub and the app always agree on what a valid profile is.
@@ -40,7 +43,7 @@ Errors are always JSON: `{ "error": "<code>", "message": "<human text>" }`. 429 
 | `POST /api/account/signup` | `{ username, password, email?, ack_no_reset?, altcha }` | 201 + `me`, sets the session cookie |
 | `POST /api/account/login` | `{ username, password }` | `me`, sets the session cookie |
 | `POST /api/account/logout` | `{}` | `{ ok: true }`, deletes the session, clears the cookie |
-| `GET /api/account/me` | | `{ username, email, has_email, created_at }` or 401 |
+| `GET /api/account/me` | | `{ username, email, has_email, created_at }` or 401. Session cookie **or** app token. |
 | `POST /api/account/password` | `{ current_password, new_password }` | `{ ok: true }`; ends the user's other sessions |
 | `POST /api/account/email` | `{ email \| null, current_password, ack_no_reset? }` | `me`; removing the email needs `ack_no_reset: true` |
 | `POST /api/account/delete` | `{ current_password, confirm: "DELETE" }` | `{ ok: true }`; deletes the user (sessions, profiles and download records cascade; stored files no live profile uses are deleted), clears the cookie |
@@ -52,12 +55,32 @@ Errors are always JSON: `{ "error": "<code>", "message": "<human text>" }`. 429 
 | `POST /api/profiles` | `{ free, imdb_id?, title?, year?, altcha }` | Signed in + ALTCHA. 201 `{ id, movie_id, version }`. See *Uploads* below. |
 | `GET /api/account/profiles` | | Signed in. `{ profiles: [card] }`: your live uploads, every version |
 | `POST /api/profiles/:id/delete` | `{}` | Signed in, owner only. Marks the profile removed and deletes its file (no other live profile can use it). |
+| `POST /api/app/login` | `{ username, password, device_name }` | `{ token, username }`. The desktop app's sign-in: same checks, generic error and rate limits as `/api/account/login`; no cookie. No `Origin` needed. |
+| `POST /api/app/logout` | `{}` | Bearer token. Revokes it. `{ ok: true }` |
+| `GET /api/account/apps` | | Website session only. `{ apps: [{ id, device_name, created_at, last_used_at }] }`: live app sign-ins, most recently used first |
+| `POST /api/account/apps/:id/revoke` | `{}` | Website session only, owner only. Ends that app sign-in. |
+| `POST /api/match` | `{ duration_ms, container, codec, phash_samples }` | No account, no `Origin` needed. `{ matches: [card + quality] }`, `quality` = `exact` \| `close`, exact first, at most 20. See *Matching*. 60 requests / 10 min per IP. |
 
-A **card** is `{ id, name, version, uploader, snip_count, total_cut_ms, total_affected_ms, duration_ms,
+**App tokens.** The desktop app can't use the cookie, so it signs in with `POST /api/app/login` and
+sends `Authorization: Bearer <token>`. Accepted by: `me`, download, upload, `GET /api/account/profiles`,
+app logout. Never by password / email / delete / app-sign-in management (403 `browser_only`). The
+token is 32 random bytes, base64url, like session tokens; only its SHA-256 is stored
+(`app_tokens.token_hash`). Expiry 180 days, sliding (renewed at most once a day when used). At most 20
+per account (signing in on a 21st device ends the least recently used). Changing the password ends
+every app sign-in. Expired tokens are deleted hourly. Uploads with a token still need a solved ALTCHA
+challenge: the app fetches `/api/captcha/challenge` and solves it in Rust (`fvp_core::altcha`), so app
+uploads are bot-gated like browser ones.
+
+A **card** is `{ id, name, version, uploader, finished_at, source, snip_count, total_cut_ms, total_affected_ms, duration_ms,
 categories: [{ name, count, ms }], maps_filtered, maps_unfiltered, has_agenda_notice, signed, downloads,
 created_at, movie: { id, title, year, imdb_id } }`. `downloads` = distinct accounts that downloaded any
 version of the profile. `total_cut_ms` = time skipped (union of skip snips); `total_affected_ms` = time
 changed by any snip (union). Public ids are the database's positive bigint (`/hub/profile?id=42`).
+`uploader` is the profile's **pseudonym** (author name), not the account's username. `finished_at` =
+the file's `payload.completed_at` (when the author marked it finished) or null. `source` = the file's
+`payload.source` (`{ width, height, duration_ms, bitrate_bps, container, video_codec, audio_codecs, fps }`,
+any part may be missing) or null. The profile page also gets `uploaded_by_you` (true when the request's
+session cookie belongs to the uploader).
 
 ### Rules
 
@@ -74,7 +97,11 @@ changed by any snip (union). Public ids are the database's positive bigint (`/hu
 - **Rate limits** (in memory, see below): 10 failed password checks / 15 min per IP, 5 / 15 min per
   username (wrong "current password" entries count too), 5 sign-ups / hour per IP. Then 429.
 - **CSRF:** every non-GET request needs `Content-Type: application/json` **and** `Origin` equal to
-  `SITE_ORIGIN`, else 403.
+  `SITE_ORIGIN`, else 403. Exceptions to the `Origin` part only (JSON is still required): requests
+  with `Authorization: Bearer …` (CSRF needs credentials a browser attaches by itself; a bearer token
+  never is, and a cross-site page can't add that header without a CORS preflight, which this API
+  never approves), `POST /api/app/login` (returns the token in the body, sets no cookie) and
+  `POST /api/match` (read-only).
 - **Body limit:** 16 KB (413, JSON), except `POST /api/profiles`: 1 MiB (the `.free` text itself at most
   768 KiB).
 - **Session cookie** `fvp_session`: 32 random bytes, base64url; `HttpOnly; SameSite=Lax; Path=/;
@@ -120,6 +147,33 @@ changed by any snip (union). Public ids are the database's positive bigint (`/hu
    latest live version (the `latest_profiles` view).
 10. **Store:** the row is inserted in a transaction and the file written (`<sha>.free`, temp file +
     rename) before commit; a failed commit deletes a file nobody uses.
+
+### Pseudonyms
+
+A profile is published under its pseudonym: `metadata.author`, else the handle on the last
+`authorship_history` entry, else the account's username. Rules: the username rules (3–32 of
+`[A-Za-z0-9_.-]`, starts with a letter or digit, not reserved) plus single spaces inside (trimmed and
+collapsed), case-insensitive, wordlist applies (400 `invalid_pseudonym`). A pseudonym belongs to the first
+account that uploads with it (`pseudonyms` table); one account may own several. Another account's
+pseudonym, or another account's username, is refused before the captcha is spent: 409
+`pseudonym_taken`. Deleting the account frees its pseudonyms (cascade). Migration 0004 back-fills
+existing profiles' `author` with the uploader's username and reserves those usernames as their pseudonyms.
+
+### Owner exemption
+
+Accounts with `users.is_admin = true` skip the per-account and per-IP upload limits (3/hour, 10/day).
+The 250/day site-wide cap still applies. No UI: set it in the database
+(`UPDATE users SET is_admin = true WHERE username_lower = '…';`).
+
+### Matching
+
+`POST /api/match` takes the fingerprint the app computed for an open video (never its file name or
+size). The database pre-filters the latest live versions by stored duration (±3 %, at least ±2 s,
+closest first, at most 2000), then each is scored with fvp-core's `score_against`, the same scoring
+the app uses for `.free` files in a video's folder. Both sides' file name and size are set to
+different placeholders, so "both unknown" never counts as the same file. Exact (same pictures by
+pHash and length within 2 s, …) is reported as `exact`, Soft as `close`; Weak (only the length
+agrees) is not offered. Sorted exact first, then most downloaded, then newest.
 
 ### Storage
 

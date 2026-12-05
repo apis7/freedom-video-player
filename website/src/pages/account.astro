@@ -47,12 +47,18 @@ import "../styles/hub.css";
             <div><dt>Email</dt><dd id="acct-email"></dd></div>
             <div><dt>Since</dt><dd id="acct-created"></dd></div>
           </dl>
-          <div class="store"><span class="store-label" id="keep-acct">We keep:</span><ul aria-labelledby="keep-acct"><li>username</li><li>password: one-way hash only</li><li>email, if you add one</li><li>profiles you upload</li><li>which profiles you downloaded</li></ul></div>
-          <p class="hint">A sign-in lasts 30 days on each device. No analytics or advertising cookies.</p>
+          <div class="store"><span class="store-label" id="keep-acct">We keep:</span><ul aria-labelledby="keep-acct"><li>username</li><li>password: one-way hash only</li><li>email, if you add one</li><li>FVP app sign-ins: device name, last used</li><li>profiles you upload, and the author names (pseudonyms) you upload under</li><li>which profiles you downloaded</li></ul></div>
+          <p class="hint">A sign-in lasts 30 days in each browser, 180 days in the FVP app. No analytics or advertising cookies.</p>
           <p id="signout-status" class="status" role="alert" hidden></p>
           <button type="button" class="btn btn--ghost" id="signout">Sign out</button>
         </section>
 
+        <section class="panel" aria-labelledby="apps-h">
+          <h2 id="apps-h">FVP app</h2>
+          <p>Where you’re signed in to the Hub from the Freedom Video Player app.</p>
+          <p id="apps-status" class="status" role="status" tabindex="-1" hidden></p>
+          <ul id="apps-list" class="my-list"></ul>
+        </section>
 
         <section class="panel" aria-labelledby="em-h">
           <h2 id="em-h">Email</h2>
@@ -134,7 +140,7 @@ import "../styles/hub.css";
         <h2 id="del-h">Delete account</h2>
         <p>
           This deletes your account and its data straight away: your username, your password hash, your
-          email if you added one, every profile you uploaded (all versions disappear from the Hub, and their
+          email if you added one, your FVP app sign-ins, your pseudonyms (others can then use them), every profile you uploaded (all versions disappear from the Hub, and their
           files are deleted) and the record of which profiles you downloaded. It can’t be undone.
         </p>
         <form id="del-form" class="hub-form" novalidate>
@@ -218,6 +224,67 @@ import "../styles/hub.css";
     syncEmailAck();
     show("in");
     loadMine();
+    loadApps();
+  }
+
+  // ---- FVP app sign-ins ----
+  interface AppSignIn {
+    id: number;
+    device_name: string;
+    created_at: string;
+    last_used_at: string;
+  }
+  const appsStatus = $("apps-status");
+  const appsList = $("apps-list");
+
+  async function loadApps() {
+    say(appsStatus, "Loading…", "info");
+    try {
+      const r = await api<{ apps: AppSignIn[] }>("/api/account/apps");
+      fill(appsList, ...r.apps.map(appItem));
+      say(appsStatus, r.apps.length ? "" : "Not signed in on any FVP app.", "info");
+    } catch (e) {
+      if (e instanceof HubError && e.status === 401) return signedOut("Your session has ended. Please sign in again.", "You’ve been signed out.");
+      say(appsStatus, e instanceof HubError ? e.message : "Couldn’t load your app sign-ins.", "error");
+    }
+  }
+
+  function appItem(a: AppSignIn): HTMLElement {
+    const out = h("button", { type: "button", class: "btn btn--ghost btn--small" }, "Sign out");
+    out.setAttribute("aria-label", `Sign out the FVP app on ${a.device_name}`);
+    out.addEventListener("click", async () => {
+      out.disabled = true;
+      try {
+        await api(`/api/account/apps/${a.id}/revoke`, {});
+        const neighbour = (li.nextElementSibling ?? li.previousElementSibling) as HTMLElement | null;
+        li.remove();
+        say(appsStatus, appsList.childElementCount ? `Signed out on ${a.device_name}.` : `Signed out on ${a.device_name}. Not signed in on any FVP app now.`, "ok");
+        const nextBtn = neighbour?.querySelector<HTMLButtonElement>("button");
+        if (nextBtn) nextBtn.focus();
+        else appsStatus.focus();
+      } catch (e) {
+        out.disabled = false;
+        if (e instanceof HubError && e.status === 401) return signedOut("Your session has ended. Please sign in again.", "You’ve been signed out.");
+        if (e instanceof HubError && e.status === 404) {
+          li.remove();
+          say(appsStatus, "That sign-in had already ended.", "info");
+          return;
+        }
+        say(appsStatus, e instanceof HubError ? e.message : "Something went wrong. Please try again.", "error");
+      }
+    });
+    const li = h(
+      "li",
+      {},
+      h(
+        "div",
+        { class: "my-main" },
+        h("span", {}, "Signed in on: ", h("strong", {}, a.device_name)),
+        h("span", { class: "meta" }, `last used ${fmtDate(a.last_used_at)} · since ${fmtDate(a.created_at)}`),
+      ),
+      out,
+    );
+    return li;
   }
 
   // ---- My profiles ----
@@ -364,6 +431,7 @@ import "../styles/hub.css";
         form.reset();
         hidePasswords(form);
         say(status, "Password changed. Your other devices have been signed out.", "ok");
+        loadApps();
       } catch (err) {
         report(form, status, err, {
           wrong_password: current,

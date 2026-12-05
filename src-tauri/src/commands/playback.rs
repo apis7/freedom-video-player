@@ -518,6 +518,14 @@ pub fn get_file_info(player: State<'_, MpvPlayer>) -> serde_json::Value {
     player.file_info()
 }
 
+/// `{ path, source }`: the open file's details for a profile's
+/// `payload.source` (resolution, length, bitrate, format, codecs, fps).
+#[tauri::command(async)]
+pub fn get_source_details(player: State<'_, MpvPlayer>) -> serde_json::Value {
+    let (path, source) = player.source_details();
+    serde_json::json!({ "path": path, "source": source })
+}
+
 // ── Audio-replace engine support ─────────────────────────────────────────
 
 /// Cut `[start, end)` seconds of `path`'s audio to WAV bytes (16-bit

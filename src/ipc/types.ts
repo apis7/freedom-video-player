@@ -41,6 +41,20 @@ export interface ProfileMetadata {
   imdb_id?: string | null;
   /** Preface shown as scrolling text before the movie plays from the start. */
   agenda_notice?: AgendaNotice | null;
+  /** Pseudonym the profile is published under (≤ 64 chars). Absent when unset. */
+  author?: string | null;
+}
+
+/** The video file the profile was made from (never its name or size). */
+export interface SourceDetails {
+  width?: number | null;
+  height?: number | null;
+  duration_ms?: number | null;
+  bitrate_bps?: number | null;
+  container?: string | null;
+  video_codec?: string | null;
+  audio_codecs?: string[];
+  fps?: number | null;
 }
 
 export interface AgendaNotice {
@@ -288,6 +302,8 @@ export interface Payload {
   authorship_history: AuthorshipEvent[];
   /** Clean-subtitles exceptions (words the author let through). Absent when none. */
   subtitle_allows?: SubtitleAllow[];
+  /** The video file the profile was made from. Absent in older files. */
+  source?: SourceDetails | null;
 }
 
 /** "Let this word through" for Clean subtitles: matched by word + time

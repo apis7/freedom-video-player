@@ -70,6 +70,15 @@ impl FromRequestParts<AppState> for Session {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, st: &AppState) -> Result<Self, Self::Rejection> {
+        // Browser-only endpoints never take an app token (and a request that
+        // carries one skipped the Origin check, so its cookie isn't trusted).
+        if crate::app_auth::has_bearer_scheme(&parts.headers) {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "browser_only",
+                "This can only be done on the FVP website.",
+            ));
+        }
         let token = cookie::read(&parts.headers).ok_or_else(ApiError::unauthorized)?;
         let id_hash = cookie::hash_token(&token);
         let (user, needs_renewal) = db::session_user(&st.db, &id_hash).await?.ok_or_else(ApiError::unauthorized)?;
@@ -213,22 +222,19 @@ pub struct LoginReq {
     password: String,
 }
 
-pub async fn login(
-    State(st): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    ApiJson(req): ApiJson<LoginReq>,
-) -> Result<Response, ApiError> {
-    let ip = client_ip_from(&ConnectInfo(peer), &headers).to_string();
+/// Username + password check for the website's and the app's sign-in:
+/// rate-limited per IP and per username, one generic error, timing that
+/// doesn't reveal whether the account exists.
+pub async fn authenticate(st: &AppState, ip: &str, username: &str, password: &str) -> Result<UserRow, ApiError> {
     // Bound the key size; anything longer than a valid username can't match one anyway.
-    let user_key: String = req.username.trim().to_ascii_lowercase().chars().take(validate::USERNAME_MAX + 1).collect();
+    let user_key: String = username.trim().to_ascii_lowercase().chars().take(validate::USERNAME_MAX + 1).collect();
 
     let user = if user_key.is_empty() || user_key.chars().count() > validate::USERNAME_MAX {
         None
     } else {
         db::user_by_username(&st.db, &user_key).await?
     };
-    let pw_ok = check_password_limited(&st, &ip, &user_key, &req.password, user.as_ref().map(|u| u.password_hash.as_str())).await?;
+    let pw_ok = check_password_limited(st, ip, &user_key, password, user.as_ref().map(|u| u.password_hash.as_str())).await?;
     let user = match (pw_ok, user) {
         (true, Some(u)) => u,
         _ => return Err(ApiError::wrong_credentials()),
@@ -240,6 +246,17 @@ pub async fn login(
             "This account is suspended. Contact us if you think this is a mistake.",
         ));
     }
+    Ok(user)
+}
+
+pub async fn login(
+    State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    ApiJson(req): ApiJson<LoginReq>,
+) -> Result<Response, ApiError> {
+    let ip = client_ip_from(&ConnectInfo(peer), &headers).to_string();
+    let user = authenticate(&st, &ip, &req.username, &req.password).await?;
     tracing::info!(user_id = user.id, "signed in");
     let set_cookie = start_session(&st, user.id, &headers).await?;
     Ok(with_cookie(Json(Me::from(&user)).into_response(), Some(set_cookie)))
@@ -252,8 +269,9 @@ pub async fn logout(State(st): State<AppState>, headers: HeaderMap) -> Result<Re
     Ok(with_cookie(ok(), Some(cookie::clear(st.cfg.cookie_secure))))
 }
 
-pub async fn me(session: Session) -> Response {
-    with_cookie(Json(Me::from(&session.user)).into_response(), session.renewed_cookie)
+/// Website session or app token.
+pub async fn me(auth: crate::app_auth::Auth) -> Response {
+    with_cookie(Json(Me::from(&auth.user)).into_response(), auth.renewed_cookie)
 }
 
 async fn confirm_current_password(
@@ -290,7 +308,9 @@ pub async fn change_password(
     let hash = st.hash_password(req.new_password).await?;
     db::set_password(&st.db, session.user.id, &hash).await?;
     let ended = db::delete_other_sessions(&st.db, session.user.id, &session.id_hash).await?;
-    tracing::info!(user_id = session.user.id, other_sessions_ended = ended, "password changed");
+    // The desktop app is another device: its sign-ins end too.
+    let apps_ended = db::delete_user_app_tokens(&st.db, session.user.id).await?;
+    tracing::info!(user_id = session.user.id, other_sessions_ended = ended, apps_ended, "password changed");
     Ok(with_cookie(ok(), session.renewed_cookie))
 }
 

@@ -246,11 +246,26 @@ export interface MovieRef {
   year: number | null;
   imdb_id: string | null;
 }
+/** The video file a profile was made from (never its name or size). */
+export interface SourceDetails {
+  width?: number;
+  height?: number;
+  duration_ms?: number;
+  bitrate_bps?: number;
+  container?: string;
+  video_codec?: string;
+  audio_codecs?: string[];
+  fps?: number;
+}
 export interface ProfileCard {
   id: number;
   name: string;
   version: number;
+  /** The author's pseudonym (not the account's username). */
   uploader: string;
+  /** When the author marked it finished, if they did. */
+  finished_at: string | null;
+  source: SourceDetails | null;
   snip_count: number;
   total_cut_ms: number;
   total_affected_ms: number;
@@ -275,6 +290,8 @@ export interface ProfileDetail extends Omit<ProfileCard, "maps_filtered" | "maps
   signer_pubkey: string | null;
   versions: { id: number; version: number; created_at: string }[];
   latest_id: number;
+  /** True when the signed-in account uploaded it. */
+  uploaded_by_you: boolean;
 }
 export interface MovieSummary {
   id: number;
@@ -369,7 +386,13 @@ export function profileCard(p: ProfileCard, opts: { showMovie?: boolean } = {}):
     { class: "pcard" },
     opts.showMovie ? h("p", { class: "pcard-movie" }, h("a", { href: `/hub/movie?id=${p.movie.id}` }, movieLabel(p.movie))) : null,
     h("h3", { class: "pcard-name" }, h("a", { href: `/hub/profile?id=${p.id}` }, p.name)),
-    h("p", { class: "pcard-by" }, "by ", h("strong", {}, p.uploader), ` · ${fmtDate(p.created_at)}`),
+    h(
+      "p",
+      { class: "pcard-by" },
+      "by ",
+      h("strong", {}, p.uploader),
+      p.finished_at ? ` · finished ${fmtDate(p.finished_at)}` : ` · ${fmtDate(p.created_at)}`,
+    ),
     badges.childNodes.length ? badges : null,
     h(
       "dl",

@@ -11,6 +11,7 @@ import { autoLoadSubtitles } from "./addSubtitleFlow";
 import { pushRecentFile } from "./recentFiles";
 import { loadBookmarks } from "./bookmarks";
 import { buildQueueForFile } from "./queue";
+import type { DetectedProfile } from "../state/types";
 
 /** Best-effort: ensure the file's parent directory is a watched
  *  library folder, so the indexer picks it up. Idempotent — does
@@ -264,6 +265,7 @@ export async function openVideoPath(
     imdbRating: null,
     imdbId: null,
     agendaNotice: null,
+    profileAuthor: null,
     subtitleAllows: [],
     cleanSubsMasked: 0,
     cleanSubsFlags: [],
@@ -406,7 +408,7 @@ export async function openVideoPath(
         await new Promise((r) => setTimeout(r, 1200));
         if (useAppStore.getState().currentFile !== selected) return;
         const matches = await profileIpc.scanFolderForProfiles(selected);
-        const detected = withAutoActive(matches);
+        const detected = await withPendingActivation(selected, withAutoActive(matches));
         const activeCount = detected.filter((d) => d.active).length;
         console.log(
           `[fvp:open] profile scan returned ${matches.length} match(es), ` +
@@ -493,6 +495,7 @@ function applyDraft(
     imdbRating: meta?.imdb_rating ?? null,
     imdbId: meta?.imdb_id ?? null,
     agendaNotice: meta?.agenda_notice ?? null,
+    profileAuthor: meta?.author ?? null,
     subtitleAllows: draft.freeFile?.payload.subtitle_allows ?? [],
     selectedSnipId: null,
     selectedSnipIds: [],
@@ -528,4 +531,67 @@ function applyDraft(
     setTimeout(check, 250);
   };
   setTimeout(check, 500);
+}
+
+// ── Profiles downloaded from the FVP Hub ─────────────────────────────
+//
+// A profile the user just downloaded with "Download & use" (or an
+// "Open in FVP" link) is turned on even when the folder scan rates it
+// below "exact" — the user chose it for this video. If the scan doesn't
+// list it at all (its fingerprint doesn't fit this copy), it's added the
+// way "Load .free file…" adds one.
+
+let pendingActivation: { video: string; free: string } | null = null;
+
+const samePath = (a: string, b: string) =>
+  a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
+
+async function withPendingActivation(
+  video: string,
+  detected: DetectedProfile[],
+): Promise<DetectedProfile[]> {
+  const p = pendingActivation;
+  if (!p || !samePath(p.video, video)) return detected;
+  pendingActivation = null;
+  if (detected.some((d) => samePath(d.path, p.free))) {
+    return detected.map((d) => (samePath(d.path, p.free) ? { ...d, active: true } : d));
+  }
+  try {
+    const profile = await profileIpc.loadProfile(p.free);
+    return [
+      ...detected,
+      { path: p.free, profile, score: { quality: "soft", reasons: ["downloaded from the FVP Hub"] }, active: true },
+    ];
+  } catch (err) {
+    console.warn("[fvp:hub] downloaded profile could not be loaded:", err);
+    return detected;
+  }
+}
+
+/**
+ * Use a `.free` just saved beside `video`: rescan the video's profiles
+ * (the normal scan) and turn this one on. Opens the video first when it
+ * isn't the one playing.
+ */
+export async function applyDownloadedProfile(video: string, free: string): Promise<void> {
+  pendingActivation = { video, free };
+  const state = useAppStore.getState();
+  if (!state.currentFile || !samePath(state.currentFile, video)) {
+    await openVideoPath(video);
+    return;
+  }
+  try {
+    const matches = await profileIpc.scanFolderForProfiles(video);
+    const detected = await withPendingActivation(video, withAutoActive(matches));
+    if (useAppStore.getState().currentFile === state.currentFile) {
+      useAppStore.setState({ detectedProfiles: detected, profileScanPending: false });
+      const { evaluateSafetyBanner } = await import("./safetyBanner");
+      evaluateSafetyBanner({ afterScan: true });
+    }
+  } catch (err) {
+    pendingActivation = null;
+    console.error("[fvp:hub] rescan after download FAILED:", err);
+  }
+  // The Library's "has profile" icon.
+  void libraryIpc.refreshProfileStatus(video).catch(() => {});
 }

@@ -544,6 +544,8 @@ html:not(.js) .needs-js { display: none; }
 .versions [aria-current] { font-weight: 700; color: var(--white); }
 .download-box .btn { width: 100%; justify-content: center; }
 .download-box .hint + .hint { margin-top: 0.6rem; }
+.download-box .open-in-fvp { margin-top: 0.75rem; }
+.download-box .open-in-fvp .hint { margin-top: 0.4rem; }
 .mono-wrap { font-family: var(--font-mono); font-size: 0.8rem; overflow-wrap: anywhere; color: var(--muted); }
 
 /* ---- /hub/upload ---- */

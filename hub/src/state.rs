@@ -18,6 +18,8 @@ pub const LOGIN_FAILS_PER_IP: usize = 10;
 pub const LOGIN_FAILS_PER_USERNAME: usize = 5;
 pub const SIGNUP_WINDOW: Duration = Duration::from_secs(60 * 60);
 pub const SIGNUPS_PER_IP: usize = 5;
+pub const MATCH_WINDOW: Duration = Duration::from_secs(10 * 60);
+pub const MATCHES_PER_IP: usize = 60;
 /// Each argon2 hash holds ~19 MiB; cap how many run at once.
 const MAX_CONCURRENT_HASHES: usize = 4;
 
@@ -35,6 +37,8 @@ pub struct Inner {
     pub login_user: Limiter,
     /// Successful sign-ups per client IP.
     pub signup_ip: Limiter,
+    /// "Find profiles for this file" requests per client IP.
+    pub match_ip: Limiter,
     /// Profile uploads per account and per IP (3/hour, 10/day).
     pub upload_limits: UploadLimits,
     /// Uploaded profile files on disk.
@@ -64,6 +68,7 @@ impl AppState {
             login_ip: Limiter::new(LOGIN_FAILS_PER_IP, LOGIN_WINDOW),
             login_user: Limiter::new(LOGIN_FAILS_PER_USERNAME, LOGIN_WINDOW),
             signup_ip: Limiter::new(SIGNUPS_PER_IP, SIGNUP_WINDOW),
+            match_ip: Limiter::new(MATCHES_PER_IP, MATCH_WINDOW),
             upload_limits: UploadLimits::new(),
             hash_slots: Semaphore::new(MAX_CONCURRENT_HASHES),
             dummy_hash,

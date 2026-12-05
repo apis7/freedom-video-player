@@ -693,6 +693,45 @@ impl MpvPlayer {
         })
     }
 
+    /// The open file's path and its technical details for a profile's
+    /// `payload.source` (never its name or size; the size is only used to
+    /// work out the overall bitrate).
+    pub fn source_details(&self) -> (Option<String>, fvp_core::profile::SourceDetails) {
+        let mpv = self.mpv.lock();
+        let s = |k: &str| mpv.get_property::<String>(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let f = |k: &str| mpv.get_property::<f64>(k).ok().filter(|v| v.is_finite() && *v > 0.0);
+        let i = |k: &str| mpv.get_property::<i64>(k).ok().filter(|v| *v > 0);
+        let path = s("path");
+        let duration_s = f("duration");
+        let size = path.as_deref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
+        let bitrate_bps = match (size, duration_s) {
+            (Some(b), Some(d)) if d > 0.0 => Some(((b as f64) * 8.0 / d).round() as u64),
+            _ => None,
+        };
+        let mut audio_codecs = Vec::new();
+        let count = mpv.get_property::<i64>("track-list/count").unwrap_or(0).clamp(0, 64);
+        for n in 0..count {
+            if s(&format!("track-list/{n}/type")).as_deref() == Some("audio") {
+                if let Some(c) = s(&format!("track-list/{n}/codec")) {
+                    audio_codecs.push(c.chars().take(100).collect());
+                }
+            }
+        }
+        let short = |v: Option<String>| v.map(|v| v.chars().take(100).collect::<String>());
+        let fps = f("container-fps").or_else(|| f("estimated-vf-fps")).filter(|v| *v <= 1000.0);
+        let src = fvp_core::profile::SourceDetails {
+            width: i("width").and_then(|v| u32::try_from(v).ok()),
+            height: i("height").and_then(|v| u32::try_from(v).ok()),
+            duration_ms: duration_s.map(|d| (d * 1000.0).round() as u64),
+            bitrate_bps,
+            container: short(s("file-format")),
+            video_codec: short(s("video-format").or_else(|| s("video-codec"))),
+            audio_codecs,
+            fps: fps.map(|v| (v * 1000.0).round() / 1000.0),
+        };
+        (path, src)
+    }
+
     /// Apply (or clear, with None) the stereo-3D video filter. Software
     /// filters can't run on GPU-resident frames, so while a filter is
     /// active hardware decoding switches to its copy-back variant.

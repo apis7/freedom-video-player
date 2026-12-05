@@ -45,17 +45,26 @@ import { LEGAL_UPDATED } from "../config";
           you sign out, after 30 days without use, or when you change your password (which ends your other
           sessions).
         </li>
+        <li>
+          <strong>Your sign-ins from the FVP app</strong>, if you sign in there: the device name the app sends
+          (your computer’s name), when each sign-in started, when it was last used and when it expires. The app
+          keeps a random code in your computer’s credential store; we store only a fingerprint (hash) of it. An
+          app sign-in ends when you sign out in the app or on your account page, after 180 days without use, or
+          when you change your password.
+        </li>
         <li>When the account was made and last changed, and whether it is active or suspended.</li>
       </ul>
       <p>
         <strong>Rate-limit records.</strong> To stop password guessing, bulk sign-ups and bulk uploads, the Hub
         briefly remembers failed sign-ins and new accounts by IP address and by username, and uploads by IP
-        address and by account. These records are kept in memory only, never written to disk, and are
-        forgotten within a day at most (an hour for sign-ins and sign-ups).
+        address and by account, and profile searches from the app by IP address. These records are kept in
+        memory only, never written to disk, and are forgotten within a day at most (an hour for sign-ins and
+        sign-ups, ten minutes for searches).
       </p>
       <p>
         <strong>Anti-robot check.</strong> The sign-up and upload pages ask your browser to solve a small
-        puzzle. It runs on this site only; no outside captcha service is involved, and it sets no cookies.
+        puzzle (uploads from the FVP app solve the same puzzle in the app). It runs on this site only; no
+        outside captcha service is involved, and it sets no cookies.
       </p>
       <h2>Profiles you upload</h2>
       <p>Uploading a profile to the Hub is optional. When you upload one, the Hub stores:</p>
@@ -70,12 +79,22 @@ import { LEGAL_UPDATED } from "../config";
         </li>
         <li><strong>Which account uploaded it, and when.</strong></li>
         <li>
+          <strong>Its author name</strong>: the pseudonym in the file (set in FVP), or your username if it has
+          none. The Hub shows the profile “by” that name, and records that the name belongs to your account, so no
+          other account can upload under it. Deleting your account frees your pseudonyms.
+        </li>
+        <li>
+          <strong>Details of the video file it was made from</strong>, if FVP recorded them: resolution, length,
+          bitrate, format, codecs and frame rate (never the file’s name or size), and the date the author marked
+          the profile finished. These are shown on the profile’s page.
+        </li>
+        <li>
           <strong>A summary</strong> worked out from the file: its name, movie, categories, how much it cuts,
           its MAPS tiers and its Agenda Notice.
         </li>
       </ul>
       <p>
-        <strong>Uploads are public.</strong> Anyone can see a profile’s page, with your username, the upload
+        <strong>Uploads are public.</strong> Anyone can see a profile’s page, with its author name, the upload
         date and the summary above. Anyone with an account can download the file.
       </p>
       <p>
@@ -92,7 +111,7 @@ import { LEGAL_UPDATED } from "../config";
       <h2>Deleting your account</h2>
       <p>
         <strong>Deleting your account</strong> (on your account page) deletes all of the above straight away:
-        username, password hash, email, sessions, every profile you uploaded (with their files and their
+        username, password hash, email, sessions, app sign-ins, pseudonyms, every profile you uploaded (with their files and their
         download counts) and the record of what you downloaded. If a database backup was made before then, the
         copy in that backup goes when the backup is replaced.
       </p>
@@ -121,6 +140,12 @@ import { LEGAL_UPDATED } from "../config";
         The player works offline. It may offer optional online features, such as looking up information
         about a movie, or sending crash reports if you enable them. Those features are described in the
         app.
+      </p>
+      <p>
+        <strong>The FVP Hub in the app.</strong> “Find profiles on the FVP Hub” sends the Hub the open video’s
+        fingerprint: its length, its format and small picture fingerprints from a few frames. Never its file
+        name, size or location. It needs no account, and the Hub doesn’t keep the fingerprint. Signing in,
+        downloading and uploading from the app work as described above for the website.
       </p>
 
       <h2>Questions</h2>

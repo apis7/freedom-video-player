@@ -293,6 +293,46 @@ pub struct Prepared {
     pub phash_samples: serde_json::Value,
     pub signed: bool,
     pub signer_pubkey: Option<String>,
+    /// The pseudonym from the file (`metadata.author`, else the last
+    /// `authorship_history` entry's handle), validated: `(display, lower)`. `None`:
+    /// the file names no author; the upload uses the account's username.
+    pub author: Option<(String, String)>,
+    /// `payload.completed_at` (Unix seconds), when plausible.
+    pub completed_at: Option<i64>,
+    /// `payload.source`, cleaned, as stored in the database.
+    pub source: Option<serde_json::Value>,
+}
+
+/// The pseudonym a file names: `metadata.author`, else the handle on the
+/// newest `authorship_history` entry (the last save), if it has one.
+pub fn file_author(file: &FreeFile) -> Option<String> {
+    let clean = |s: &str| Some(clean_text(s)).filter(|s| !s.is_empty());
+    file.payload
+        .metadata
+        .author
+        .as_deref()
+        .and_then(clean)
+        .or_else(|| file.payload.authorship_history.last().and_then(|e| e.handle.as_deref()).and_then(clean))
+}
+
+/// `payload.source` with its text cleaned, or None when it says nothing.
+pub fn clean_source(src: Option<&core::SourceDetails>) -> Option<serde_json::Value> {
+    let s = src?;
+    let t = |v: &Option<String>| v.as_deref().map(clean_text).filter(|v| !v.is_empty());
+    let cleaned = core::SourceDetails {
+        width: s.width.filter(|v| *v > 0),
+        height: s.height.filter(|v| *v > 0),
+        duration_ms: s.duration_ms.filter(|v| *v > 0),
+        bitrate_bps: s.bitrate_bps.filter(|v| *v > 0),
+        container: t(&s.container),
+        video_codec: t(&s.video_codec),
+        audio_codecs: s.audio_codecs.iter().map(|c| clean_text(c)).filter(|c| !c.is_empty()).collect(),
+        fps: s.fps.filter(|v| v.is_finite() && *v > 0.0),
+    };
+    if cleaned == core::SourceDetails::default() {
+        return None;
+    }
+    serde_json::to_value(cleaned).ok()
 }
 
 fn invalid(message: impl Into<String>) -> ApiError {
@@ -435,6 +475,11 @@ pub fn prepare(free_text: &str, form: &MovieForm<'_>) -> Result<Prepared, ApiErr
         }
     }
 
+    let author = file_author(&file).map(|a| crate::validate::pseudonym(&a)).transpose()?;
+    // Finished date: 2000-01-01 .. 2100-01-01, else ignored.
+    let completed_at = file.payload.completed_at.and_then(|t| i64::try_from(t).ok()).filter(|t| (946_684_800..4_102_444_800).contains(t));
+    let source = clean_source(file.payload.source.as_ref());
+
     let fp = &file.payload.fingerprint;
     let duration_ms = fp.duration_ms;
     let container = clean_text(&fp.container);
@@ -460,6 +505,9 @@ pub fn prepare(free_text: &str, form: &MovieForm<'_>) -> Result<Prepared, ApiErr
         phash_samples,
         signed,
         signer_pubkey,
+        author,
+        completed_at,
+        source,
     })
 }
 
@@ -743,6 +791,50 @@ mod tests {
         let p = prepare(&text(&f), &MovieForm::default()).unwrap();
         assert_eq!(p.agenda_notice, Some(("This film argues…".into(), Some("A. Critic".into()))));
         assert_eq!(p.maps_filtered, Some(Maps { tier: "married_adult".into(), summary: "ok".into() }));
+    }
+
+    #[test]
+    fn prepare_author_finished_and_source() {
+        use fvp_core::profile::{AuthorshipEvent, AuthorshipKind, SourceDetails};
+        // No author anywhere: None (the upload uses the username).
+        let p = prepare(&text(&sample()), &MovieForm::default()).unwrap();
+        assert_eq!((p.author.clone(), p.completed_at, p.source.clone()), (None, None, None));
+
+        let mut f = sample();
+        f.payload.authorship_history = vec![
+            AuthorshipEvent { at: 1, handle: Some("old one".into()), kind: AuthorshipKind::Modified },
+            AuthorshipEvent { at: 2, handle: Some(" snippy_the_happy_snipper ".into()), kind: AuthorshipKind::Modified },
+        ];
+        let p = prepare(&text(&f), &MovieForm::default()).unwrap();
+        assert_eq!(p.author, Some(("snippy_the_happy_snipper".into(), "snippy_the_happy_snipper".into())));
+        // Only the last save counts: saved last without a handle → no author.
+        let mut g = f.clone();
+        g.payload.authorship_history.push(AuthorshipEvent { at: 3, handle: None, kind: AuthorshipKind::Modified });
+        assert_eq!(prepare(&text(&g), &MovieForm::default()).unwrap().author, None);
+        // metadata.author wins over the history.
+        f.payload.metadata.author = Some("Clean  Cuts".into());
+        f.payload.completed_at = Some(1_764_800_000);
+        f.payload.source = Some(SourceDetails { width: Some(1920), height: Some(800), video_codec: Some(" hevc ".into()), fps: Some(23.976), ..Default::default() });
+        let p = prepare(&text(&f), &MovieForm::default()).unwrap();
+        assert_eq!(p.author, Some(("Clean Cuts".into(), "clean cuts".into())));
+        assert_eq!(p.completed_at, Some(1_764_800_000));
+        let src = p.source.unwrap();
+        assert_eq!(src["video_codec"], "hevc");
+        assert_eq!(src["width"], 1920);
+        assert!(src.get("container").is_none());
+        // The stored file keeps both.
+        let stored: FreeFile = serde_json::from_slice(&p.bytes).unwrap();
+        assert_eq!(stored.payload.metadata.author.as_deref(), Some("Clean  Cuts"));
+        assert!(stored.payload.source.is_some());
+        // A bad pseudonym is refused with a clear message.
+        f.payload.metadata.author = Some("x!".into());
+        assert_eq!(prepare(&text(&f), &MovieForm::default()).unwrap_err().code, "invalid_pseudonym");
+        // Implausible finished dates are ignored; empty source is dropped.
+        f.payload.metadata.author = None;
+        f.payload.completed_at = Some(5);
+        f.payload.source = Some(SourceDetails::default());
+        let p = prepare(&text(&f), &MovieForm::default()).unwrap();
+        assert_eq!((p.completed_at, p.source), (None, None));
     }
 
     #[test]

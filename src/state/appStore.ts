@@ -190,6 +190,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
   imdbRating: null,
   imdbId: null,
   agendaNotice: null,
+  profileAuthor: null,
   subtitleAllows: [],
   cleanSubtitles: true,
   cleanSubsMasked: 0,
@@ -497,7 +498,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
   setGoogleCseId: (v) => set({ googleCseId: v }),
   setFmrSummary: (s) => set({ fmrSummary: s }),
   setSnipFilterCategory: (c) => set({ snipFilterCategory: c }),
-  showToast: (message, kind = "info", durationMs = 5000) =>
+  showToast: (message, kind = "info", durationMs = 5000, action) =>
     set({
       toast: {
         id:
@@ -506,6 +507,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
         message,
         kind,
         durationMs,
+        action,
       },
     }),
   dismissToast: () => set({ toast: null }),
@@ -644,6 +646,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
         imdbRating: profile.payload.metadata.imdb_rating ?? null,
         imdbId: profile.payload.metadata.imdb_id ?? null,
         agendaNotice: profile.payload.metadata.agenda_notice ?? null,
+        profileAuthor: profile.payload.metadata.author ?? null,
         subtitleAllows: profile.payload.subtitle_allows ?? [],
       };
     }),

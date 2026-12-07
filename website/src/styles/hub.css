@@ -624,6 +624,9 @@ html:not(.js) .needs-js { display: none; }
 }
 .hub-top .page-head { padding-bottom: 0; }
 .hub-top .hub-free { margin-bottom: 0; }
+.hub-help-link { margin: 0.6rem 0 0; font-size: 0.9rem; }
+.hub-help-link a { color: var(--muted); }
+.hub-help-link a:hover { color: var(--text); }
 .hub-callout {
   background: var(--surface);
   border: 1px solid var(--border);

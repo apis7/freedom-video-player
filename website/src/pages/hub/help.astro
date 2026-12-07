@@ -1,0 +1,105 @@
+---
+import Base from "../../layouts/Base.astro";
+import Contact from "../../components/Contact.astro";
+---
+<Base
+  title="How the Hub works"
+  description="Accounts, signing in, the FVP app, pseudonyms, uploads and downloads on the FVP Hub, in plain English."
+  path="/hub/help"
+>
+  <div class="wrap">
+    <header class="page-head">
+      <p class="eyebrow"><a href="/hub">FVP Hub</a></p>
+      <h1>How the Hub works</h1>
+    </header>
+    <div class="prose">
+      <p class="lede">
+        The Hub is where people share FVP profiles. Here is how accounts, signing in, the app and uploads
+        work.
+      </p>
+
+      <h2>What needs an account</h2>
+      <ul>
+        <li><strong>No account:</strong> downloading the player, browsing and searching the Hub, reading
+          profile pages, and asking the app which Hub profiles fit your copy of a film.</li>
+        <li><strong>Free account:</strong> downloading a profile and uploading your own.</li>
+      </ul>
+      <p>
+        Everything is free at launch. To keep the site running we will eventually charge a small, fair
+        amount.
+      </p>
+
+      <h2>Creating an account</h2>
+      <ul>
+        <li>Choose a username (3 to 32 letters, digits, <code>_ . -</code>) and a password of at least 10
+          characters.</li>
+        <li>An email address is optional. <strong>Without one, a lost password can't be reset</strong>, by
+          us or anyone, and there are no refunds. You'll be asked to confirm that.</li>
+        <li>Your browser solves a small anti-robot puzzle while you sign up. It runs on this site only; no
+          outside service is involved.</li>
+      </ul>
+
+      <h2>Signing in on the website</h2>
+      <ul>
+        <li>Sign in with your username and password. A cookie keeps you signed in on that browser for 30
+          days. It's the only cookie the site uses: no analytics, no advertising.</li>
+        <li>After several wrong passwords in a row, signing in pauses for up to 15 minutes.</li>
+        <li>Your <a href="/account">account page</a> lets you add, change or remove your email, change your
+          password, sign out the FVP app on your PCs, list and remove your profiles, and delete the
+          account.</li>
+      </ul>
+
+      <h2>Signing in from the FVP app</h2>
+      <ul>
+        <li>In FVP, open <strong>Settings → FVP Hub</strong> and sign in with the same username and
+          password.</li>
+        <li>The app keeps its own sign-in (stored in Windows Credential Manager) for 180 days, renewed while
+          you use it. You can sign it out in the app, or from your account page on any browser.</li>
+        <li>Changing your password signs out your other browsers and the app.</li>
+        <li>From the app you can <strong>find profiles for the movie you have open</strong> (File → Find
+          profiles on the FVP Hub), download one straight next to your video, and <strong>upload</strong>
+          from the Profile Creator (File → Upload to FVP Hub). Changing your password or email and deleting
+          your account are done on this website.</li>
+        <li><strong>Open in FVP</strong> buttons on profile pages open the player and fetch the profile for
+          you (FVP 0.1.3 or later, on Windows).</li>
+      </ul>
+
+      <h2>Pseudonyms</h2>
+      <ul>
+        <li>Profiles are shown by their author's <strong>pseudonym</strong>, the name set in FVP under
+          Movie info → Author, not by your username.</li>
+        <li>The first account to upload with a pseudonym owns it. Other accounts can't upload under it.</li>
+        <li>Deleting your account deletes your profiles and frees your pseudonyms.</li>
+      </ul>
+
+      <h2>Uploading</h2>
+      <ul>
+        <li>Only valid FVP profiles (<code>.free</code> files) are accepted. A signed profile is checked,
+          and a tampered one is refused.</li>
+        <li>Before storing, the Hub removes your video's file name and exact file size. It keeps what's
+          needed to match other copies: length, format, picture fingerprints, and the details of the copy
+          it was made from (resolution, bitrate, codecs, frame rate).</li>
+        <li>Uploads are public. The same profile can't be uploaded twice. Re-uploading under the same
+          movie and name adds a new version.</li>
+        <li>Limits: 3 uploads an hour and 10 a day per account and per network, and 250 a day across the
+          whole site.</li>
+        <li>See the <a href="/terms">Terms</a> for what you agree to when you upload, including that
+          profiles may later be offered through a paid site.</li>
+      </ul>
+
+      <h2>Downloading and matching</h2>
+      <ul>
+        <li>A profile only fits the version of the film it was made from. The app rates each match
+          <strong>Exact</strong> or <strong>Close</strong>, and each profile page shows the copy it was made
+          from so you can compare with yours.</li>
+        <li>Put a downloaded profile in the same folder as your video. FVP finds it and turns it on when it
+          recognises the video.</li>
+        <li>Download counts show how many different people downloaded a profile. Your own downloads of
+          your own profiles aren't counted.</li>
+      </ul>
+
+      <h2>Questions</h2>
+      <p>More detail is in the <a href="/privacy">Privacy</a> page and the <a href="/terms">Terms</a>. Anything else: <Contact /></p>
+    </div>
+  </div>
+</Base>

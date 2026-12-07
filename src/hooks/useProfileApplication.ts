@@ -5,6 +5,7 @@ import { recentlyNavigated } from "../utils/navGuard";
 import { beepPlayer } from "../utils/beepPlayer";
 import { audioReplaceEngine } from "../utils/audioReplaceEngine";
 import { skipXfadeEngine } from "../utils/skipXfadeEngine";
+import { skipChainEnd } from "../utils/skipChain";
 import { MAX_BEEP_DURATION_MS } from "../ipc/types";
 import type { Snip, SnipAction } from "../ipc/types";
 
@@ -373,7 +374,8 @@ export function useProfileApplication() {
         }
         if (state.playing && !recentlyNavigated()) {
           const skips = containing.filter((s) => s.action.type === "skip");
-          const endMs = Math.max(...skips.map((s) => s.end_ms));
+          // Take a chain of touching / overlapping skips in one jump.
+          const endMs = skipChainEnd(activeSnips, Math.max(...skips.map((s) => s.end_ms)));
           const skipStart = Math.min(...skips.map((s) => s.start_ms));
           if (ownership.current.lastSkipFromMs !== skipStart) {
             // Crossfade style: start the outgoing tail + mpv fade-in BEFORE
@@ -556,7 +558,7 @@ export function useProfileApplication() {
                     `seek ${currentMs.toFixed(0)}ms → ${winner.end_ms}ms`,
                 );
                 try {
-                  await playback.seek(winner.end_ms / 1000);
+                  await playback.seek(skipChainEnd(activeSnips, winner.end_ms) / 1000);
                   ownership.current.lastSkipFromMs = winner.start_ms;
                 } catch (err) {
                   console.warn("[fvp:engine] audio-replace skip fallback seek failed — retrying:", err);

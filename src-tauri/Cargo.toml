@@ -1,6 +1,6 @@
 [package]
 name = "fvp"
-version = "0.1.4"
+version = "0.1.5"
 description = "Freedom Video Player"
 authors = ["FVP"]
 edition = "2021"

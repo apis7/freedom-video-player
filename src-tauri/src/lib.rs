@@ -421,43 +421,17 @@ pub fn run() {
             // close. Best-effort: if the share isn't reachable (NAS
             // offline) we log and proceed - blocking the close on a
             // dead network share would feel worse than the data risk.
-            // Runs on `Destroyed`, not `CloseRequested`: the window is
-            // already gone from the screen, so a slow NAS can't make a
-            // visible window hang (and a close the user cancels at the
-            // unsaved-work prompt no longer pushes). The push runs on a
-            // worker thread and is waited for at most CLOSE_PUSH_BUDGET;
-            // after that the process exits anyway and the next launch's
-            // cadence tick pushes.
+            // When the main window is gone: stop playback at once (no sound
+            // carrying on), then the close-time sync push runs from the
+            // ExitRequested handler at the bottom of this file, which keeps
+            // the process alive in the background without holding up the
+            // window. A slow NAS can never make a visible window hang.
             if let tauri::WindowEvent::Destroyed = event {
                 if window.label() != "main" {
                     return;
                 }
-                const CLOSE_PUSH_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
-                // The window is gone: stop playback now so no sound carries
-                // on while the push finishes.
                 if let Some(p) = window.app_handle().try_state::<MpvPlayer>() {
                     let _ = p.stop();
-                }
-                let db = window.app_handle().state::<library::LibraryDb>().inner().clone();
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(library::sync::force_push(&db));
-                });
-                match rx.recv_timeout(CLOSE_PUSH_BUDGET) {
-                    Ok(Ok(p)) => log!(
-                        "library:sync",
-                        "close-push: wrote {} (force-push on window close)",
-                        p.display()
-                    ),
-                    Ok(Err(e)) => log!(
-                        "library:sync",
-                        "close-push: SKIPPED ({e}) - local edits stay in local DB only until next launch's cadence tick"
-                    ),
-                    Err(_) => log!(
-                        "library:sync",
-                        "close-push: gave up after {}s (network drive slow) - the next launch pushes",
-                        CLOSE_PUSH_BUDGET.as_secs()
-                    ),
                 }
             }
         })
@@ -674,6 +648,54 @@ pub fn run() {
             commands::hub::hub_take_pending_deep_link,
             commands::hub::hub_library_candidates,
         ]))
-        .run(tauri::generate_context!())
-        .expect("error while running FVP");
+        .build(tauri::generate_context!())
+        .expect("error while building FVP")
+        .run(|app, event| {
+            // Close-time sync push, after every window has closed. The exit
+            // is held off (the window is already gone) while the push runs
+            // on a worker thread, for at most CLOSE_PUSH_BUDGET; then the
+            // app exits whether or not it finished — the next launch's
+            // cadence tick pushes instead. Best-effort by design: blocking
+            // the close on a dead network share would feel worse than the
+            // data risk.
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static CLOSE_PUSH_STARTED: AtomicBool = AtomicBool::new(false);
+            const CLOSE_PUSH_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if CLOSE_PUSH_STARTED.swap(true, Ordering::SeqCst) {
+                    return; // second pass: our own app.exit() below
+                }
+                let Some(db) = app.try_state::<library::LibraryDb>().map(|d| d.inner().clone()) else {
+                    return;
+                };
+                api.prevent_exit();
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let started = std::time::Instant::now();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(library::sync::force_push(&db));
+                    });
+                    match rx.recv_timeout(CLOSE_PUSH_BUDGET) {
+                        Ok(Ok(p)) => log!(
+                            "library:sync",
+                            "close-push: wrote {} in {:?} (after the window closed)",
+                            p.display(),
+                            started.elapsed()
+                        ),
+                        Ok(Err(e)) => log!(
+                            "library:sync",
+                            "close-push: SKIPPED after {:?} ({e}) - local edits stay in the local DB until the next launch's cadence tick",
+                            started.elapsed()
+                        ),
+                        Err(_) => log!(
+                            "library:sync",
+                            "close-push: gave up after {}s - the next launch pushes",
+                            CLOSE_PUSH_BUDGET.as_secs()
+                        ),
+                    }
+                    app.exit(0);
+                });
+            }
+        });
 }

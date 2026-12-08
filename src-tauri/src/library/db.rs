@@ -454,12 +454,46 @@ impl LibraryDb {
     /// Lock the underlying connection. Holders should keep the guard for
     /// as little time as possible — long-running scans should yield with
     /// short transactions to keep the UI's reads snappy.
+    #[track_caller]
     pub fn lock(&self) -> parking_lot::MutexGuard<'_, Connection> {
-        self.inner.lock()
+        let g = self.inner.lock();
+        note_holder();
+        g
+    }
+
+    /// Like `lock`, but gives up after `wait`. For paths that must not
+    /// hang (closing the app) when another thread holds the lock.
+    #[track_caller]
+    pub fn try_lock_for(
+        &self,
+        wait: std::time::Duration,
+    ) -> Option<parking_lot::MutexGuard<'_, Connection>> {
+        let g = self.inner.try_lock_for(wait)?;
+        note_holder();
+        Some(g)
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+/// Who took the DB lock last, and when. While the lock is held this is
+/// the current holder; logged when a caller gives up waiting.
+static LAST_HOLDER: parking_lot::Mutex<
+    Option<(&'static std::panic::Location<'static>, std::time::Instant)>,
+> = parking_lot::Mutex::new(None);
+
+#[track_caller]
+fn note_holder() {
+    *LAST_HOLDER.lock() = Some((std::panic::Location::caller(), std::time::Instant::now()));
+}
+
+/// "file:line (… ago)" of the last lock taker, for diagnostics.
+pub fn last_lock_holder() -> String {
+    match *LAST_HOLDER.lock() {
+        Some((loc, at)) => format!("{}:{} ({:?} ago)", loc.file(), loc.line(), at.elapsed()),
+        None => "nobody".into(),
     }
 }
 

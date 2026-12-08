@@ -293,12 +293,17 @@ pub fn force_pull(db: &LibraryDb) -> Result<PathBuf, String> {
 
 /// Force a sync push regardless of cadence. UI-triggered.
 pub fn force_push(db: &LibraryDb) -> Result<PathBuf, String> {
-    let home = home_folder(db).ok_or_else(|| {
+    let t0 = std::time::Instant::now();
+    let home = home_folder_or_busy(db)?;
+    crate::log!("library:sync", "force_push: home folder read in {:?}", t0.elapsed());
+    let home = home.ok_or_else(|| {
         "No home folder set. Pick one in Settings → Library before syncing.".to_string()
     })?;
     // Quick (1.5 s) probe first: `is_dir` on an offline share waits out
     // the SMB timeout (~20 s+).
-    if !crate::net_share::reachable(&home.to_string_lossy()) || !home.is_dir() {
+    let online = crate::net_share::reachable(&home.to_string_lossy());
+    crate::log!("library:sync", "force_push: share probe {} after {:?}", if online { "answered" } else { "failed" }, t0.elapsed());
+    if !online || !home.is_dir() {
         return Err(format!(
             "Home folder not reachable right now: {}",
             home.display()
@@ -331,6 +336,20 @@ fn home_folder(db: &LibraryDb) -> Option<PathBuf> {
         .ok()
         .flatten()
         .map(PathBuf::from)
+}
+
+/// `home_folder` for the close path: gives up (and names the lock
+/// holder in the log) rather than wait on a thread stuck on the NAS.
+fn home_folder_or_busy(db: &LibraryDb) -> Result<Option<PathBuf>, String> {
+    let Some(conn) = db.try_lock_for(std::time::Duration::from_millis(1500)) else {
+        let holder = crate::library::db::last_lock_holder();
+        crate::log!("library:sync", "force_push: DB busy, held by {holder}");
+        return Err(format!("Library database busy (held by {holder})"));
+    };
+    Ok(crate::library::db::get_setting(&conn, "home_folder_path")
+        .ok()
+        .flatten()
+        .map(PathBuf::from))
 }
 
 fn read_status(db: &LibraryDb) -> (String, Option<String>, i64) {

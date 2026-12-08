@@ -2713,14 +2713,17 @@ pub fn library_get_settings(
         .cloned()
         .unwrap_or_else(|| "standalone".to_string());
     let home_folder_path = settings.get(HOME_FOLDER_PATH_KEY).cloned();
-    let home_folder_exists = home_folder_path
-        .as_deref()
-        .map(|p| std::path::Path::new(p).is_dir())
-        .unwrap_or(false);
     let host_address = settings.get(HOST_ADDRESS_KEY).cloned();
     let host_auth_token = settings.get(HOST_AUTH_TOKEN_KEY).cloned();
     let cap = crate::library::poster_cache::get_cap_bytes(&conn);
+    // Release the DB before touching the share: `is_dir` on an offline
+    // NAS waits out the SMB timeout (~20 s), and holding the lock that
+    // long froze every library command and the close-time sync push.
     drop(conn);
+    let home_folder_exists = home_folder_path
+        .as_deref()
+        .map(|p| crate::net_share::reachable(p) && std::path::Path::new(p).is_dir())
+        .unwrap_or(false);
     let cache_dir = match app.path().app_local_data_dir() {
         Ok(d) => d.join("poster-cache"),
         Err(_) => std::path::PathBuf::new(),

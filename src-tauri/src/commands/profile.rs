@@ -278,6 +278,11 @@ pub fn delete_draft(video_path: String) -> Result<(), String> {
 /// before overwriting an existing .free.
 #[tauri::command(async)]
 pub fn file_exists(path: String) -> bool {
+    // Offline share: answer "no" within the 1.5 s probe instead of waiting
+    // out the SMB timeout (measured 47.7 s for an unreachable host).
+    if !crate::net_share::reachable(&path) {
+        return false;
+    }
     std::path::Path::new(&path).exists()
 }
 

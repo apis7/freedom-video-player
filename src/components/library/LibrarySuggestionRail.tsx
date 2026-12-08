@@ -185,8 +185,10 @@ export function LibrarySuggestionRail({ refreshToken, familyViewOn, onGroupsChan
 /**
  * Small light-gray-to-dark-gray circular countdown that fills as time
  * progresses toward the next auto-rotate. No text — just a visual
- * indicator. Uses requestAnimationFrame for smooth motion; sleeps when
- * the tab is hidden so it doesn't burn CPU in the background.
+ * indicator. Ticks once a second: the ring sweeps 300 s over ~38 px, so
+ * a second is ~0.13 px. (It used to re-render every animation frame via
+ * requestAnimationFrame, which kept the Library repainting at 60 fps and
+ * cost ~12-16 % of a CPU core while the Library sat idle.)
  */
 function CountdownRing({
   resetAt,
@@ -196,26 +198,16 @@ function CountdownRing({
   durationMs: number;
 }) {
   const [pct, setPct] = useState(0);
-  const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
     const tick = () => {
-      if (cancelled) return;
-      const elapsed = Date.now() - resetAt;
-      const next = Math.min(1, elapsed / durationMs);
+      const next = Math.min(1, (Date.now() - resetAt) / durationMs);
       setPct(next);
-      if (next < 1) {
-        rafRef.current = window.requestAnimationFrame(tick);
-      }
+      if (next >= 1) window.clearInterval(id);
     };
-    rafRef.current = window.requestAnimationFrame(tick);
-    return () => {
-      cancelled = true;
-      if (rafRef.current !== null) {
-        window.cancelAnimationFrame(rafRef.current);
-      }
-    };
+    const id = window.setInterval(tick, 1000);
+    tick();
+    return () => window.clearInterval(id);
   }, [resetAt, durationMs]);
 
   // 14x14 SVG with two arcs: a faint base ring + a stroked arc that

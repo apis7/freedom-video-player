@@ -140,9 +140,24 @@ export function useMpvEventBridge() {
   useEffect(() => {
     let off: UnlistenFn | null = null;
     let cancelled = false;
+    // The watcher is event-driven now and can report the first frame very
+    // soon after loadfile — possibly before openFileFlow has stored
+    // currentFile. Remember such an early report and apply it when
+    // currentFile catches up (cleared whenever a new open resets videoReady).
+    let earlyReadyPath: string | null = null;
+    const unsub = useAppStore.subscribe((s, p) => {
+      if (p.videoReady && !s.videoReady) earlyReadyPath = null;
+      if (earlyReadyPath && s.currentFile === earlyReadyPath && !s.videoReady) {
+        earlyReadyPath = null;
+        useAppStore.setState({ videoReady: true });
+      }
+    });
     void listen<{ path: string; hasVideo: boolean }>("playback:video-ready", (e) => {
       if (useAppStore.getState().currentFile === e.payload.path) {
+        earlyReadyPath = null;
         useAppStore.setState({ videoReady: true });
+      } else {
+        earlyReadyPath = e.payload.path;
       }
     }).then((fn) => {
       if (cancelled) fn();
@@ -150,6 +165,7 @@ export function useMpvEventBridge() {
     });
     return () => {
       cancelled = true;
+      unsub();
       off?.();
     };
   }, []);

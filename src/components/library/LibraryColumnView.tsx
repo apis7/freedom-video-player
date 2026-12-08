@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { LibraryRow } from "../../ipc/library";
 import { formatBytes, formatDateShort, formatPct, formatRuntime } from "./libraryFormat";
 import { setIdentityDragData } from "./dragKinds";
@@ -336,6 +336,13 @@ interface Props {
   onHeaderContextMenu: (x: number, y: number) => void;
 }
 
+/** Virtualise the column view above this many rows. */
+const VIRTUAL_MIN_ROWS = 80;
+/** Rows rendered above / below the visible ones. */
+const OVERSCAN_ROWS = 20;
+/** First guess of a row's height (px); the real one is measured. */
+const DEFAULT_ROW_PX = 29;
+
 /**
  * Resizable + reorderable column view. Reordering is driven from the
  * `visibleColumns` prop (parent owns the order); resizing emits widths up
@@ -368,7 +375,11 @@ export function LibraryColumnView({
     .map((id) => ALL_COLUMNS.find((c) => c.id === id))
     .filter((s): s is ColumnSpec => s != null);
 
-  const sorted = respectIncomingOrder ? rows : sortRows(rows, sortBy);
+  const sorted = useMemo(
+    () => (respectIncomingOrder ? rows : sortRows(rows, sortBy)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rows, respectIncomingOrder, sortBy.column, sortBy.ascending],
+  );
 
   // Per-row refs for the "Jump to season" feature. We attach a ref to
   // each TR; when jumpToRowIndex bumps we call scrollIntoView on the
@@ -378,6 +389,9 @@ export function LibraryColumnView({
     if (!jumpToRowIndex || jumpToRowIndex.idx < 0) return;
     const el = rowRefs.current.get(jumpToRowIndex.idx);
     if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    else if (scrollRef.current)
+      // Virtualised and not rendered right now: scroll by row height.
+      scrollRef.current.scrollTo({ top: jumpToRowIndex.idx * rowH, behavior: "smooth" });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jumpToRowIndex?.n]);
 
@@ -387,6 +401,50 @@ export function LibraryColumnView({
     if (seasonGroups) for (const g of seasonGroups) m.set(g.firstRowIndex, g.season);
     return m;
   })();
+
+  // ── Row virtualisation (benchmark finding 9) ─────────────────────────
+  // All Movies in column view rendered every row (1,244 rows → 8,189 DOM
+  // nodes, a 198 ms freeze when switching to it). Outside reorder mode
+  // (and without season header rows) only the rows in view, plus an
+  // overscan, are rendered; spacer rows keep the scroll height. Rows have
+  // one fixed height (single-line, truncated cells), measured once.
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const theadRef = useRef<HTMLTableSectionElement>(null);
+  const virtual = !reorderMode && seasonStartsAt.size === 0 && sorted.length > VIRTUAL_MIN_ROWS;
+  const [rowH, setRowH] = useState(DEFAULT_ROW_PX);
+  const [viewport, setViewport] = useState({ top: 0, height: 900 });
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const update = () =>
+      setViewport((v) =>
+        v.top === el.scrollTop && v.height === el.clientHeight
+          ? v
+          : { top: el.scrollTop, height: el.clientHeight },
+      );
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("scroll", update);
+      ro.disconnect();
+    };
+  }, []);
+  const headH = theadRef.current?.offsetHeight ?? 0;
+  const winStart = virtual
+    ? Math.max(0, Math.floor((viewport.top - headH) / rowH) - OVERSCAN_ROWS)
+    : 0;
+  const winEnd = virtual
+    ? Math.min(sorted.length, Math.ceil((viewport.top - headH + viewport.height) / rowH) + OVERSCAN_ROWS)
+    : sorted.length;
+  // Measure the real row height from a rendered row (font / zoom).
+  useLayoutEffect(() => {
+    if (!virtual) return;
+    const tr = scrollRef.current?.querySelector<HTMLTableRowElement>("tbody tr[data-vrow]");
+    const h = tr?.getBoundingClientRect().height ?? 0;
+    if (h > 0 && Math.abs(h - rowH) > 0.25) setRowH(h);
+  });
 
   // Row-reorder state. CRITICAL: rowDragId is a useRef, NOT useState.
   // React state updates are async — if we stored the drag source in
@@ -481,9 +539,9 @@ export function LibraryColumnView({
   };
 
   return (
-    <div className="overflow-x-auto overflow-y-auto h-full">
+    <div ref={scrollRef} className="overflow-x-auto overflow-y-auto h-full">
       <table className="text-xs border-collapse" style={{ minWidth: "100%" }}>
-        <thead>
+        <thead ref={theadRef}>
           <tr
             className="bg-fvp-surface sticky top-0 z-10"
             onContextMenu={(e) => {
@@ -645,7 +703,13 @@ export function LibraryColumnView({
               </SortableContext>
             </DndContext>
           )}
-          {!reorderMode && sorted.map((row, idx) => {
+          {virtual && winStart > 0 && (
+            <tr aria-hidden>
+              <td colSpan={specs.length} style={{ height: winStart * rowH, padding: 0, border: 0 }} />
+            </tr>
+          )}
+          {!reorderMode && (virtual ? sorted.slice(winStart, winEnd) : sorted).map((row, i) => {
+            const idx = i + winStart;
             const selected = selectedFileIds.has(row.file.id);
             const isPrimary = primarySelectedId === row.file.id;
             const isDropTargetRow =
@@ -668,8 +732,10 @@ export function LibraryColumnView({
               )}
               <tr
                 ref={(el) => {
-                  rowRefs.current.set(idx, el);
+                  if (el) rowRefs.current.set(idx, el);
+                  else rowRefs.current.delete(idx);
                 }}
+                data-vrow
                 draggable
                 onDragStart={(e) => {
                   if (reorderMode) {
@@ -824,6 +890,14 @@ export function LibraryColumnView({
               </Fragment>
             );
           })}
+          {virtual && winEnd < sorted.length && (
+            <tr aria-hidden>
+              <td
+                colSpan={specs.length}
+                style={{ height: (sorted.length - winEnd) * rowH, padding: 0, border: 0 }}
+              />
+            </tr>
+          )}
         </tbody>
       </table>
     </div>

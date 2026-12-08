@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { startTransition, useEffect, useMemo, useRef, useState } from "react";
 import type { LibraryRow, ProfileStatus } from "../../ipc/library";
 import { looksLike3DInFilename, looksLikeExtendedInFilename } from "./titleDisplay";
 
@@ -182,6 +182,28 @@ function presetLowerBoundSec(preset: DateRangePreset, now: number): number | nul
  * non_family_friendly items are unconditionally hidden — that's the whole
  * point of Family View (per directive's "Hide from views + block tools").
  */
+/** Lower-cased search text per row, built once per row object (rows are
+ *  replaced on every library refresh, so the cache can't go stale). Saves
+ *  re-joining + lower-casing ~1,200 rows on every keystroke. */
+const searchIndex = new WeakMap<LibraryRow, string>();
+function searchIndexOf(row: LibraryRow): string {
+  let s = searchIndex.get(row);
+  if (s === undefined) {
+    s = [
+      row.identity.movie_title ?? "",
+      row.file.path.split(/[\\/]/).pop() ?? "",
+      row.identity.movie_director ?? "",
+      ...row.identity.genres,
+      ...row.identity.movie_stars,
+      ...row.tags,
+    ]
+      .join(" ")
+      .toLowerCase();
+    searchIndex.set(row, s);
+  }
+  return s;
+}
+
 export function applyFilters(
   rows: LibraryRow[],
   filters: LibraryFilterState,
@@ -252,19 +274,7 @@ export function applyFilters(
       }
     }
 
-    if (needle.length > 0) {
-      const haystack = [
-        row.identity.movie_title ?? "",
-        row.file.path.split(/[\\/]/).pop() ?? "",
-        row.identity.movie_director ?? "",
-        ...row.identity.genres,
-        ...row.identity.movie_stars,
-        ...row.tags,
-      ]
-        .join(" ")
-        .toLowerCase();
-      if (!haystack.includes(needle)) return false;
-    }
+    if (needle.length > 0 && !searchIndexOf(row).includes(needle)) return false;
 
     if (filters.mapsFiltered !== "any") {
       const t = row.identity.maps_filtered_tier;
@@ -938,9 +948,32 @@ function saveSearchHistory(h: string[]) {
 /** Search input. A search is remembered when you press Enter or leave the
  *  box (e.g. by clicking a result). Focusing the box lists recent searches;
  *  click one to reuse it, × to forget it. */
-function SearchBox({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function SearchBox({
+  value: committed,
+  onChange: commit,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+}) {
   const [history, setHistory] = useState<string[]>(loadSearchHistory);
   const [open, setOpen] = useState(false);
+  // The box shows its own text instantly; the library re-filters in a
+  // transition (benchmark finding 2: every key used to re-render the whole
+  // Library synchronously, ~50 ms per keystroke). External changes (Clear
+  // filters, reset) still flow in through `committed`.
+  const [value, setValue] = useState(committed);
+  const lastSent = useRef(committed);
+  useEffect(() => {
+    if (committed !== lastSent.current) {
+      lastSent.current = committed;
+      setValue(committed);
+    }
+  }, [committed]);
+  const onChange = (v: string) => {
+    setValue(v);
+    lastSent.current = v;
+    startTransition(() => commit(v));
+  };
 
   const update = (h: string[]) => {
     setHistory(h);

@@ -56,9 +56,13 @@ export function useAudioReplaceEngine() {
     return () => window.clearTimeout(t);
   }, [signature, currentFile, duration]);
 
-  // Per-frame tick.
+  // Per-frame tick — only while it can matter (audio-replace snips present
+  // and playing). Otherwise one last tick (stops any clip, restores the
+  // duck) and the loop sleeps until the store changes; a perpetual rAF kept
+  // the WebView compositing at 60 fps even with nothing loaded.
   useEffect(() => {
     let raf = 0;
+    let sleeping = false;
     const loop = () => {
       const s = useAppStore.getState();
       const all = s.currentFile && s.abToggleOn ? activeSnips() : [];
@@ -76,10 +80,29 @@ export function useAudioReplaceEngine() {
         muted: s.muted,
         suppressed,
       });
+      if (ar.length === 0 || !s.playing) {
+        sleeping = true;
+        return;
+      }
       raf = requestAnimationFrame(loop);
     };
+    const unsubscribe = useAppStore.subscribe((s, p) => {
+      if (!sleeping) return;
+      if (
+        s.playing !== p.playing ||
+        s.currentFile !== p.currentFile ||
+        s.abToggleOn !== p.abToggleOn ||
+        s.mode !== p.mode ||
+        s.snips !== p.snips ||
+        s.detectedProfiles !== p.detectedProfiles
+      ) {
+        sleeping = false;
+        raf = requestAnimationFrame(loop);
+      }
+    });
     raf = requestAnimationFrame(loop);
     return () => {
+      unsubscribe();
       cancelAnimationFrame(raf);
       audioReplaceEngine.reset();
     };

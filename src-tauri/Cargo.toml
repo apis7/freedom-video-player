@@ -78,6 +78,9 @@ windows-sys = { version = "0.59", features = [
     # AttachConsole + SetStdHandle so the GUI exe can opt into showing
     # stdout/stderr when launched from a terminal (PowerShell / cmd).
     "Win32_System_Console",
+    # Waveform peaks worker: background-mode priority + network-drive check.
+    "Win32_System_Threading",
+    "Win32_Storage_FileSystem",
 ] }
 
 # Crates committed in tech_stack.md but deferred until first needed:

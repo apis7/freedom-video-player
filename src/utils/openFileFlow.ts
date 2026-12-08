@@ -379,6 +379,31 @@ export async function openVideoPath(
       .catch(() => false)
       .then((found) => resumeAutosave(found));
 
+    // Quick profile pass, no delay (benchmark finding 6): a `.free` right
+    // beside the video that is certainly its own (autosave pairing, or the
+    // recorded filename + byte size) takes effect immediately, so a snip in
+    // the first seconds fires. Only a directory listing + the small .free
+    // files are read — nothing that competes with libmpv's initial demux.
+    // The full fingerprint scan below still runs later and replaces this.
+    let quickActive: Map<string, boolean> | null = null;
+    void (async () => {
+      try {
+        const quick = await profileIpc.quickScanSidecarProfiles(selected);
+        const st = useAppStore.getState();
+        if (quick.length === 0 || st.currentFile !== selected || !st.profileScanPending) return;
+        if (st.detectedProfiles.length > 0) return;
+        const detected = withAutoActive(quick);
+        quickActive = new Map(detected.map((d) => [d.path, d.active]));
+        console.log(
+          `[fvp:open] quick profile pass: ${detected.filter((d) => d.active).length} active before the full scan`,
+          detected.map((d) => d.path),
+        );
+        useAppStore.setState({ detectedProfiles: detected });
+      } catch (err) {
+        console.warn("[fvp:open] quick profile pass failed (full scan follows):", err);
+      }
+    })();
+
     // Compute fingerprint in background and cache on the store so the
     // autosave can embed it in the `.fvp-autosave.free` sidecar.
     // 800ms delay so libmpv gets first dibs on SMB-share bandwidth —
@@ -408,7 +433,20 @@ export async function openVideoPath(
         await new Promise((r) => setTimeout(r, 1200));
         if (useAppStore.getState().currentFile !== selected) return;
         const matches = await profileIpc.scanFolderForProfiles(selected);
-        const detected = await withPendingActivation(selected, withAutoActive(matches));
+        let detected = await withPendingActivation(selected, withAutoActive(matches));
+        // Keep any on/off switch the user flipped on a quick-pass profile
+        // while the full scan was running.
+        if (quickActive) {
+          const current = useAppStore.getState().detectedProfiles;
+          const toggled = new Map(
+            current
+              .filter((d) => quickActive!.has(d.path) && quickActive!.get(d.path) !== d.active)
+              .map((d) => [d.path, d.active]),
+          );
+          if (toggled.size > 0) {
+            detected = detected.map((d) => (toggled.has(d.path) ? { ...d, active: toggled.get(d.path)! } : d));
+          }
+        }
         const activeCount = detected.filter((d) => d.active).length;
         console.log(
           `[fvp:open] profile scan returned ${matches.length} match(es), ` +

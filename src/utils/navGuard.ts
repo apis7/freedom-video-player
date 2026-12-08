@@ -14,3 +14,11 @@ export function markUserNavigation(): void {
 export function recentlyNavigated(thresholdMs = 500): boolean {
   return performance.now() - lastNavTime < thresholdMs;
 }
+
+/** Forget the last navigation mark. The seek-bar scrub marks navigation
+ *  while dragging (so the engine doesn't bounce the scrub out of Skip
+ *  snips) and clears it on release, so the final landing behaves exactly
+ *  like a plain click on the bar. */
+export function clearUserNavigation(): void {
+  lastNavTime = 0;
+}

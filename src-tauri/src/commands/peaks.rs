@@ -2,8 +2,8 @@
 
 use crate::peaks;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Emitter};
+use std::path::PathBuf;
+use tauri::AppHandle;
 
 #[derive(Serialize)]
 pub struct LoadedPeaksDto {
@@ -70,34 +70,30 @@ pub fn load_peaks(video_path: String) -> Result<Option<LoadedPeaksDto>, String> 
     }
 }
 
-/// Compute the peaks sidecar in the background. Emits `fvp:peaks-progress`
-/// during the run and `fvp:peaks-done` / `fvp:peaks-failed` on completion.
-/// Returns immediately to the frontend; result is delivered via events.
+/// Compute (or resume) the peaks sidecar in the background. Emits
+/// `fvp:peaks-progress` during the run and `fvp:peaks-done` /
+/// `fvp:peaks-paused` / `fvp:peaks-failed` at the end. Returns immediately.
 #[tauri::command]
-pub async fn build_peaks(app: AppHandle, video_path: String) -> Result<(), String> {
+pub fn build_peaks(
+    app: AppHandle,
+    video_path: String,
+    duration_ms: Option<u64>,
+) -> Result<(), String> {
     crate::log!("peaks", "build_peaks IPC called for: {video_path}");
-    let emit_path = video_path.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::log!("peaks", "build_peaks worker thread starting for: {video_path}");
-        let result = peaks::compute_peaks_for_file(&app, Path::new(&video_path));
-        match result {
-            Ok(_) => {
-                let _ = app.emit(
-                    "fvp:peaks-done",
-                    serde_json::json!({ "video_path": emit_path }),
-                );
-            }
-            Err(e) => {
-                crate::log!("peaks", "build FAILED for {emit_path}: {e}");
-                let _ = app.emit(
-                    "fvp:peaks-failed",
-                    serde_json::json!({
-                        "video_path": emit_path,
-                        "error": e,
-                    }),
-                );
-            }
-        }
-    });
+    peaks::request_build(&app, video_path, duration_ms);
     Ok(())
+}
+
+/// Pause the running build for this video; its progress is kept and the
+/// next `build_peaks` resumes from there.
+#[tauri::command]
+pub fn pause_peaks(video_path: String) {
+    peaks::request_pause(&video_path);
+}
+
+/// Is the video on a network share? The Creator then builds the waveform
+/// only while playback is paused.
+#[tauri::command(async)]
+pub fn peaks_source_is_network(video_path: String) -> bool {
+    peaks::is_network_path(&video_path)
 }

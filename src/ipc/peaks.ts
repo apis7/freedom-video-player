@@ -27,11 +27,25 @@ export const peaksIpc = {
   /** Kick off the background build. Returns immediately; progress and
    *  completion arrive via `fvp:peaks-progress` / `fvp:peaks-done` /
    *  `fvp:peaks-failed` Tauri events. */
-  build: (videoPath: string): Promise<void> =>
-    invoke<void>("build_peaks", { videoPath }),
+  build: (videoPath: string, durationS?: number): Promise<void> =>
+    invoke<void>("build_peaks", {
+      videoPath,
+      durationMs: durationS && durationS > 0 ? Math.round(durationS * 1000) : null,
+    }),
+  /** Pause the running build for this file; progress is kept and the next
+   *  {@link build} resumes from there (`fvp:peaks-paused` when stopped). */
+  pause: (videoPath: string): Promise<void> =>
+    invoke<void>("pause_peaks", { videoPath }),
+  /** Network share? Then the waveform is built only while paused. */
+  isNetwork: (videoPath: string): Promise<boolean> =>
+    invoke<boolean>("peaks_source_is_network", { videoPath }),
 };
 
 export interface PeaksProgressEvent {
+  video_path: string;
+  percent: number;
+}
+export interface PeaksPausedEvent {
   video_path: string;
   percent: number;
 }

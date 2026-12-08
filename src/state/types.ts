@@ -321,6 +321,9 @@ export interface AppState {
   peaksBuilding: boolean;
   /** 0–100 progress for the in-flight build, or null when not building. */
   peaksBuildPercent: number | null;
+  /** True while the build is paused because the file is on a network share
+   *  and the video is playing (it continues when playback pauses). */
+  peaksWaitingForPause: boolean;
   /** Snapshot key of the persistence-relevant state at the time of the last
    *  manual export. Null when the user hasn't exported in this session.
    *  Compared against the current snapshot to derive `unsavedSinceExport`. */

@@ -34,6 +34,15 @@ fn first_existing_file_arg(argv: &[String]) -> Option<String> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// CLI flag that turns the exe into a background waveform-peaks worker
+/// (see peaks::worker_main); checked in main() before the app starts.
+pub const PEAKS_WORKER_FLAG: &str = peaks::WORKER_FLAG;
+
+/// Run the peaks worker process; returns its exit code.
+pub fn peaks_worker_main(args: &[String]) -> i32 {
+    peaks::worker_main(args)
+}
+
 pub fn run() {
     // First-statement init: if FVP was launched from a terminal, attach
     // to that terminal's console + reroute stdout/stderr so eprintln!
@@ -453,6 +462,7 @@ pub fn run() {
             commands::playback::set_volume,
             commands::playback::set_muted,
             commands::playback::seek,
+            commands::playback::seek_keyframe,
             commands::playback::frame_step_forward,
             commands::playback::frame_step_back,
             commands::playback::stop,
@@ -608,6 +618,7 @@ pub fn run() {
             commands::window::set_video_cursor_autohide,
             commands::profile::compute_fingerprint,
             commands::profile::scan_folder_for_profiles,
+            commands::profile::quick_scan_sidecar_profiles,
             commands::profile::agenda_notices_for_video,
             commands::profile::load_profile,
             commands::profile::save_profile,
@@ -629,6 +640,8 @@ pub fn run() {
             commands::tmdb::tmdb_tv_season,
             commands::peaks::load_peaks,
             commands::peaks::build_peaks,
+            commands::peaks::pause_peaks,
+            commands::peaks::peaks_source_is_network,
             commands::hub::hub_status,
             commands::hub::hub_check,
             commands::hub::hub_sign_in,

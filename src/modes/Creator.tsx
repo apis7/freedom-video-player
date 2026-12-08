@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { listen } from "@tauri-apps/api/event";
 import { useAppStore } from "../state/appStore";
@@ -1381,9 +1381,6 @@ function ImdbLinkButton() {
 function SnipListRail() {
   const snips = useAppStore((s) => s.snips);
   const selectedSnipIds = useAppStore((s) => s.selectedSnipIds);
-  const selectSnip = useAppStore((s) => s.selectSnip);
-  const toggleSnipSelection = useAppStore((s) => s.toggleSnipSelection);
-  const selectSnipRange = useAppStore((s) => s.selectSnipRange);
   const filter = useAppStore((s) => s.snipFilterCategory);
   const setFilter = useAppStore((s) => s.setSnipFilterCategory);
   const needsReview = snips.filter((s) => s.categories.length === 0).length;
@@ -1400,6 +1397,7 @@ function SnipListRail() {
     return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
   })();
 
+  const selectedSet = useMemo(() => new Set(selectedSnipIds), [selectedSnipIds]);
   const visibleSnips = filter
     ? snips.filter((s) =>
         filter === "(uncategorized)"
@@ -1467,74 +1465,88 @@ function SnipListRail() {
         </div>
       ) : (
         <ul className="divide-y divide-fvp-border/50">
-          {visibleSnips.map((snip) => {
-            const selected = selectedSnipIds.includes(snip.id);
-            return (
-              <li key={snip.id}>
-                <button
-                  onClick={(e) => {
-                    // Same modifier matrix as the timeline snip click.
-                    if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
-                      if (!selectedSnipIds.includes(snip.id)) selectSnip(snip.id);
-                      void playback.seek(snip.start_ms / 1000);
-                      return;
-                    }
-                    if (e.ctrlKey || e.metaKey) {
-                      toggleSnipSelection(snip.id);
-                      return;
-                    }
-                    if (e.shiftKey) {
-                      selectSnipRange(snip.id);
-                      return;
-                    }
-                    selectSnip(snip.id);
-                    if (useAppStore.getState().jumpPlayheadOnSnipSelect) {
-                      void playback.seek(snip.start_ms / 1000);
-                    }
-                  }}
-                  className={clsx(
-                    "w-full text-left px-3 py-2 flex items-start gap-2 text-xs cursor-pointer",
-                    selected
-                      ? "bg-fvp-accent/15 border-l-2 border-fvp-accent"
-                      : "hover:bg-fvp-surface2 border-l-2 border-transparent",
-                  )}
-                >
-                  <span
-                    className="mt-1 inline-block w-2 h-2 rounded-sm shrink-0"
-                    style={{ backgroundColor: colorForSnip(snip) }}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1 text-fvp-text font-mono tabular-nums text-[11px]">
-                      <span>
-                        {formatTime(snip.start_ms / 1000)} → {formatTime(snip.end_ms / 1000)}
-                      </span>
-                      {snip.note && snip.note.length > 0 && (
-                        <span
-                          className="text-fvp-muted"
-                          title={`Note: ${snip.note}`}
-                          aria-label="Has note"
-                        >
-                          📝
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[10px] text-fvp-muted mt-0.5 truncate">
-                      {snip.categories.length > 0
-                        ? snip.categories.map(sanitizeForDisplay).join(", ")
-                        : "uncategorized"}
-                      {" · "}
-                      {actionLabel(snip.action)}
-                    </div>
-                  </div>
-                </button>
-              </li>
-            );
-          })}
+          {visibleSnips.map((snip) => (
+            <SnipListRow key={snip.id} snip={snip} selected={selectedSet.has(snip.id)} />
+          ))}
         </ul>
       )}
     </aside>
   );
 }
+
+/** One row of the snip list. Memoised so a drag or a selection change
+ *  re-renders only the rows whose snip or selected state changed. The
+ *  content-visibility style lets the browser skip layout/paint for rows that
+ *  are scrolled out of view (1000-snip profiles). */
+const SnipListRow = React.memo(function SnipListRow({
+  snip,
+  selected,
+}: {
+  snip: Snip;
+  selected: boolean;
+}) {
+  return (
+    <li style={{ contentVisibility: "auto", containIntrinsicSize: "auto 50px" }}>
+      <button
+        onClick={(e) => {
+          const st = useAppStore.getState();
+          // Same modifier matrix as the timeline snip click.
+          if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
+            if (!st.selectedSnipIds.includes(snip.id)) st.selectSnip(snip.id);
+            void playback.seek(snip.start_ms / 1000);
+            return;
+          }
+          if (e.ctrlKey || e.metaKey) {
+            st.toggleSnipSelection(snip.id);
+            return;
+          }
+          if (e.shiftKey) {
+            st.selectSnipRange(snip.id);
+            return;
+          }
+          st.selectSnip(snip.id);
+          if (st.jumpPlayheadOnSnipSelect) {
+            void playback.seek(snip.start_ms / 1000);
+          }
+        }}
+        className={clsx(
+          "w-full text-left px-3 py-2 flex items-start gap-2 text-xs cursor-pointer",
+          selected
+            ? "bg-fvp-accent/15 border-l-2 border-fvp-accent"
+            : "hover:bg-fvp-surface2 border-l-2 border-transparent",
+        )}
+      >
+        <span
+          className="mt-1 inline-block w-2 h-2 rounded-sm shrink-0"
+          style={{ backgroundColor: colorForSnip(snip) }}
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1 text-fvp-text font-mono tabular-nums text-[11px]">
+            <span>
+              {formatTime(snip.start_ms / 1000)} → {formatTime(snip.end_ms / 1000)}
+            </span>
+            {snip.note && snip.note.length > 0 && (
+              <span
+                className="text-fvp-muted"
+                title={`Note: ${snip.note}`}
+                aria-label="Has note"
+              >
+                📝
+              </span>
+            )}
+          </div>
+          <div className="text-[10px] text-fvp-muted mt-0.5 truncate">
+            {snip.categories.length > 0
+              ? snip.categories.map(sanitizeForDisplay).join(", ")
+              : "uncategorized"}
+            {" · "}
+            {actionLabel(snip.action)}
+          </div>
+        </div>
+      </button>
+    </li>
+  );
+});
 
 /* ───────────────────────── Snip detail panel (right) ───────────────────────── */
 
@@ -2784,10 +2796,11 @@ function TimelinePanel() {
 
   const viewDurationMs = Math.max(1, view.endMs - view.startMs);
 
-  // Playhead = state.position straight from the push-event bridge. No rAF
-  // interpolation: libmpv tells us the actual frame time on every frame so we
-  // just render that. Speed changes, pauses, seeks — all reflected immediately.
-  const playheadPos = useAppStore((s) => s.position);
+  // The playhead (state.position) is drawn by <TimelinePlayhead> and the
+  // mini-map's <MiniMapPlayhead>, which subscribe to position themselves.
+  // TimelinePanel must NOT subscribe to position: that re-rendered the whole
+  // timeline, snip layer and mini-map on every time-pos tick (24-60/s), which
+  // cost ~50 points of CPU at 1000 snips (benchmark finding 1).
 
   // Playhead-follow auto-scroll: subscribe to position changes via zustand and
   // nudge the timeline view to keep the playhead in frame while playing.
@@ -2810,10 +2823,6 @@ function TimelinePanel() {
     });
     return unsub;
   }, []);
-
-  const playheadMs = playheadPos * 1000;
-  const playheadPct = viewDurationMs > 0 ? ((playheadMs - view.startMs) / viewDurationMs) * 100 : 0;
-  const playheadInView = playheadPct >= 0 && playheadPct <= 100;
 
   const msFromX = (clientX: number): number => {
     const rect = trackRef.current?.getBoundingClientRect();
@@ -3075,6 +3084,22 @@ function TimelinePanel() {
       window.addEventListener("mouseup", onUp);
     };
 
+  // Stable wrappers for the handlers passed to the memoised SnipLayer. The
+  // handlers close over the current view / snips, so they change on every
+  // render; the wrappers never change and always call the latest version.
+  const latestHandlers = useRef({ msFromX, handleSnipLayerMouseDown, handleEdgeMouseDown });
+  latestHandlers.current = { msFromX, handleSnipLayerMouseDown, handleEdgeMouseDown };
+  const stableMsFromX = useCallback((clientX: number) => latestHandlers.current.msFromX(clientX), []);
+  const stableSnipLayerMouseDown = useCallback(
+    (e: React.MouseEvent) => latestHandlers.current.handleSnipLayerMouseDown(e),
+    [],
+  );
+  const stableEdgeMouseDown = useCallback(
+    (snip: Snip, edge: "start" | "end") => (e: React.MouseEvent) =>
+      latestHandlers.current.handleEdgeMouseDown(snip, edge)(e),
+    [],
+  );
+
   const dragPct = useMemo(() => {
     if (!drag || viewDurationMs <= 0) return null;
     const lo = Math.min(drag.startMs, drag.endMs);
@@ -3135,7 +3160,7 @@ function TimelinePanel() {
           and took vertical space. Snips lane is the only meaningful row,
           with the waveform planned to overlay it as ghost background. */}
       <div className="flex flex-col relative">
-        <SnipLayer
+        <MemoSnipLayer
           ref={snipLayerRef}
           snips={snips}
           snipLanes={snipLanes}
@@ -3147,40 +3172,22 @@ function TimelinePanel() {
           dragPct={dragPct}
           visibleHeight={snipLayerVisibleHeight}
           contentHeight={snipLayerContentHeight}
-          msFromX={msFromX}
-          onMouseDown={handleSnipLayerMouseDown}
+          msFromX={stableMsFromX}
+          onMouseDown={stableSnipLayerMouseDown}
           onSelect={selectSnip}
-          onEdgeMouseDown={handleEdgeMouseDown}
+          onEdgeMouseDown={stableEdgeMouseDown}
         />
         <MemoSubsLayer viewStartMs={view.startMs} viewEndMs={view.endMs} />
 
         {/* Playhead — track-only sub-region. Outside view → hidden. */}
-        {totalDurationMs > 0 && playheadInView && (
-          <div
-            className="absolute pointer-events-none top-0 bottom-0"
-            style={{ left: LABEL_COL_PX, right: 0 }}
-          >
-            {/* 0-width anchor at playheadPct% — children are positioned with
-                negative offsets so they're geometrically centered on the position
-                regardless of their own widths. */}
-            <div
-              className="absolute top-0 bottom-0"
-              style={{ left: `${playheadPct}%`, width: 0 }}
-            >
-              <div
-                className="absolute top-0 bottom-0 bg-fvp-accent"
-                style={{ left: -1, width: 2 }}
-              />
-              <div
-                className="absolute bg-fvp-accent rotate-45"
-                style={{ left: -6, top: -2, width: 12, height: 12 }}
-              />
-            </div>
-          </div>
-        )}
+        <TimelinePlayhead
+          viewStartMs={view.startMs}
+          viewDurationMs={viewDurationMs}
+          totalDurationMs={totalDurationMs}
+        />
       </div>
 
-      <MiniMap totalMs={totalDurationMs} playheadMs={playheadMs} />
+      <MiniMap totalMs={totalDurationMs} />
     </div>
   );
 }
@@ -3292,15 +3299,93 @@ Where you stopped working on this profile. Click to jump · right-click to delet
   );
 }
 
+/** Timeline playhead. The only part of the timeline that follows
+ *  state.position (straight from the push-event bridge, no interpolation), so
+ *  a time-pos tick re-renders just this, not the snip layer. */
+function TimelinePlayhead({
+  viewStartMs,
+  viewDurationMs,
+  totalDurationMs,
+}: {
+  viewStartMs: number;
+  viewDurationMs: number;
+  totalDurationMs: number;
+}) {
+  const playheadMs = useAppStore((s) => s.position) * 1000;
+  const playheadPct = viewDurationMs > 0 ? ((playheadMs - viewStartMs) / viewDurationMs) * 100 : 0;
+  const playheadInView = playheadPct >= 0 && playheadPct <= 100;
+  if (totalDurationMs <= 0 || !playheadInView) return null;
+  return (
+    <div
+      className="absolute pointer-events-none top-0 bottom-0"
+      style={{ left: LABEL_COL_PX, right: 0 }}
+    >
+      {/* 0-width anchor at playheadPct% — children are positioned with
+          negative offsets so they're geometrically centered on the position
+          regardless of their own widths. */}
+      <div
+        className="absolute top-0 bottom-0"
+        style={{ left: `${playheadPct}%`, width: 0 }}
+      >
+        <div
+          className="absolute top-0 bottom-0 bg-fvp-accent"
+          style={{ left: -1, width: 2 }}
+        />
+        <div
+          className="absolute bg-fvp-accent rotate-45"
+          style={{ left: -6, top: -2, width: 12, height: 12 }}
+        />
+      </div>
+    </div>
+  );
+}
+
 /* ───────────────────────── Mini-map (overview bar) ───────────────────────── */
 
-function MiniMap({
+/** Mini-map playhead line — subscribes to position on its own. */
+function MiniMapPlayhead({ totalMs }: { totalMs: number }) {
+  const playheadMs = useAppStore((s) => s.position) * 1000;
+  return (
+    <div
+      className="absolute top-0 bottom-0 w-px bg-fvp-accent pointer-events-none"
+      style={{ left: `${(playheadMs / totalMs) * 100}%` }}
+    />
+  );
+}
+
+/** Snip + marker ticks on the mini-map. Memoised: rebuilt only when the
+ *  snips, markers or duration change. */
+const MiniMapTicks = React.memo(function MiniMapTicks({
+  snips,
+  markers,
   totalMs,
-  playheadMs,
 }: {
+  snips: Snip[];
+  markers: Marker[];
   totalMs: number;
-  playheadMs: number;
 }) {
+  return (
+    <>
+      {snips.map((s) => (
+        <div
+          key={s.id}
+          className="absolute top-0 bottom-0 w-px bg-fvp-muted/50"
+          style={{ left: `${(s.start_ms / totalMs) * 100}%` }}
+        />
+      ))}
+      {markers.map((m, idx) => (
+        <div
+          key={`marker-${idx}-${m.ms}`}
+          className="absolute top-0 bottom-0 w-px bg-fvp-warn"
+          style={{ left: `${(m.ms / totalMs) * 100}%` }}
+          title={m.name}
+        />
+      ))}
+    </>
+  );
+});
+
+function MiniMap({ totalMs }: { totalMs: number }) {
   const view = useAppStore((s) => s.timelineView);
   const snips = useAppStore((s) => s.snips);
   const markers = useAppStore((s) => s.markers);
@@ -3362,32 +3447,12 @@ function MiniMap({
         className="flex-1 relative cursor-pointer"
         title="Mini-map · click or drag to pan view"
       >
-        {snips.map((s) => {
-          const pct = (s.start_ms / totalMs) * 100;
-          return (
-            <div
-              key={s.id}
-              className="absolute top-0 bottom-0 w-px bg-fvp-muted/50"
-              style={{ left: `${pct}%` }}
-            />
-          );
-        })}
-        {markers.map((m, idx) => (
-          <div
-            key={`marker-${idx}-${m.ms}`}
-            className="absolute top-0 bottom-0 w-px bg-fvp-warn"
-            style={{ left: `${(m.ms / totalMs) * 100}%` }}
-            title={m.name}
-          />
-        ))}
+        <MiniMapTicks snips={snips} markers={markers} totalMs={totalMs} />
         <div
           className="absolute top-0 bottom-0 bg-fvp-accent/25 border border-fvp-accent/70 pointer-events-none"
           style={{ left: `${viewLeftPct}%`, width: `${Math.max(0.5, viewWidthPct)}%` }}
         />
-        <div
-          className="absolute top-0 bottom-0 w-px bg-fvp-accent pointer-events-none"
-          style={{ left: `${(playheadMs / totalMs) * 100}%` }}
-        />
+        <MiniMapPlayhead totalMs={totalMs} />
       </div>
       <button
         onClick={(e) => {
@@ -3850,6 +3915,16 @@ const SnipLayer = React.forwardRef<
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
+  // Stable body-press handler for the memoised SnipBlocks (always calls the
+  // latest closure, which reads msFromX / totalDurationMs).
+  const bodyDownRef = useRef(handleSnipBodyMouseDown);
+  bodyDownRef.current = handleSnipBodyMouseDown;
+  const stableBodyMouseDown = useCallback(
+    (snip: Snip, e: React.MouseEvent) => bodyDownRef.current(snip)(e),
+    [],
+  );
+  const selectedSet = useMemo(() => new Set(selectedSnipIds), [selectedSnipIds]);
+
   const viewEndMs = viewStartMs + viewDurationMs;
   return (
     <div className="flex border-b border-fvp-border/40 grow-0 shrink-0" style={{ height: visibleHeight }}>
@@ -3891,51 +3966,24 @@ const SnipLayer = React.forwardRef<
               style={{ top: (i + 1) * LANE_HEIGHT_PX - 1, height: 1 }}
             />
           ))}
-          {snips.map((snip) => {
-            if (viewDurationMs <= 0) return null;
-            if (snip.end_ms < viewStartMs || snip.start_ms > viewEndMs) return null;
-            const leftPct = ((snip.start_ms - viewStartMs) / viewDurationMs) * 100;
-            const widthPct = ((snip.end_ms - snip.start_ms) / viewDurationMs) * 100;
-            const selected = selectedSnipIds.includes(snip.id);
-            const startActive = activeEdge?.snipId === snip.id && activeEdge.edge === "start";
-            const endActive = activeEdge?.snipId === snip.id && activeEdge.edge === "end";
-            const lane = snipLanes[snip.id] ?? 0;
-            return (
-              <div
-                key={snip.id}
-                data-snip-block
-                onMouseDown={handleSnipBodyMouseDown(snip)}
-                className={clsx(
-                  "absolute rounded overflow-hidden",
-                  // ring-inset keeps the ring INSIDE the rect, so the visual
-                  // edge of the snip lines up exactly with snip.start_ms /
-                  // snip.end_ms in pixel space (matching the playhead).
-                  selected
-                    ? "ring-2 ring-inset ring-white cursor-move"
-                    : "hover:ring-1 hover:ring-inset hover:ring-white/60 cursor-pointer",
-                )}
-                style={{
-                  left: `${leftPct}%`,
-                  width: `${Math.max(widthPct, 0.2)}%`,
-                  top: lane * LANE_HEIGHT_PX + 2,
-                  height: LANE_HEIGHT_PX - 4,
-                  backgroundColor: colorForSnip(snip),
-                  opacity: snip.categories.length === 0 ? 0.55 : 0.85,
-                }}
-                title={
-                  `${formatTime(snip.start_ms / 1000)} → ${formatTime(snip.end_ms / 1000)} ` +
-                  `(${formatDuration(snip.end_ms - snip.start_ms)})\n` +
-                  `Action: ${actionLabel(snip.action)}\n` +
-                  `Categories: ${snip.categories.length > 0 ? snip.categories.map(sanitizeForDisplay).join(", ") : "(uncategorized)"}\n` +
-                  `Lane ${lane + 1}` +
-                  (snip.note ? `\nNote: ${snip.note}` : "")
-                }
-              >
-                <EdgeHandle side="left" active={startActive} onMouseDown={onEdgeMouseDown(snip, "start")} />
-                <EdgeHandle side="right" active={endActive} onMouseDown={onEdgeMouseDown(snip, "end")} />
-              </div>
-            );
-          })}
+          {viewDurationMs > 0 &&
+            snips.map((snip) => {
+              if (snip.end_ms < viewStartMs || snip.start_ms > viewEndMs) return null;
+              return (
+                <SnipBlock
+                  key={snip.id}
+                  snip={snip}
+                  lane={snipLanes[snip.id] ?? 0}
+                  selected={selectedSet.has(snip.id)}
+                  startActive={activeEdge?.snipId === snip.id && activeEdge.edge === "start"}
+                  endActive={activeEdge?.snipId === snip.id && activeEdge.edge === "end"}
+                  viewStartMs={viewStartMs}
+                  viewDurationMs={viewDurationMs}
+                  onBodyMouseDown={stableBodyMouseDown}
+                  onEdgeMouseDown={onEdgeMouseDown}
+                />
+              );
+            })}
           <AudioReplaceGhost snips={snips} viewStartMs={viewStartMs} viewDurationMs={viewDurationMs} />
           {/* Ctrl+drag copy ghost — where the copy will land. */}
           {copyGhost &&
@@ -3979,6 +4027,71 @@ const SnipLayer = React.forwardRef<
             intercept clicks on the snip lane behind it. */}
         <PeaksBuildingBadge />
       </div>
+    </div>
+  );
+});
+
+/** SnipLayer only re-renders when snips / lanes / selection / view change
+ *  (TimelinePanel no longer follows position); see MemoSnipLayer below. */
+const MemoSnipLayer = React.memo(SnipLayer);
+
+/** One snip on the timeline. Memoised so dragging or selecting one snip
+ *  re-renders that block only, not all of them (1000-snip profiles). */
+const SnipBlock = React.memo(function SnipBlock({
+  snip,
+  lane,
+  selected,
+  startActive,
+  endActive,
+  viewStartMs,
+  viewDurationMs,
+  onBodyMouseDown,
+  onEdgeMouseDown,
+}: {
+  snip: Snip;
+  lane: number;
+  selected: boolean;
+  startActive: boolean;
+  endActive: boolean;
+  viewStartMs: number;
+  viewDurationMs: number;
+  onBodyMouseDown: (snip: Snip, e: React.MouseEvent) => void;
+  onEdgeMouseDown: (snip: Snip, edge: "start" | "end") => (e: React.MouseEvent) => void;
+}) {
+  const leftPct = ((snip.start_ms - viewStartMs) / viewDurationMs) * 100;
+  const widthPct = ((snip.end_ms - snip.start_ms) / viewDurationMs) * 100;
+  return (
+    <div
+      data-snip-block
+      onMouseDown={(e) => onBodyMouseDown(snip, e)}
+      className={clsx(
+        "absolute rounded overflow-hidden",
+        // ring-inset keeps the ring INSIDE the rect, so the visual
+        // edge of the snip lines up exactly with snip.start_ms /
+        // snip.end_ms in pixel space (matching the playhead).
+        selected
+          ? "ring-2 ring-inset ring-white cursor-move"
+          : "hover:ring-1 hover:ring-inset hover:ring-white/60 cursor-pointer",
+      )}
+      style={{
+        left: `${leftPct}%`,
+        width: `${Math.max(widthPct, 0.2)}%`,
+        top: lane * LANE_HEIGHT_PX + 2,
+        height: LANE_HEIGHT_PX - 4,
+        backgroundColor: colorForSnip(snip),
+        opacity: snip.categories.length === 0 ? 0.55 : 0.85,
+      }}
+      title={
+        `${formatTime(snip.start_ms / 1000)} → ${formatTime(snip.end_ms / 1000)} ` +
+        `(${formatDuration(snip.end_ms - snip.start_ms)})\n` +
+        `Action: ${actionLabel(snip.action)}\n` +
+        `Categories: ${snip.categories.length > 0 ? snip.categories.map(sanitizeForDisplay).join(", ") : "(uncategorized)"}\n` +
+        `Lane ${lane + 1}` +
+        (snip.note ? `\nNote: ${snip.note}` : "")
+      }
+    >
+      <EdgeHandle side="left" active={startActive} onMouseDown={onEdgeMouseDown(snip, "start")} />
+      <EdgeHandle side="right" active={endActive} onMouseDown={onEdgeMouseDown(snip, "end")} />
     </div>
   );
 });

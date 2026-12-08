@@ -369,6 +369,14 @@ impl MpvPlayer {
                         if matches!(ev, Event::Shutdown) {
                             break;
                         }
+                        // File-lifecycle sequence for the first-frame watcher
+                        // in load_file (see load_events).
+                        match &ev {
+                            Event::StartFile => load_events::on_start_file(),
+                            Event::FileLoaded => load_events::on_file_loaded(),
+                            Event::PlaybackRestart => load_events::on_playback_restart(),
+                            _ => {}
+                        }
                         if let Some(payload) = extract_property(&ev) {
                             let _ = app_for_thread.emit("mpv-property", payload);
                         }
@@ -405,6 +413,10 @@ impl MpvPlayer {
         // would re-fire the watched-folder scan we just finished and
         // steal bandwidth from the active playback.
         crate::library::orchestrator::set_playback_holds_file(true);
+        // Snapshot the file-lifecycle sequence BEFORE queueing loadfile, so
+        // the watcher below only trusts events of this load (never the
+        // previous file's state, which stays readable for a moment).
+        let start_seq_before = load_events::start_seq();
         {
             let mpv = self.mpv.lock();
             mpv_command_array(mpv.ctx.as_ptr(), &["loadfile", path]).map_err(|e| {
@@ -460,47 +472,60 @@ impl MpvPlayer {
                         serde_json::json!({ "path": &path_for_ready, "hasVideo": has_video }),
                     );
                 };
+                // Event-driven (benchmark finding 4): the old watcher ignored
+                // the first 300 ms and polled every 100 ms, so the cover lifted
+                // ~120 ms after the first frame. Now it waits for this load's
+                // own START_FILE -> FILE_LOADED -> PLAYBACK_RESTART (pushed by
+                // the event thread) and checks every 10 ms.
+                let mut has_video: Option<bool> = None;
                 loop {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                     if LOAD_GEN.load(std::sync::atomic::Ordering::Acquire) != gen {
                         return;
-                    }
-                    // `loadfile` is queued, not instant: for a moment the
-                    // PREVIOUS file's duration / fps are still readable.
-                    if started.elapsed() < std::time::Duration::from_millis(300) {
-                        continue;
                     }
                     if started.elapsed() > std::time::Duration::from_secs(30) {
                         emit(true, "WARN: timed out waiting for frames — uncovering anyway");
                         return;
                     }
-                    let mpv = mpv_arc.lock();
-                    // File not demuxed yet.
-                    if mpv.get_property::<f64>("duration").is_err() {
+                    let st = load_events::state();
+                    // `loadfile` is queued, not instant: until START_FILE of
+                    // this load and its FILE_LOADED, the PREVIOUS file's
+                    // duration / fps / tracks are still readable.
+                    if st.start <= start_seq_before || st.loaded != st.start {
                         continue;
                     }
-                    let tracks: i64 = mpv.get_property("track-list/count").unwrap_or(0);
-                    let has_video = (0..tracks).any(|i| {
-                        let ty: String = mpv
-                            .get_property(&format!("track-list/{i}/type"))
-                            .unwrap_or_default();
-                        let art: bool = mpv
-                            .get_property(&format!("track-list/{i}/albumart"))
-                            .unwrap_or(false);
-                        ty == "video" && !art
-                    });
-                    if !has_video {
+                    let mpv = mpv_arc.lock();
+                    if has_video.is_none() {
+                        let tracks: i64 = mpv.get_property("track-list/count").unwrap_or(0);
+                        has_video = Some((0..tracks).any(|i| {
+                            let ty: String = mpv
+                                .get_property(&format!("track-list/{i}/type"))
+                                .unwrap_or_default();
+                            let art: bool = mpv
+                                .get_property(&format!("track-list/{i}/albumart"))
+                                .unwrap_or(false);
+                            ty == "video" && !art
+                        }));
+                    }
+                    if has_video == Some(false) {
                         drop(mpv);
                         emit(false, "no video track");
                         return;
                     }
+                    let configured: bool = mpv.get_property("vo-configured").unwrap_or(false);
+                    let restarted = st.restarted == st.start;
+                    if restarted && configured {
+                        drop(mpv);
+                        emit(true, "first frame (playback-restart, VO configured)");
+                        return;
+                    }
+                    // Fallback, the old rule: frames flowing, or paused with
+                    // the VO configured (first frame drawn).
                     let vf_fps: f64 = mpv.get_property("estimated-vf-fps").unwrap_or(0.0);
                     let paused: bool = mpv.get_property("pause").unwrap_or(false);
-                    let configured: bool = mpv.get_property("vo-configured").unwrap_or(false);
-                    // Playing: wait until frames are being output. Paused
-                    // (Creator opens paused): the VO being configured means
-                    // the first frame has been drawn.
-                    if vf_fps > 0.0 || (paused && configured) {
+                    if started.elapsed() >= std::time::Duration::from_millis(300)
+                        && (vf_fps > 0.0 || (paused && configured))
+                    {
                         drop(mpv);
                         emit(true, if vf_fps > 0.0 { "frames flowing" } else { "paused, VO configured" });
                         return;
@@ -783,6 +808,16 @@ impl MpvPlayer {
         let secs = seconds.to_string();
         mpv_command_array(mpv.ctx.as_ptr(), &["seek", &secs, "absolute"])
             .map_err(|e| format!("seek to {seconds}s failed: {e}"))
+    }
+
+    /// Fast keyframe seek, for live scrubbing (the Player seek-bar drag):
+    /// lands on the nearest keyframe, ~25 ms even on 4K HEVC. The exact
+    /// (hr-seek) seek is issued on release.
+    pub fn seek_keyframe(&self, seconds: f64) -> Result<(), String> {
+        let mpv = self.mpv.lock();
+        let secs = seconds.to_string();
+        mpv_command_array(mpv.ctx.as_ptr(), &["seek", &secs, "absolute+keyframes"])
+            .map_err(|e| format!("keyframe seek to {seconds}s failed: {e}"))
     }
 
     pub fn frame_step_forward(&self) -> Result<(), String> {
@@ -1555,6 +1590,54 @@ pub(crate) mod video_subclass {
             unsafe { orig_proc(hwnd, msg, wparam, lparam) }
         } else {
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+    }
+}
+
+/// File-lifecycle sequence numbers, written by the libmpv event thread and
+/// read by the first-frame watcher in `load_file`. `start` counts START_FILE
+/// events; `loaded` / `restarted` hold the `start` value of the file whose
+/// FILE_LOADED / first PLAYBACK_RESTART was seen. Equal values = that event
+/// belongs to the current file.
+mod load_events {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static START: AtomicU64 = AtomicU64::new(0);
+    static LOADED: AtomicU64 = AtomicU64::new(0);
+    static RESTARTED: AtomicU64 = AtomicU64::new(0);
+
+    pub struct State {
+        pub start: u64,
+        pub loaded: u64,
+        pub restarted: u64,
+    }
+
+    pub fn start_seq() -> u64 {
+        START.load(Ordering::Acquire)
+    }
+
+    pub fn state() -> State {
+        State {
+            start: START.load(Ordering::Acquire),
+            loaded: LOADED.load(Ordering::Acquire),
+            restarted: RESTARTED.load(Ordering::Acquire),
+        }
+    }
+
+    pub fn on_start_file() {
+        START.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn on_file_loaded() {
+        LOADED.store(START.load(Ordering::Acquire), Ordering::Release);
+    }
+
+    pub fn on_playback_restart() {
+        let cur = START.load(Ordering::Acquire);
+        // Only a restart after this file's FILE_LOADED counts (a seek of the
+        // previous file can still complete after loadfile was queued).
+        if LOADED.load(Ordering::Acquire) == cur {
+            RESTARTED.store(cur, Ordering::Release);
         }
     }
 }

@@ -6,18 +6,30 @@
 //! we stream-parse the resulting PCM into one peak per 10 ms. Sidecar is
 //! mtime-checked so we never recompute when a fresh one exists.
 //!
-//! Throttled by design: peaks are a nice-to-have, not load-bearing. We pin
-//! audio decode to a single thread, skip video decode entirely, and gate all
-//! computes behind a global mutex so only one peaks job runs at a time.
+//! Throttled by design: peaks are a nice-to-have, not load-bearing.
+//!   - The decode runs in a separate worker process (`fvp.exe
+//!     --fvp-peaks-worker …`) started below-normal and switched to Windows
+//!     background mode (low CPU, I/O and memory priority), with a single
+//!     audio-decode thread and no video decode.
+//!   - Only one build runs at a time; a request for another file pauses the
+//!     current one.
+//!   - Progress is kept: the peaks decoded so far are checkpointed every few
+//!     seconds to a local partial file (app data, never next to the video),
+//!     and a paused / interrupted build (leaving Creator on a network file,
+//!     closing FVP) resumes from there instead of starting over.
+//!     (Benchmark finding 5: a full rebuild took 72-93 s at ~1 core and was
+//!     thrown away whenever the Creator was left early.)
 
 use libmpv2::Mpv;
 use libmpv2_sys::mpv_command;
 use std::ffi::CString;
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// One peak per 10 ms. At 100 px / s timeline zoom this lines up roughly 1:1
 /// with screen pixels; at deeper zooms multiple pixels share a peak (fine).
@@ -27,14 +39,17 @@ pub const PEAKS_PER_SECOND: u32 = 100;
 /// meaningful samples (80 samples per bucket).
 const SOURCE_SAMPLE_RATE: u32 = 8000;
 const SAMPLES_PER_PEAK: u32 = SOURCE_SAMPLE_RATE / PEAKS_PER_SECOND;
+const BYTES_PER_PEAK: u64 = SAMPLES_PER_PEAK as u64 * 2; // s16 mono
 const FORMAT_MAGIC: &[u8; 4] = b"FVPP";
 const FORMAT_VERSION: u8 = 1;
 const HEADER_LEN: usize = 24;
+/// First CLI argument that turns `fvp.exe` into a peaks worker process.
+pub const WORKER_FLAG: &str = "--fvp-peaks-worker";
+/// How often the job saves the peaks decoded so far.
+const CHECKPOINT_EVERY: Duration = Duration::from_secs(3);
 
-/// Global single-flight gate. Multiple file-opens in quick succession won't
-/// stack concurrent encodes (which would fight for the same CPU + disk). The
-/// later compute just waits — by the time it runs, the cache check at the
-/// top usually short-circuits because the earlier one finished.
+/// Single-flight gate. A new job waits here until the previous one (just
+/// asked to pause) has stopped its worker and saved its partial progress.
 static PEAKS_LOCK: Mutex<()> = Mutex::new(());
 
 /// `/dir/movie.mp4` → `Some("/dir/movie.fvp-peaks.bin")`. Returns None when
@@ -60,6 +75,30 @@ pub fn peaks_are_fresh(video_path: &Path, peaks_path: &Path) -> bool {
         return false;
     };
     pmt >= vmt
+}
+
+/// Is the video on a network share (UNC path or a mapped network drive)?
+/// The Creator builds peaks for those only while playback is paused, so the
+/// build never streams the movie over the network a second time while it
+/// is being watched.
+pub fn is_network_path(path: &str) -> bool {
+    if crate::net_share::share_root(path).is_some() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let b = path.as_bytes();
+        if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+            let root: Vec<u16> = format!("{}:\\", b[0] as char)
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            // DRIVE_REMOTE = 4
+            let ty = unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) };
+            return ty == 4;
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone)]
@@ -107,121 +146,470 @@ pub fn parse_peaks(bytes: &[u8]) -> Result<LoadedPeaks, String> {
     })
 }
 
-/// Compute peaks for `video_path` and write the sidecar. Idempotent: if a
-/// fresh sidecar exists, returns immediately without touching libmpv.
-///
-/// Emits `fvp:peaks-progress` events as { video_path, percent } during the
-/// encode. Caller is responsible for emitting `fvp:peaks-done` / -failed.
-pub fn compute_peaks_for_file(
-    app: &AppHandle,
-    video_path: &Path,
-) -> Result<PathBuf, String> {
-    let Some(peaks_path) = peaks_path_for(video_path) else {
+/* ───────────────────────── Job control (in the app) ───────────────────────── */
+
+struct JobCtl {
+    path: String,
+    /// Source duration from the app (the player knows it); used for the
+    /// progress percent and the truncation guard.
+    duration_ms: u64,
+    cancel: AtomicBool,
+    finished: AtomicBool,
+}
+
+static CURRENT: Mutex<Option<Arc<JobCtl>>> = Mutex::new(None);
+
+enum Outcome {
+    Done,
+    Paused(u32),
+}
+
+/// Start (or resume) the peaks build for `video_path` in the background.
+/// No-op when that file's build is already running. A running build for a
+/// different file is paused (its progress is kept). Emits
+/// `fvp:peaks-progress` { video_path, percent }, then one of
+/// `fvp:peaks-done`, `fvp:peaks-paused` { video_path, percent } or
+/// `fvp:peaks-failed` { video_path, error }.
+pub fn request_build(app: &AppHandle, video_path: String, duration_ms: Option<u64>) {
+    let job = {
+        let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(j) = cur.as_ref() {
+            if !j.finished.load(Ordering::Acquire) {
+                if j.path == video_path && !j.cancel.load(Ordering::Acquire) {
+                    crate::log!("peaks", "build already running for {video_path}");
+                    return;
+                }
+                j.cancel.store(true, Ordering::Release);
+            }
+        }
+        let job = Arc::new(JobCtl {
+            path: video_path,
+            duration_ms: duration_ms.unwrap_or(0),
+            cancel: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+        });
+        *cur = Some(job.clone());
+        job
+    };
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("peaks-job".into())
+        .spawn(move || {
+            let guard = PEAKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let result = run_job(&app, &job);
+            job.finished.store(true, Ordering::Release);
+            drop(guard);
+            let path = job.path.clone();
+            match result {
+                Ok(Outcome::Done) => {
+                    let _ = app.emit("fvp:peaks-done", serde_json::json!({ "video_path": path }));
+                }
+                Ok(Outcome::Paused(percent)) => {
+                    crate::log!("peaks", "paused at {percent}% (progress kept): {path}");
+                    let _ = app.emit(
+                        "fvp:peaks-paused",
+                        serde_json::json!({ "video_path": path, "percent": percent }),
+                    );
+                }
+                Err(e) => {
+                    crate::log!("peaks", "build FAILED for {path}: {e}");
+                    let _ = app.emit(
+                        "fvp:peaks-failed",
+                        serde_json::json!({ "video_path": path, "error": e }),
+                    );
+                }
+            }
+        });
+}
+
+/// Pause the build for `video_path` if it is the running one. Its progress
+/// is saved; the next `request_build` resumes from there.
+pub fn request_pause(video_path: &str) {
+    let cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(j) = cur.as_ref() {
+        if j.path == video_path && !j.finished.load(Ordering::Acquire) {
+            j.cancel.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// Peaks decoded so far for one video (local partial file).
+#[derive(Default)]
+struct Partial {
+    duration_ms: u64,
+    peaks: Vec<u8>,
+}
+
+impl Partial {
+    fn percent(&self) -> u32 {
+        if self.duration_ms == 0 {
+            return 0;
+        }
+        let covered = self.peaks.len() as u64 * 1000 / PEAKS_PER_SECOND as u64;
+        ((covered * 100) / self.duration_ms).min(99) as u32
+    }
+}
+
+/// Identity of the source the partial belongs to (size + mtime).
+fn source_key(video: &Path) -> Option<(u64, u64)> {
+    let md = std::fs::metadata(video).ok()?;
+    let mtime = md
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some((md.len(), mtime))
+}
+
+fn partial_path(app: &AppHandle, video: &Path) -> Option<PathBuf> {
+    let dir = app.path().app_local_data_dir().ok()?.join("peaks-partial");
+    let key = video.to_string_lossy().to_lowercase().replace('/', "\\");
+    let hash = blake3::hash(key.as_bytes()).to_hex();
+    Some(dir.join(format!("{}.part", &hash[..24])))
+}
+
+/// Partial file: "FVPQ" | ver u8 | 3 reserved | size u64 | mtime u64 |
+/// duration_ms u64 | count u32 | peaks.
+fn load_partial(path: &Path, key: (u64, u64)) -> Option<Partial> {
+    let b = std::fs::read(path).ok()?;
+    if b.len() < 40 || &b[0..4] != b"FVPQ" || b[4] != 1 {
+        return None;
+    }
+    let size = u64::from_le_bytes(b[8..16].try_into().ok()?);
+    let mtime = u64::from_le_bytes(b[16..24].try_into().ok()?);
+    if (size, mtime) != key {
+        return None;
+    }
+    let duration_ms = u64::from_le_bytes(b[24..32].try_into().ok()?);
+    let count = u32::from_le_bytes(b[32..36].try_into().ok()?) as usize;
+    let peaks = b.get(40..40 + count)?.to_vec();
+    Some(Partial { duration_ms, peaks })
+}
+
+fn save_partial(path: &Path, key: (u64, u64), p: &Partial) {
+    let mut buf = Vec::with_capacity(40 + p.peaks.len());
+    buf.extend_from_slice(b"FVPQ");
+    buf.extend_from_slice(&[1, 0, 0, 0]);
+    buf.extend_from_slice(&key.0.to_le_bytes());
+    buf.extend_from_slice(&key.1.to_le_bytes());
+    buf.extend_from_slice(&p.duration_ms.to_le_bytes());
+    buf.extend_from_slice(&(p.peaks.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&[0, 0, 0, 0]);
+    buf.extend_from_slice(&p.peaks);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    if std::fs::write(&tmp, &buf).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+fn run_job(app: &AppHandle, job: &JobCtl) -> Result<Outcome, String> {
+    let video = Path::new(&job.path);
+    let Some(peaks_path) = peaks_path_for(video) else {
         return Err("video path has no parent or file stem".into());
     };
-    if peaks_are_fresh(video_path, &peaks_path) {
+    if peaks_are_fresh(video, &peaks_path) {
         crate::log!("peaks", "cache hit: {}", peaks_path.display());
-        return Ok(peaks_path);
+        return Ok(Outcome::Done);
+    }
+    let key = source_key(video).ok_or("cannot read video metadata")?;
+    let part_path = partial_path(app, video).ok_or("no app data dir for partial peaks")?;
+    let mut part = load_partial(&part_path, key).unwrap_or_default();
+    if job.duration_ms > 0 {
+        part.duration_ms = job.duration_ms;
+    }
+    if job.cancel.load(Ordering::Acquire) {
+        return Ok(Outcome::Paused(part.percent()));
     }
 
-    // Single-flight. If another compute is mid-run, queue behind it.
-    let _guard = PEAKS_LOCK.lock().map_err(|e| format!("peaks lock: {e}"))?;
-    // Re-check freshness in case the other compute was for the same file.
-    if peaks_are_fresh(video_path, &peaks_path) {
-        crate::log!(
-            "peaks",
-            "cache filled while waiting: {}",
-            peaks_path.display()
-        );
-        return Ok(peaks_path);
-    }
-
+    let start_s = part.peaks.len() as f64 / PEAKS_PER_SECOND as f64;
     crate::log!(
         "peaks",
-        "start compute: {} → {}",
-        video_path.display(),
-        peaks_path.display()
+        "start compute: {} → {} (resuming at {:.1}s, {}%)",
+        video.display(),
+        peaks_path.display(),
+        start_s,
+        part.percent()
     );
     let started = Instant::now();
+    let emit_progress = |pct: u32| {
+        let _ = app.emit(
+            "fvp:peaks-progress",
+            serde_json::json!({ "video_path": &job.path, "percent": pct }),
+        );
+    };
+    emit_progress(part.percent());
 
-    let path_str = video_path
-        .to_str()
-        .ok_or_else(|| "video path is not valid utf-8".to_string())?
-        .to_string();
-    let video_path_for_emit = path_str.clone();
-
-    // Temp WAV with PID + nano-time so concurrent runs (single-flight gate
-    // notwithstanding, just in case) don't clobber each other.
-    let temp_name = format!(
+    let temp_wav = std::env::temp_dir().join(format!(
         "fvp_peaks_{}_{}.wav",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0)
-    );
-    let temp_wav = std::env::temp_dir().join(temp_name);
-    let temp_str = temp_wav.to_string_lossy().into_owned();
-
-    let source_duration_ms =
-        match run_encode(&app.clone(), &path_str, &temp_str, &video_path_for_emit) {
-            Ok(d) => d,
-            Err(e) => {
-                let _ = std::fs::remove_file(&temp_wav);
-                return Err(e);
+    ));
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(WORKER_FLAG)
+        .arg(&job.path)
+        .arg(&temp_wav)
+        .arg(format!("{start_s:.2}"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .env_remove("FVP_LOG_FILE");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("spawn peaks worker: {e}"))?;
+    // Keep the worker's stdin open: it exits when this pipe closes (FVP quit).
+    let _stdin_keepalive = child.stdin.take();
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    if let Some(out) = child.stdout.take() {
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
             }
-        };
+        });
+    }
 
-    let peaks = wav_to_peaks(&temp_wav).map_err(|e| {
-        let _ = std::fs::remove_file(&temp_wav);
-        e
-    })?;
+    let mut harvester = WavHarvester::new(temp_wav.clone());
+    let mut worker_err: Option<String> = None;
+    let mut last_checkpoint = Instant::now();
+    let mut last_pct = u32::MAX;
+    let finish = |part: &Partial| {
+        save_partial(&part_path, key, part);
+    };
+    let status = loop {
+        std::thread::sleep(Duration::from_millis(250));
+        for line in rx.try_iter() {
+            if let Some(v) = line.strip_prefix("dur ") {
+                if let Ok(ms) = v.trim().parse::<u64>() {
+                    if ms > 0 && part.duration_ms == 0 {
+                        part.duration_ms = ms;
+                    }
+                }
+            } else if let Some(v) = line.strip_prefix("err ") {
+                worker_err = Some(v.to_string());
+            }
+        }
+        harvester.harvest_into(&mut part.peaks);
+        if job.cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            harvester.harvest_into(&mut part.peaks);
+            finish(&part);
+            let _ = std::fs::remove_file(&temp_wav);
+            return Ok(Outcome::Paused(part.percent()));
+        }
+        if let Ok(Some(st)) = child.try_wait() {
+            break st;
+        }
+        if last_checkpoint.elapsed() >= CHECKPOINT_EVERY {
+            last_checkpoint = Instant::now();
+            finish(&part);
+        }
+        let pct = part.percent();
+        if pct != last_pct {
+            last_pct = pct;
+            emit_progress(pct);
+        }
+    };
+    // Late lines (duration, error) + the final flush of the WAV.
+    std::thread::sleep(Duration::from_millis(50));
+    for line in rx.try_iter() {
+        if let Some(v) = line.strip_prefix("dur ") {
+            if let Ok(ms) = v.trim().parse::<u64>() {
+                if ms > 0 && part.duration_ms == 0 {
+                    part.duration_ms = ms;
+                }
+            }
+        } else if let Some(v) = line.strip_prefix("err ") {
+            worker_err = Some(v.to_string());
+        }
+    }
+    harvester.harvest_into(&mut part.peaks);
     let _ = std::fs::remove_file(&temp_wav);
+    if !status.success() {
+        // Keep what we have (a NAS blip mid-build resumes next time).
+        finish(&part);
+        return Err(worker_err.unwrap_or_else(|| format!("peaks worker exited with {status}")));
+    }
 
-    let duration_ms = (peaks.len() as u64) * 1000 / (PEAKS_PER_SECOND as u64);
-
-    // Truncation guard. If we report fewer peaks than ~90% of the
-    // source's container duration, the encode bailed early — almost
-    // always due to a flaky network read or libmpv eof-reached firing
-    // prematurely. Writing the sidecar in that state would poison the
-    // cache (mtime check has no way to know it's incomplete; the next
-    // load returns a 2-minute waveform for a 90-minute movie). Refuse
-    // to write and propagate the error so the frontend stays in
-    // "building" state and the user can retry.
-    if source_duration_ms > 0 {
-        let ratio = duration_ms as f64 / source_duration_ms as f64;
+    let duration_ms = (part.peaks.len() as u64) * 1000 / (PEAKS_PER_SECOND as u64);
+    // Truncation guard. If we report fewer peaks than ~90% of the source's
+    // container duration, the encode bailed early — writing the sidecar in
+    // that state would poison the cache (the mtime check can't tell it's
+    // incomplete). Refuse, and drop the partial so the next attempt starts
+    // clean rather than resuming into the same dead end.
+    if part.duration_ms > 0 {
+        let ratio = duration_ms as f64 / part.duration_ms as f64;
         if ratio < 0.90 {
+            let _ = std::fs::remove_file(&part_path);
             return Err(format!(
-                "peaks truncated: covered {duration_ms}ms but source is {source_duration_ms}ms \
+                "peaks truncated: covered {duration_ms}ms but source is {}ms \
                  ({:.1}% — needs ≥90%). Refusing to write incomplete sidecar; will rebuild next time.",
+                part.duration_ms,
                 ratio * 100.0
             ));
         }
     }
 
-    write_peaks_file(&peaks_path, &peaks, duration_ms)?;
-
+    write_peaks_file(&peaks_path, &part.peaks, duration_ms)?;
+    let _ = std::fs::remove_file(&part_path);
     crate::log!(
         "peaks",
-        "done in {:?} — {} peaks ({} ms duration) → {}",
+        "done in {:?} (this run) — {} peaks ({} ms duration) → {}",
         started.elapsed(),
-        peaks.len(),
+        part.peaks.len(),
         duration_ms,
         peaks_path.display()
     );
-    Ok(peaks_path)
+    Ok(Outcome::Done)
 }
 
-/// Runs libmpv in encode-mode to dump audio PCM to `temp_wav_path`. Returns
-/// the source's container duration in ms (read from libmpv as soon as it
-/// becomes available) so the caller can sanity-check that we didn't bail
-/// early. Returns Ok(0) if the duration property never resolved.
+/// Reads complete 10 ms buckets out of the WAV the worker is still writing
+/// (libmpv flushes it in chunks; the header's data size isn't final until
+/// the end, so it is ignored and the file length is used instead).
+struct WavHarvester {
+    path: PathBuf,
+    data_offset: Option<u64>,
+    consumed: u64,
+}
+
+impl WavHarvester {
+    fn new(path: PathBuf) -> Self {
+        Self { path, data_offset: None, consumed: 0 }
+    }
+
+    fn find_data_offset(f: &mut std::fs::File) -> Option<u64> {
+        let mut riff = [0u8; 12];
+        f.seek(SeekFrom::Start(0)).ok()?;
+        f.read_exact(&mut riff).ok()?;
+        if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
+            return None;
+        }
+        let mut pos: u64 = 12;
+        loop {
+            let mut hdr = [0u8; 8];
+            f.seek(SeekFrom::Start(pos)).ok()?;
+            f.read_exact(&mut hdr).ok()?;
+            let size = u32::from_le_bytes(hdr[4..8].try_into().ok()?) as u64;
+            if &hdr[0..4] == b"data" {
+                return Some(pos + 8);
+            }
+            pos += 8 + size + (size & 1);
+            if pos > 1 << 20 {
+                return None;
+            }
+        }
+    }
+
+    /// Append the peaks of every complete bucket written since last time.
+    fn harvest_into(&mut self, peaks: &mut Vec<u8>) {
+        let Ok(mut f) = std::fs::File::open(&self.path) else { return };
+        if self.data_offset.is_none() {
+            self.data_offset = Self::find_data_offset(&mut f);
+        }
+        let Some(off) = self.data_offset else { return };
+        let Ok(len) = f.metadata().map(|m| m.len()) else { return };
+        let avail = len.saturating_sub(off + self.consumed);
+        let n = avail / BYTES_PER_PEAK;
+        if n == 0 {
+            return;
+        }
+        if f.seek(SeekFrom::Start(off + self.consumed)).is_err() {
+            return;
+        }
+        let mut buf = vec![0u8; (n * BYTES_PER_PEAK) as usize];
+        if f.read_exact(&mut buf).is_err() {
+            return;
+        }
+        self.consumed += n * BYTES_PER_PEAK;
+        for bucket in buf.chunks_exact(BYTES_PER_PEAK as usize) {
+            let mut peak: u16 = 0;
+            for s in bucket.chunks_exact(2) {
+                // unsigned_abs returns u16, handling i16::MIN cleanly.
+                let a = i16::from_le_bytes([s[0], s[1]]).unsigned_abs();
+                if a > peak {
+                    peak = a;
+                }
+            }
+            // 0..=32767 → 0..=255
+            peaks.push((peak >> 7).min(255) as u8);
+        }
+    }
+}
+
+/* ───────────────────────── Worker process ───────────────────────── */
+
+/// Entry point of `fvp.exe --fvp-peaks-worker <video> <temp.wav> <start_s>`.
+/// Decodes the audio from `start_s` to the end into `temp.wav` (s16 mono,
+/// 8 kHz) and reports on stdout: `dur <ms>`, `err <msg>`.
+/// Exits when stdin closes (the app quit) so it can never outlive FVP.
+pub fn worker_main(args: &[String]) -> i32 {
+    let (Some(input), Some(out)) = (args.first(), args.get(1)) else {
+        return 2;
+    };
+    let start_s: f64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    lower_own_priority();
+    std::thread::spawn(|| {
+        let mut b = [0u8; 64];
+        let mut stdin = std::io::stdin();
+        loop {
+            match stdin.read(&mut b) {
+                Ok(0) | Err(_) => std::process::exit(3),
+                Ok(_) => {}
+            }
+        }
+    });
+    let say = |line: String| {
+        use std::io::Write;
+        let mut o = std::io::stdout().lock();
+        let _ = writeln!(o, "{line}");
+        let _ = o.flush();
+    };
+    match run_encode(input, out, start_s, &say) {
+        Ok(()) => 0,
+        Err(e) => {
+            say(format!("err {e}"));
+            1
+        }
+    }
+}
+
+/// Windows background mode: low CPU, I/O and memory priority for the whole
+/// worker process, so the build never competes with playback.
+fn lower_own_priority() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, SetPriorityClass, PROCESS_MODE_BACKGROUND_BEGIN,
+        };
+        SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);
+    }
+}
+
+/// Runs libmpv in encode-mode to dump audio PCM to `temp_wav_path`,
+/// starting at `start_s`. Reports the container duration (`dur <ms>`,
+/// when libmpv exposes it) through `say`.
 fn run_encode(
-    app: &AppHandle,
     input_path: &str,
     temp_wav_path: &str,
-    emit_path: &str,
-) -> Result<u64, String> {
+    start_s: f64,
+    say: &dyn Fn(String),
+) -> Result<(), String> {
     // Transient libmpv tuned for "quietly grind in the background":
     //   - vid=no: never touch the video stream
     //   - ad-lavc-threads=1: single-threaded audio decode (one core max)
@@ -229,7 +617,9 @@ fn run_encode(
     //   - of=wav + oac=pcm_s16le: write s16le mono PCM at SOURCE_SAMPLE_RATE
     //   - lavfi aresample: force the target sample rate (audio-samplerate is
     //     a no-op in encode mode; only the filter graph respects it)
+    //   - start: resume point of an interrupted build
     let af = format!("lavfi=[aresample={SOURCE_SAMPLE_RATE}]");
+    let start_opt = format!("{start_s:.3}");
     let mpv = Mpv::with_initializer(|init| {
         init.set_option("vo", "null")?;
         init.set_option("ao", "null")?;
@@ -243,6 +633,9 @@ fn run_encode(
         init.set_option("audio-channels", "mono")?;
         init.set_option("af", af.as_str())?;
         init.set_option("msg-level", "all=fatal")?;
+        if start_s > 0.0 {
+            init.set_option("start", start_opt.as_str())?;
+        }
         Ok(())
     })
     .map_err(|e| format!("libmpv init: {e:?}"))?;
@@ -251,156 +644,43 @@ fn run_encode(
     cmd_array(handle, &["loadfile", input_path])
         .map_err(|e| format!("loadfile {input_path}: {e}"))?;
 
-    // Poll loop. Three completion signals, in order of reliability:
-    //   1. eof-reached property flips true (fast path, when libmpv cooperates)
-    //   2. Output WAV file size stops growing for >1.5s (most reliable —
-    //      no false positives in encode mode; catches files where
-    //      eof-reached stays false at end of stream)
-    //   3. 30-min hard timeout (safety net)
-    //
-    // Earlier versions relied on a "playback-time stopped advancing past
-    // 90 % of duration" heuristic — that hung at ~97 % on files whose audio
-    // stream is shorter than the container-reported duration. The file-size
-    // watchdog has no such failure mode.
-    let temp_path = std::path::Path::new(temp_wav_path);
+    // Completion = libmpv's END_FILE event. (The old poll loop waited for
+    // `eof-reached` or for `playback-time` ≥ 95 % of `duration`, but in
+    // encode mode neither property is readable — every build sat out the
+    // 60 s "stall ceiling" after the decode had finished in ~10 s.)
+    // 30-min hard timeout as a safety net.
     let deadline = Instant::now() + Duration::from_secs(30 * 60);
-    let size_idle_threshold = Duration::from_millis(1500);
-    let mut last_emit = Instant::now();
-    let mut last_pct = u32::MAX;
-    let mut last_size: u64 = 0;
-    let mut size_stable_since: Option<Instant> = None;
-    let mut source_duration_ms: u64 = 0;
+    let mut mpv = mpv;
     loop {
         if Instant::now() > deadline {
             return Err("peaks encode timed out (>30 min)".into());
         }
-        let eof: bool = mpv.get_property("eof-reached").unwrap_or(false);
-        if eof {
-            std::thread::sleep(Duration::from_millis(150));
+        let mut loaded = false;
+        let mut ended: Option<u32> = None;
+        match mpv.event_context_mut().wait_event(0.25) {
+            Some(Ok(libmpv2::events::Event::FileLoaded)) => loaded = true,
+            Some(Ok(libmpv2::events::Event::EndFile(reason))) => ended = Some(reason as u32),
+            Some(Ok(libmpv2::events::Event::Shutdown)) => ended = Some(0),
+            _ => {}
+        }
+        if loaded {
+            if let Ok(dur) = mpv.get_property::<f64>("duration") {
+                if dur > 0.0 {
+                    say(format!("dur {}", (dur * 1000.0) as u64));
+                }
+            }
+        }
+        if let Some(reason) = ended {
+            if reason == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR {
+                return Err("libmpv could not decode the audio".into());
+            }
             break;
         }
-
-        // Output-size watchdog. Earlier versions trusted "size stable
-        // for 1.5s = done" — but libmpv flushes its encode buffer in
-        // chunks (1.5 MiB on Windows in practice). Between flushes the
-        // file size sits still for several seconds while mpv is still
-        // actively decoding the next chunk. Trusting the bare watchdog
-        // truncated long files at the first chunk boundary.
-        //
-        // Now: a stable size only counts as "done" if playback-time is
-        // also at least 95% of source duration. Otherwise it's just a
-        // between-flush gap — keep polling. A 60s absolute stall ceiling
-        // still breaks the loop so a genuinely hung decoder can't run
-        // forever.
-        let size = std::fs::metadata(temp_path).map(|m| m.len()).unwrap_or(0);
-        if size > 0 && size == last_size {
-            let started = size_stable_since.get_or_insert_with(Instant::now);
-            if started.elapsed() > size_idle_threshold {
-                let pos: f64 = mpv.get_property("playback-time").unwrap_or(0.0);
-                let dur: f64 = mpv.get_property("duration").unwrap_or(0.0);
-                let near_end = dur > 0.0 && pos >= dur * 0.95;
-                let stalled_too_long = started.elapsed() > Duration::from_secs(60);
-                if near_end || stalled_too_long {
-                    let why = if near_end { "near end of source" } else { "60s hard stall ceiling reached" };
-                    crate::log!(
-                        "peaks",
-                        "output size stable at {size} bytes at playback-time={:.1}s/{:.1}s ({why}), finalizing",
-                        pos, dur
-                    );
-                    std::thread::sleep(Duration::from_millis(150));
-                    break;
-                }
-            }
-        } else {
-            size_stable_since = None;
-            last_size = size;
-        }
-
-        if last_emit.elapsed() > Duration::from_millis(300) {
-            last_emit = Instant::now();
-            let pos: f64 = mpv.get_property("playback-time").unwrap_or(0.0);
-            let dur: f64 = mpv.get_property("duration").unwrap_or(0.0);
-            if dur > 0.0 {
-                if source_duration_ms == 0 {
-                    source_duration_ms = (dur * 1000.0) as u64;
-                }
-                let pct = ((pos / dur) * 100.0).clamp(0.0, 99.0) as u32;
-                if pct != last_pct {
-                    last_pct = pct;
-                    let _ = app.emit(
-                        "fvp:peaks-progress",
-                        serde_json::json!({
-                            "video_path": emit_path,
-                            "percent": pct,
-                        }),
-                    );
-                }
-            }
-        }
-
-        // 150 ms polling cadence — slow enough to be effectively idle on the
-        // polling thread while libmpv's worker threads do the actual work.
-        std::thread::sleep(Duration::from_millis(150));
     }
 
+    // Destroying the handle finalises the WAV.
     drop(mpv);
-    Ok(source_duration_ms)
-}
-
-fn wav_to_peaks(path: &Path) -> Result<Vec<u8>, String> {
-    use std::io::{BufReader, Read, Seek, SeekFrom};
-    let f = std::fs::File::open(path).map_err(|e| format!("open temp wav: {e}"))?;
-    let mut r = BufReader::with_capacity(64 * 1024, f);
-    let mut riff = [0u8; 12];
-    r.read_exact(&mut riff).map_err(|e| format!("read RIFF: {e}"))?;
-    if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
-        return Err("temp file is not WAVE".into());
-    }
-    // Scan chunks until we hit "data" — libmpv may emit a "fact" or other
-    // chunk between "fmt " and "data" depending on codec settings.
-    let data_size: u64 = loop {
-        let mut hdr = [0u8; 8];
-        if r.read_exact(&mut hdr).is_err() {
-            return Err("no data chunk in temp wav".into());
-        }
-        let id = &hdr[0..4];
-        let size = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as u64;
-        if id == b"data" {
-            break size;
-        }
-        r.seek_relative(size as i64)
-            .map_err(|e| format!("skip chunk {:?}: {e}", std::str::from_utf8(id).ok()))?;
-    };
-
-    let samples_per_peak = SAMPLES_PER_PEAK as usize;
-    let bytes_per_peak = samples_per_peak * 2; // s16 = 2 bytes
-    let total_peaks = (data_size as usize) / bytes_per_peak;
-    let mut peaks: Vec<u8> = Vec::with_capacity(total_peaks);
-    let mut buf = vec![0u8; bytes_per_peak];
-
-    // Read peak-by-peak. Each iteration consumes exactly bytes_per_peak from
-    // the buffered reader; we take abs() of each i16 sample and keep the max,
-    // then map 0..=32767 → 0..=255 via shift-right-7.
-    for _ in 0..total_peaks {
-        if r.read_exact(&mut buf).is_err() {
-            // Trailing partial bucket — drop it; the timeline displays the
-            // long whole-bucket sequence and a one-bucket gap at EOF is
-            // invisible at every zoom level.
-            break;
-        }
-        let mut peak: u16 = 0;
-        for chunk in buf.chunks_exact(2) {
-            let v = i16::from_le_bytes([chunk[0], chunk[1]]);
-            // unsigned_abs returns u16, handling i16::MIN cleanly.
-            let a = v.unsigned_abs();
-            if a > peak {
-                peak = a;
-            }
-        }
-        peaks.push((peak >> 7).min(255) as u8);
-    }
-
-    Ok(peaks)
+    Ok(())
 }
 
 fn write_peaks_file(path: &Path, peaks: &[u8], duration_ms: u64) -> Result<(), String> {
@@ -438,5 +718,59 @@ fn cmd_array(handle: *mut libmpv2_sys::mpv_handle, args: &[&str]) -> Result<(), 
         Ok(())
     } else {
         Err(format!("mpv_command code={code}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav_header() -> Vec<u8> {
+        let mut h = Vec::new();
+        h.extend_from_slice(b"RIFF");
+        h.extend_from_slice(&0u32.to_le_bytes());
+        h.extend_from_slice(b"WAVE");
+        h.extend_from_slice(b"fmt ");
+        h.extend_from_slice(&16u32.to_le_bytes());
+        h.extend_from_slice(&[0u8; 16]);
+        h.extend_from_slice(b"data");
+        h.extend_from_slice(&0u32.to_le_bytes()); // placeholder size (still writing)
+        h
+    }
+
+    #[test]
+    fn harvester_reads_growing_wav_in_whole_buckets() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.wav");
+        let mut bytes = wav_header();
+        // 1.5 buckets: first bucket peak 32767, second half-bucket ignored.
+        for i in 0..(SAMPLES_PER_PEAK * 3 / 2) {
+            let v: i16 = if i == 5 { i16::MAX } else { 100 };
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(&p, &bytes).unwrap();
+        let mut h = WavHarvester::new(p.clone());
+        let mut peaks = Vec::new();
+        h.harvest_into(&mut peaks);
+        assert_eq!(peaks, vec![255]);
+        // Writer appends the rest of the second bucket.
+        for _ in 0..(SAMPLES_PER_PEAK / 2) {
+            bytes.extend_from_slice(&(-256i16).to_le_bytes());
+        }
+        std::fs::write(&p, &bytes).unwrap();
+        h.harvest_into(&mut peaks);
+        assert_eq!(peaks, vec![255, 2]);
+    }
+
+    #[test]
+    fn partial_round_trip_checks_source_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x.part");
+        let part = Partial { duration_ms: 60_000, peaks: vec![1, 2, 3] };
+        save_partial(&p, (10, 20), &part);
+        let back = load_partial(&p, (10, 20)).unwrap();
+        assert_eq!(back.peaks, vec![1, 2, 3]);
+        assert_eq!(back.duration_ms, 60_000);
+        assert!(load_partial(&p, (11, 20)).is_none());
     }
 }

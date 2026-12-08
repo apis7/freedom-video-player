@@ -6,6 +6,11 @@ export const profileIpc = {
     invoke<Fingerprint>("compute_fingerprint", { path }),
   scanFolderForProfiles: (videoPath: string) =>
     invoke<MatchResult[]>("scan_folder_for_profiles", { videoPath }),
+  /** Fast first pass: `.free` files beside the video that are certainly
+   *  its own (autosave name pairing, or recorded filename + size). No
+   *  fingerprinting — runs the moment a video opens. */
+  quickScanSidecarProfiles: (videoPath: string) =>
+    invoke<MatchResult[]>("quick_scan_sidecar_profiles", { videoPath }),
   /** Agenda Notices in the `.free` files beside a video (oldest first,
    *  Creator autosave last). Cheap — no fingerprinting. */
   agendaNoticesForVideo: (videoPath: string) =>

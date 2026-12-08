@@ -100,6 +100,12 @@ pub fn seek(player: State<'_, MpvPlayer>, seconds: f64) -> Result<(), String> {
     player.seek_absolute(seconds)
 }
 
+/// Keyframe seek used while scrubbing the seek bar (exact seek on release).
+#[tauri::command]
+pub fn seek_keyframe(player: State<'_, MpvPlayer>, seconds: f64) -> Result<(), String> {
+    player.seek_keyframe(seconds)
+}
+
 #[tauri::command]
 pub fn frame_step_forward(player: State<'_, MpvPlayer>) -> Result<(), String> {
     player.frame_step_forward()

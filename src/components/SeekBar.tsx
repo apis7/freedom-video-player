@@ -1,7 +1,9 @@
-import { useRef, useState, useEffect } from "react";
+import React, { useRef, useState, useEffect, useMemo } from "react";
 import { useAppStore } from "../state/appStore";
 import { playback } from "../ipc";
+import { clearUserNavigation, markUserNavigation } from "../utils/navGuard";
 import { formatTime, parseTime } from "../utils/format";
+import type { Snip } from "../ipc/types";
 
 interface SeekBarProps {
   onScrubStateChange?: (scrubbing: boolean) => void;
@@ -20,10 +22,15 @@ export function SeekBar({ onScrubStateChange }: SeekBarProps) {
 
   // Snips to render as faint markers on the seekbar. Creator shows in-memory
   // working snips; Player shows the union of active detected profiles' snips.
-  const seekBarSnips =
-    mode === "creator"
-      ? creatorSnips
-      : detectedProfiles.flatMap((p) => (p.active ? p.profile.payload.snips : []));
+  // Memoised: SeekBar re-renders on every position tick, the marker list
+  // must not (one div per snip; 1000-snip profiles).
+  const seekBarSnips = useMemo(
+    () =>
+      mode === "creator"
+        ? creatorSnips
+        : detectedProfiles.flatMap((p) => (p.active ? p.profile.payload.snips : [])),
+    [mode, creatorSnips, detectedProfiles],
+  );
 
   const [editingTime, setEditingTime] = useState(false);
   const [timeInput, setTimeInput] = useState("");
@@ -42,15 +49,72 @@ export function SeekBar({ onScrubStateChange }: SeekBarProps) {
     return ratio * duration;
   };
 
+  // Live scrub (benchmark finding 10): while dragging, the video follows
+  // with fast keyframe seeks, at most one per animation frame and one in
+  // flight; release does the exact (hr-seek) seek. Navigation is marked
+  // during the drag so the Apply Engine doesn't bounce the scrub out of
+  // Skip snips; it's cleared on release, so landing behaves like a click.
+  const scrub = useRef<{ target: number | null; sent: number | null; inFlight: boolean; raf: number; active: boolean }>({
+    target: null,
+    sent: null,
+    inFlight: false,
+    raf: 0,
+    active: false,
+  });
+  const pumpScrub = () => {
+    const sc = scrub.current;
+    sc.raf = 0;
+    if (!sc.active || sc.inFlight || sc.target === null || sc.target === sc.sent) return;
+    const t = sc.target;
+    sc.sent = t;
+    sc.inFlight = true;
+    markUserNavigation();
+    void playback
+      .seekKeyframe(t)
+      .catch(() => {})
+      .finally(() => {
+        sc.inFlight = false;
+        if (sc.active && sc.target !== sc.sent && !sc.raf) sc.raf = requestAnimationFrame(pumpScrub);
+      });
+  };
+  const queueScrub = (t: number) => {
+    const sc = scrub.current;
+    sc.target = t;
+    if (!sc.raf) sc.raf = requestAnimationFrame(pumpScrub);
+  };
+  useEffect(
+    () => () => {
+      scrub.current.active = false;
+      cancelAnimationFrame(scrub.current.raf);
+    },
+    [],
+  );
+
   const handleMouseDown = (e: React.MouseEvent) => {
     if (duration <= 0) return;
     e.preventDefault();
     setDragging(true);
     const t = seekFromClientX(e.clientX);
     setDragPos(t);
+    const sc = scrub.current;
+    sc.active = true;
+    sc.target = null;
+    sc.sent = null;
+    const startX = e.clientX;
+    let moved = false;
 
-    const onMove = (ev: MouseEvent) => setDragPos(seekFromClientX(ev.clientX));
+    const onMove = (ev: MouseEvent) => {
+      const nt = seekFromClientX(ev.clientX);
+      setDragPos(nt);
+      if (!moved && Math.abs(ev.clientX - startX) < 3) return;
+      moved = true;
+      queueScrub(nt);
+    };
     const onUp = (ev: MouseEvent) => {
+      sc.active = false;
+      cancelAnimationFrame(sc.raf);
+      sc.raf = 0;
+      if (moved) clearUserNavigation();
       const finalT = seekFromClientX(ev.clientX);
       void playback.seek(finalT);
       setDragging(false);
@@ -89,27 +153,6 @@ export function SeekBar({ onScrubStateChange }: SeekBarProps) {
 
   const cancelEdit = () => setEditingTime(false);
 
-  function colorForSnipAction(t: string): string {
-    switch (t) {
-      case "skip":
-        return "#ff5d5d";
-      case "silence":
-        return "#ffb347";
-      case "freeze_frame":
-        return "#79c0ff";
-      case "audio_replace":
-        return "#c792ea";
-      case "beep":
-        return "#facc15";
-      case "mute_dialogue":
-        return "#5eead4"; // teal — "dialog gone"
-      case "audio_blur":
-        return "#a78bfa"; // lighter purple — "smeared"
-      default:
-        return "#888";
-    }
-  }
-
   return (
     <div className="flex-1 flex items-center gap-3 min-w-0">
       <div
@@ -126,27 +169,7 @@ export function SeekBar({ onScrubStateChange }: SeekBarProps) {
         />
         {/* Faint snip markers — slightly taller than the track so they peek
             above/below the played-progress fill. */}
-        {duration > 0 &&
-          seekBarSnips.map((s) => {
-            const left = (s.start_ms / 1000 / duration) * 100;
-            const width = ((s.end_ms - s.start_ms) / 1000 / duration) * 100;
-            if (width <= 0) return null;
-            return (
-              <div
-                key={s.id}
-                className="absolute pointer-events-none rounded-sm"
-                style={{
-                  left: `${left}%`,
-                  width: `${Math.max(width, 0.15)}%`,
-                  top: -1,
-                  bottom: -1,
-                  backgroundColor: colorForSnipAction(s.action.type),
-                  opacity: 0.55,
-                }}
-                title={`${s.action.type} · ${formatTime(s.start_ms / 1000)} → ${formatTime(s.end_ms / 1000)}`}
-              />
-            );
-          })}
+        {duration > 0 && <SnipMarkers snips={seekBarSnips} duration={duration} />}
         <div
           className="absolute top-1/2 -translate-y-1/2 w-3 h-3 bg-fvp-accent rounded-full opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity"
           style={{ left: `calc(${pct}% - 6px)` }}
@@ -194,3 +217,60 @@ export function SeekBar({ onScrubStateChange }: SeekBarProps) {
     </div>
   );
 }
+
+function colorForSnipAction(t: string): string {
+  switch (t) {
+    case "skip":
+      return "#ff5d5d";
+    case "silence":
+      return "#ffb347";
+    case "freeze_frame":
+      return "#79c0ff";
+    case "audio_replace":
+      return "#c792ea";
+    case "beep":
+      return "#facc15";
+    case "mute_dialogue":
+      return "#5eead4"; // teal — "dialog gone"
+    case "audio_blur":
+      return "#a78bfa"; // lighter purple — "smeared"
+    default:
+      return "#888";
+  }
+}
+
+/** Faint snip markers — slightly taller than the track so they peek
+ *  above/below the played-progress fill. Memoised: rebuilt only when the
+ *  snips or the duration change, not on every position tick. */
+const SnipMarkers = React.memo(function SnipMarkers({
+  snips,
+  duration,
+}: {
+  snips: Snip[];
+  duration: number;
+}) {
+  return (
+    <>
+      {snips.map((s) => {
+        const left = (s.start_ms / 1000 / duration) * 100;
+        const width = ((s.end_ms - s.start_ms) / 1000 / duration) * 100;
+        if (width <= 0) return null;
+        return (
+          <div
+            key={s.id}
+            className="absolute pointer-events-none rounded-sm"
+            style={{
+              left: `${left}%`,
+              width: `${Math.max(width, 0.15)}%`,
+              top: -1,
+              bottom: -1,
+              backgroundColor: colorForSnipAction(s.action.type),
+              opacity: 0.55,
+            }}
+            title={`${s.action.type} · ${formatTime(s.start_ms / 1000)} → ${formatTime(s.end_ms / 1000)}`}
+          />
+        );
+      })}
+    </>
+  );
+});

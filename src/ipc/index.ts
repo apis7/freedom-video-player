@@ -28,5 +28,6 @@ export type {
   PeaksProgressEvent,
   PeaksDoneEvent,
   PeaksFailedEvent,
+  PeaksPausedEvent,
 } from "./peaks";
 export * from "./types";

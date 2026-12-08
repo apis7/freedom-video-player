@@ -75,35 +75,87 @@ export function useProfileApplication() {
     let disposed = false;
     let running = false;
     let lastStepAt = performance.now();
+    // Idle handling (benchmark finding 7): the engine used to request an
+    // animation frame forever, which kept the WebView compositing at 60 fps
+    // (4-5 % of a core) with nothing loaded. Now it runs every frame only
+    // while something can need it (playing with snips, or cleaning up our
+    // own mute / freeze / fade); otherwise it sleeps and is woken by the
+    // store changes that matter (play/pause, seek, file, snips, profiles,
+    // A/B toggle, mode, mute).
+    let sleeping = false;
+    /** Something relevant changed since the current pass started. */
+    let changedSinceStep = false;
+    /** The last pass cared about position (snips present / state owned). */
+    let wantsPosition = true;
+
+    const ownsSomething = () => {
+      const own = ownership.current;
+      return (
+        own.mutedByUs ||
+        own.freezeSnipId !== null ||
+        own.beepSnipId !== null ||
+        own.fadeDb !== null ||
+        own.activeSnipId !== null ||
+        own.lastSkipFromMs !== null
+      );
+    };
+    const hasSnips = (s: ReturnType<typeof useAppStore.getState>) =>
+      s.mode === "creator"
+        ? s.snips.length > 0
+        : s.mode === "player" && s.detectedProfiles.some((p) => p.active && p.profile.payload.snips.length > 0);
 
     // One engine pass. `running` stops a second pass starting while the
     // first is still awaiting an IPC call.
     const step = () => {
       if (running || disposed) return;
       running = true;
+      changedSinceStep = false;
       lastStepAt = performance.now();
       void tick().finally(() => {
         running = false;
       });
     };
-    const schedule = () => {
+    const setWatchdog = (on: boolean) => watchdog?.postMessage(on);
+    const wake = () => {
       if (disposed) return;
+      sleeping = false;
+      setWatchdog(true);
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(step);
+    };
+    /** Called at the end of every pass: next frame, or sleep. */
+    const schedule = () => {
+      if (disposed) return;
+      const s = useAppStore.getState();
+      wantsPosition = hasSnips(s) || ownsSomething();
+      const continuous = s.playing && !!s.currentFile && wantsPosition;
+      if (continuous || changedSinceStep) {
+        wake();
+        return;
+      }
+      sleeping = true;
+      setWatchdog(false);
     };
     // Watchdog. requestAnimationFrame stops firing while the window is
     // minimized or fully covered — but the movie's audio keeps playing,
     // so silence / skip snips would stop being applied. A worker timer
     // is not throttled in the background: whenever the engine hasn't run
-    // for 200 ms it runs a pass (~20 per second while hidden).
+    // for 200 ms it runs a pass (~20 per second while hidden). The worker
+    // ticks only while the engine is awake (postMessage(true/false)).
     let watchdog: Worker | null = null;
     let watchdogUrl: string | null = null;
     try {
       watchdogUrl = URL.createObjectURL(
-        new Blob(["setInterval(() => postMessage(0), 50);"], { type: "text/javascript" }),
+        new Blob(
+          [
+            "let t = null; onmessage = (e) => { if (e.data && t === null) t = setInterval(() => postMessage(0), 50); else if (!e.data && t !== null) { clearInterval(t); t = null; } };",
+          ],
+          { type: "text/javascript" },
+        ),
       );
       watchdog = new Worker(watchdogUrl);
       watchdog.onmessage = () => {
+        if (sleeping) return;
         const idle = performance.now() - lastStepAt;
         // A pass stuck on an IPC call for 5 s is abandoned so the engine
         // can never stall for good.
@@ -113,6 +165,23 @@ export function useProfileApplication() {
     } catch (err) {
       console.warn("[fvp:engine] background watchdog unavailable:", err);
     }
+
+    const unsubscribe = useAppStore.subscribe((s, p) => {
+      const relevant =
+        s.playing !== p.playing ||
+        s.currentFile !== p.currentFile ||
+        s.abToggleOn !== p.abToggleOn ||
+        s.agendaPlaying !== p.agendaPlaying ||
+        s.mode !== p.mode ||
+        s.snips !== p.snips ||
+        s.detectedProfiles !== p.detectedProfiles ||
+        s.muted !== p.muted ||
+        s.audioOverlayActive !== p.audioOverlayActive ||
+        (wantsPosition && s.position !== p.position);
+      if (!relevant) return;
+      changedSinceStep = true;
+      if (sleeping) wake();
+    });
 
     const restore = async () => {
       const own = ownership.current;
@@ -596,9 +665,10 @@ export function useProfileApplication() {
       schedule();
     };
 
-    schedule();
+    wake();
     return () => {
       disposed = true;
+      unsubscribe();
       cancelAnimationFrame(frame);
       watchdog?.terminate();
       if (watchdogUrl) URL.revokeObjectURL(watchdogUrl);

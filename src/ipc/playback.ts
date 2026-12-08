@@ -39,6 +39,8 @@ export const playback = {
   setMuted: (muted: boolean) => invoke<void>("set_muted", { muted }),
   setSpeed: (rate: number) => invoke<void>("set_speed", { rate }),
   seek: (seconds: number) => invoke<void>("seek", { seconds }),
+  /** Keyframe seek for live scrubbing (seek-bar drag); exact seek on release. */
+  seekKeyframe: (seconds: number) => invoke<void>("seek_keyframe", { seconds }),
   frameStepForward: () => invoke<void>("frame_step_forward"),
   frameStepBack: () => invoke<void>("frame_step_back"),
   stop: () => invoke<void>("stop"),

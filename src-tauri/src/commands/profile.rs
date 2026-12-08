@@ -77,6 +77,85 @@ pub async fn scan_folder_for_profiles(
     result
 }
 
+/// Fast first pass of the profile scan, run the moment a video opens (the
+/// full fingerprint scan above is deferred ~1.2 s to leave SMB bandwidth to
+/// libmpv's initial demux, so a snip in the first seconds used to be missed —
+/// benchmark finding 6). One directory listing plus reading the small `.free`
+/// files; no fingerprint, no libmpv, no reads of the video itself.
+///
+/// Returns only the profiles that are certainly this video's:
+///   - the Creator autosave `<stem>.fvp-autosave.free` (paired by name, the
+///     same rule as the full scan), and
+///   - any `.free` whose recorded filename AND byte size equal this file's.
+///
+/// Both are reported as Exact; the full scan later replaces the list.
+#[tauri::command]
+pub async fn quick_scan_sidecar_profiles(
+    video_path: String,
+) -> Result<Vec<fingerprint::MatchResult>, String> {
+    let started = std::time::Instant::now();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if !crate::net_share::reachable(&video_path) {
+            return Ok(Vec::new());
+        }
+        let path = PathBuf::from(&video_path);
+        let folder = path.parent().ok_or("video has no parent folder")?;
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("video has no file name")?
+            .to_string();
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let size = std::fs::metadata(&path).map(|m| m.len()).ok();
+        let entries = std::fs::read_dir(folder).map_err(|e| format!("read_dir: {e}"))?;
+        let mut out = Vec::new();
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("free") {
+                continue;
+            }
+            let autosave = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_suffix(".fvp-autosave"))
+                .is_some_and(|s| s == stem);
+            let Ok(file) = io::load(&p) else { continue };
+            let fp = &file.payload.fingerprint;
+            let reason = if autosave {
+                "paired by autosave filename convention (quick check)"
+            } else if fp.filename == file_name && Some(fp.size_bytes) == size {
+                "filename and size match (quick check; full fingerprint scan follows)"
+            } else {
+                continue;
+            };
+            out.push(fingerprint::MatchResult {
+                path: p.to_string_lossy().into_owned(),
+                profile: file,
+                score: fingerprint::MatchScore {
+                    quality: fingerprint::MatchQuality::Exact,
+                    reasons: vec![reason.into()],
+                },
+            });
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))?;
+    if let Ok(found) = &result {
+        crate::log!(
+            "profile",
+            "quick sidecar scan in {:?} — {} certain match(es)",
+            started.elapsed(),
+            found.len()
+        );
+    }
+    result
+}
+
 #[tauri::command(async)]
 pub fn load_profile(path: String) -> Result<FreeFile, String> {
     crate::log!("profile", "load_profile: {path}");

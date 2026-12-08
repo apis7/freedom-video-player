@@ -200,6 +200,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
   audioPeaks: null,
   peaksBuilding: false,
   peaksBuildPercent: null,
+  peaksWaitingForPause: false,
   lastSavedSnapshot: null,
   unsavedSinceExport: false,
   lastSavedPath: null,

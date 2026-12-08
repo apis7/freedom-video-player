@@ -21,7 +21,7 @@ pub async fn autosnip_run(
 /// Match a pre-extracted list of subtitle entries (used when the video has
 /// no external .srt but does have an embedded sub track we've already pulled
 /// via `extract_embedded_subtitle`).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn autosnip_run_on_entries(
     entries: Vec<autosnip::srt::SubtitleEntry>,
     lang_code: Option<String>,
@@ -44,7 +44,7 @@ pub async fn subtitle_candidates(video_path: String) -> Vec<String> {
 
 /// Quick check: is there a subtitle file in the same folder?
 /// Returns Some(path-as-string) if found.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn autosnip_find_subtitles(video_path: String) -> Option<String> {
     autosnip::find_subtitle_file(&PathBuf::from(video_path))
         .and_then(|p| p.to_str().map(|s| s.to_string()))
@@ -74,7 +74,7 @@ pub struct CleanTerm {
 /// categories for profanity, sexual terms and blasphemy (including
 /// "god" on its own, which the author can review and allow). Uses the
 /// list for `lang` (ISO-639-1), falling back to English.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clean_subtitle_terms(lang: Option<String>) -> Vec<CleanTerm> {
     const MASKED: &[&str] = &["language", "sex", "blasphemy", "blasphemy-possible"];
     let wl = crate::autosnip::wordlist::parse_for(lang.as_deref().unwrap_or("en"));
@@ -97,7 +97,7 @@ pub fn clean_subtitle_terms(lang: Option<String>) -> Vec<CleanTerm> {
 /// Where the cleaned copy of a video's subtitles is written: a per-video
 /// file in the system temp folder (never next to the video, so nothing is
 /// added to the user's movie folders).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clean_subtitle_path(video_path: String) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let dir = std::env::temp_dir().join("fvp-clean-subs");
@@ -321,7 +321,7 @@ fn whitelist_path_for(video_path: &str) -> Result<std::path::PathBuf, String> {
     Ok(parent.join(name))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn load_autosnip_whitelist(video_path: String) -> Result<Vec<String>, String> {
     let p = whitelist_path_for(&video_path)?;
     match std::fs::read_to_string(&p) {
@@ -340,7 +340,7 @@ pub fn load_autosnip_whitelist(video_path: String) -> Result<Vec<String>, String
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_autosnip_whitelist(
     video_path: String,
     keywords: Vec<String>,
@@ -358,7 +358,7 @@ pub fn save_autosnip_whitelist(
 /// Open a URL in the user's default browser. Tauri 2 doesn't expose this in
 /// the core API; we use the OS shell directly. Used by AutoSnip's
 /// "No subtitles found" modal to open OpenSubtitles.com.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_external_url(url: String) -> Result<(), String> {
     // Naive URL validation — refuse anything that isn't an http(s) URL so a
     // hypothetical caller can't trigger `cmd /c start <weird>`.

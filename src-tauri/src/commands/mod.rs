@@ -9,3 +9,4 @@ pub mod profile;
 pub mod tmdb;
 pub mod weather;
 pub mod window;
+pub mod mpv_queue;

@@ -157,7 +157,7 @@ fn now_unix() -> i64 {
 /// Add a folder to the library's watch list. Idempotent — if the same path
 /// is already watched we return the existing row (so the UI can "add" twice
 /// without spawning a duplicate watcher / re-scan).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_add_folder(
     db: State<'_, LibraryDb>,
     app: AppHandle,
@@ -256,7 +256,7 @@ pub fn library_add_folder(
 /// recognized video extensions, recursive when the folder is configured
 /// recursive. Bounded by a 5000-file cap so a misconfigured root
 /// (whole-drive watch) can't hang the UI.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_search_by_filename(
     db: State<'_, LibraryDb>,
     filename: String,
@@ -315,7 +315,7 @@ pub fn search_by_filename_core(
 /// recovery: when the user picks (or auto-detects) the new location of
 /// a broken file, update the DB row in place so all existing identity /
 /// tag / series links survive. Clears `is_missing` and `missing_since`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_relocate_file(
     db: State<'_, LibraryDb>,
     file_id: i64,
@@ -337,7 +337,7 @@ pub fn library_relocate_file(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_remove_folder(
     db: State<'_, LibraryDb>,
     folder_id: i64,
@@ -357,7 +357,7 @@ pub fn library_remove_folder(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_list_folders(db: State<'_, LibraryDb>) -> Result<Vec<WatchedFolder>, String> {
     let conn = db.lock();
     let mut stmt = conn
@@ -384,7 +384,7 @@ pub fn library_list_folders(db: State<'_, LibraryDb>) -> Result<Vec<WatchedFolde
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_folder_scan_on_startup(
     db: State<'_, LibraryDb>,
     folder_id: i64,
@@ -403,7 +403,7 @@ pub fn library_set_folder_scan_on_startup(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_rescan_all() -> Result<(), String> {
     crate::log!("library", "rescan_all queued");
     // User-driven Rescan counts as activity even if it finds nothing —
@@ -414,21 +414,21 @@ pub fn library_rescan_all() -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_scan_cancel() -> Result<(), String> {
     crate::log!("library", "scan cancel requested");
     orchestrator::request_scan_cancel();
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_scan_throttle(on: bool) -> Result<(), String> {
     crate::log!("library", "scan throttle = {on}");
     orchestrator::request_scan_throttle(on);
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_rescan_folder(
     db: State<'_, LibraryDb>,
     folder_id: i64,
@@ -455,7 +455,7 @@ pub fn library_rescan_folder(
 /// on a network drive that was 6+ seconds per refresh and totally froze
 /// the UI. With the cache, list_items is a single SQL query + in-memory
 /// joins (microseconds even for thousands of rows).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_list_items(db: State<'_, LibraryDb>) -> Result<Vec<LibraryRow>, String> {
     list_items_core(&db)
 }
@@ -698,7 +698,7 @@ fn profile_status_from_row(file: &LibraryFile, no_profile_necessary: bool) -> Pr
 }
 
 /// Fetch a single row by file id. Used by the right-hand details panel.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_get_row(
     db: State<'_, LibraryDb>,
     file_id: i64,
@@ -758,7 +758,7 @@ pub fn get_row_core(
 
 /// Read a cached poster's bytes off disk. Frontend renders via blob URL
 /// so we don't need an `asset://` scope carveout.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_get_poster_bytes(path: String) -> Result<Vec<u8>, String> {
     let p = std::path::Path::new(&path);
     if !p.exists() {
@@ -768,7 +768,7 @@ pub fn library_get_poster_bytes(path: String) -> Result<Vec<u8>, String> {
 }
 
 /// Force a TMDb refresh on one identity. Respects `manual_*` flags.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_refresh_metadata(identity_id: i64) -> Result<(), String> {
     crate::log!("library", "refresh_metadata id={identity_id} (force-enqueued)");
     crate::library::enrich::enqueue_force(identity_id);
@@ -779,7 +779,7 @@ pub fn library_refresh_metadata(identity_id: i64) -> Result<(), String> {
 /// priority_for_profile, non_family_friendly). One command for all three
 /// so the frontend doesn't need a separate IPC per toggle. Pass null to
 /// leave a flag unchanged.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_flags(
     db: State<'_, LibraryDb>,
     identity_id: i64,
@@ -847,7 +847,7 @@ pub fn library_set_flags(
 /// list (add/remove etc.); the backend just replaces what's there in a
 /// single transaction. Tag strings are sanitized to ≤32 chars, trimmed,
 /// and deduplicated case-insensitively (preserving first-seen casing).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_tags(
     db: State<'_, LibraryDb>,
     identity_id: i64,
@@ -891,7 +891,7 @@ pub fn library_set_tags(
 
 /// Set the freeform notes field on an identity. Pass an empty string to
 /// clear. Capped at 5000 chars to keep the row tractable in the UI.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_notes(
     db: State<'_, LibraryDb>,
     identity_id: i64,
@@ -915,7 +915,7 @@ pub fn library_set_notes(
 }
 
 /// Set the family rating on an identity (−10 to +10). Pass null to clear.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_family_rating(
     db: State<'_, LibraryDb>,
     identity_id: i64,
@@ -940,7 +940,7 @@ pub fn library_set_family_rating(
 /// flips the corresponding `manual_<field>` flag so auto-enrichment will
 /// leave the field alone on subsequent passes. Pass null to clear
 /// BOTH the value AND the manual flag (re-allow auto-fetch).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_manual_metadata(
     db: State<'_, LibraryDb>,
     identity_id: i64,
@@ -1052,7 +1052,7 @@ pub struct SeriesRow {
     pub non_family_friendly: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_list_collections(
     db: State<'_, LibraryDb>,
 ) -> Result<Vec<CollectionRow>, String> {
@@ -1087,7 +1087,7 @@ pub fn library_list_collections(
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_create_collection(
     db: State<'_, LibraryDb>,
     name: String,
@@ -1107,7 +1107,7 @@ pub fn library_create_collection(
     Ok(conn.last_insert_rowid())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_rename_collection(
     db: State<'_, LibraryDb>,
     collection_id: i64,
@@ -1130,7 +1130,7 @@ pub fn library_rename_collection(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_delete_collection(
     db: State<'_, LibraryDb>,
     collection_id: i64,
@@ -1145,7 +1145,7 @@ pub fn library_delete_collection(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_add_to_collection(
     db: State<'_, LibraryDb>,
     collection_id: i64,
@@ -1181,7 +1181,7 @@ pub fn library_add_to_collection(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_remove_from_collection(
     db: State<'_, LibraryDb>,
     collection_id: i64,
@@ -1207,7 +1207,7 @@ pub fn library_remove_from_collection(
 }
 
 // Series follow the same shape — just a different table set.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_list_series(db: State<'_, LibraryDb>) -> Result<Vec<SeriesRow>, String> {
     let conn = db.lock();
     let mut stmt = conn
@@ -1242,7 +1242,7 @@ pub fn library_list_series(db: State<'_, LibraryDb>) -> Result<Vec<SeriesRow>, S
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_create_series(
     db: State<'_, LibraryDb>,
     name: String,
@@ -1266,7 +1266,7 @@ pub fn library_create_series(
     Ok(conn.last_insert_rowid())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_rename_series(
     db: State<'_, LibraryDb>,
     series_id: i64,
@@ -1286,7 +1286,7 @@ pub fn library_rename_series(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_delete_series(
     db: State<'_, LibraryDb>,
     series_id: i64,
@@ -1301,7 +1301,7 @@ pub fn library_delete_series(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_add_to_series(
     db: State<'_, LibraryDb>,
     series_id: i64,
@@ -1338,7 +1338,7 @@ pub fn library_add_to_series(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_remove_from_series(
     db: State<'_, LibraryDb>,
     series_id: i64,
@@ -1385,7 +1385,7 @@ pub struct DeleteSummary {
 ///
 /// Identities that become orphan (no files left pointing to them) are
 /// cleaned up so curation rows don't pile up.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_remove_files(
     db: State<'_, LibraryDb>,
     file_ids: Vec<i64>,
@@ -1605,7 +1605,7 @@ pub fn trash_files_core(
 /// file is opened in Player Mode (independent of watch progress, which
 /// is also tracked). Per directive's "opened history" — parents can see
 /// what was accessed even if it wasn't ultimately watched.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_log_open(
     db: State<'_, LibraryDb>,
     file_id: i64,
@@ -1620,7 +1620,7 @@ pub fn library_log_open(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_reorder_collection(
     db: State<'_, LibraryDb>,
     ordered_ids: Vec<i64>,
@@ -1643,7 +1643,7 @@ pub fn library_reorder_collection(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_reorder_series(
     db: State<'_, LibraryDb>,
     ordered_ids: Vec<i64>,
@@ -1671,7 +1671,7 @@ pub fn library_reorder_series(
 /// after a drag-drop). Updates each row's position to match its array
 /// index. Identities not in the array are left at their existing
 /// position (they shouldn't be touched by a partial reorder).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_reorder_collection_items(
     db: State<'_, LibraryDb>,
     collection_id: i64,
@@ -1696,7 +1696,7 @@ pub fn library_reorder_collection_items(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_reorder_series_items(
     db: State<'_, LibraryDb>,
     series_id: i64,
@@ -1721,7 +1721,7 @@ pub fn library_reorder_series_items(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_series_has_seasons(
     db: State<'_, LibraryDb>,
     series_id: i64,
@@ -1740,7 +1740,7 @@ pub fn library_set_series_has_seasons(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_series_item_season(
     db: State<'_, LibraryDb>,
     series_id: i64,
@@ -1791,7 +1791,7 @@ pub struct SmartTmdbCandidate {
 /// Returns one SmartTmdbCandidate per unmatched member with a TMDb
 /// hit. Members with no hit at all are omitted; the frontend then shows
 /// the user what was found, lets them check/uncheck, and bulk-applies.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_smart_tmdb_search(
     db: State<'_, LibraryDb>,
     group_kind: String,
@@ -2062,7 +2062,7 @@ fn strip_leading_episode(s: &str) -> String {
 /// metadata. Used by the right-click "Replace metadata from TMDb…" flow
 /// when auto-enrichment picked the wrong movie. Sets the manual flag
 /// on title + year so future auto-runs don't undo the user's choice.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_apply_tmdb_id(
     db: State<'_, LibraryDb>,
     identity_id: i64,
@@ -2433,7 +2433,7 @@ pub fn set_custom_thumbnail_core(
 /// so the argument hits Explorer exactly as composed. UNC paths
 /// (`\\server\share\path`) need extra-careful quoting — Explorer wants
 /// the path quoted but the /select, prefix NOT quoted.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_reveal_in_explorer(
     db: State<'_, LibraryDb>,
     app: tauri::AppHandle,
@@ -2538,7 +2538,7 @@ fn hash_pin(pin: &str) -> String {
 }
 
 /// True when a Family-View PIN is set. Used by Settings to gate UI state.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_has_pin(db: State<'_, LibraryDb>) -> Result<bool, String> {
     let conn = db.lock();
     Ok(crate::library::db::get_setting(&conn, PIN_KEY)?.is_some())
@@ -2546,7 +2546,7 @@ pub fn library_has_pin(db: State<'_, LibraryDb>) -> Result<bool, String> {
 
 /// Verify a PIN without changing anything. Frontend uses this to gate
 /// disabling Family View or changing the PIN itself.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_verify_pin(
     db: State<'_, LibraryDb>,
     pin: String,
@@ -2563,7 +2563,7 @@ pub fn library_verify_pin(
 /// Set or change the PIN. When changing (PIN already set), `current_pin`
 /// MUST match. When clearing, pass `new_pin = None`. Frontend should
 /// validate length (4 digits) before calling.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_pin(
     db: State<'_, LibraryDb>,
     new_pin: Option<String>,
@@ -2599,7 +2599,7 @@ pub fn library_set_pin(
 
 /// Enable Family View capability (the feature itself, not the runtime
 /// toggle). Per directive: only available when a PIN is set.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_family_view_allowed(
     db: State<'_, LibraryDb>,
     allowed: bool,
@@ -2620,7 +2620,7 @@ pub fn library_set_family_view_allowed(
 /// Turn the Family View runtime toggle on/off. When turning OFF, the
 /// frontend MUST have verified the PIN already (we don't double-check
 /// here — caller is responsible for the gate).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_family_view_enabled(
     db: State<'_, LibraryDb>,
     enabled: bool,
@@ -2659,7 +2659,7 @@ pub struct LibrarySettingsSnapshot {
     pub host_auth_token: Option<String>,  // visible in Settings so the user can rotate / share
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_get_settings(
     db: State<'_, LibraryDb>,
     app: AppHandle,
@@ -2749,7 +2749,7 @@ pub fn library_get_settings(
 /// Set this install's role. When entering Host mode, also starts the
 /// LAN HTTP server (Phase 2). When leaving Host mode, gracefully
 /// shuts it down. Client-mode networking is wired in Phase 2b.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_mode(
     db: State<'_, LibraryDb>,
     supervisor: State<'_, HostSupervisor>,
@@ -2943,7 +2943,7 @@ pub fn library_set_home_folder(
 /// an FVP-managed folder. If none are present we return an error so
 /// the user doesn't accidentally set their entire Movies tree as the
 /// home folder.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_home_folder_from_marker(
     db: State<'_, LibraryDb>,
     supervisor: State<'_, HostSupervisor>,
@@ -3167,7 +3167,7 @@ fn looks_like_media_dir(dir: &std::path::Path) -> bool {
 
 /// Client mode only: address of the Host to talk to (Phase 2 wiring).
 /// Phase 1 stores it; no networking happens yet.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_host_address(
     db: State<'_, LibraryDb>,
     address: Option<String>,
@@ -3202,7 +3202,7 @@ pub fn library_set_host_address(
 /// can show it without an extra round-trip. When the Host server is
 /// running, this also restarts it with the new token so the old one
 /// stops working immediately.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_rotate_auth_token(
     db: State<'_, LibraryDb>,
     supervisor: State<'_, HostSupervisor>,
@@ -3259,7 +3259,7 @@ pub struct HostServerStatus {
     pub protocol_version: u32,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_host_server_status(
     supervisor: State<'_, HostSupervisor>,
 ) -> Result<HostServerStatus, String> {
@@ -3299,7 +3299,7 @@ pub struct HostConnectionTestResult {
     pub error: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_test_host_connection(
     url: String,
     token: Option<String>,
@@ -3528,7 +3528,7 @@ pub struct HomeDiscoverySnapshot {
     pub updated_at: Option<i64>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_read_home_discovery(
     db: State<'_, LibraryDb>,
 ) -> Result<Option<HomeDiscoverySnapshot>, String> {
@@ -3600,7 +3600,7 @@ pub fn library_read_home_discovery(
 
 // ── Sync mode commands ───────────────────────────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_sync_status(
     db: State<'_, LibraryDb>,
 ) -> Result<crate::library::sync::SyncStatus, String> {
@@ -3627,7 +3627,7 @@ pub fn library_sync_pull_now(
     Ok(p.to_string_lossy().into_owned())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_sync_set_cadence(
     db: State<'_, LibraryDb>,
     minutes: i64,
@@ -3638,7 +3638,7 @@ pub fn library_sync_set_cadence(
 
 // ── First-run wizard state ───────────────────────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_first_run_status(
     db: State<'_, LibraryDb>,
 ) -> Result<bool, String> {
@@ -3649,7 +3649,7 @@ pub fn library_first_run_status(
     Ok(done)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_first_run_complete(
     db: State<'_, LibraryDb>,
 ) -> Result<(), String> {
@@ -3670,7 +3670,7 @@ pub struct SnapshotStatus {
     pub entries: Vec<crate::library::snapshot::SnapshotEntry>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_snapshot_status(
     db: State<'_, LibraryDb>,
 ) -> Result<SnapshotStatus, String> {
@@ -3690,7 +3690,7 @@ pub fn library_snapshot_status(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_snapshot_set_enabled(
     db: State<'_, LibraryDb>,
     enabled: bool,
@@ -3699,7 +3699,7 @@ pub fn library_snapshot_set_enabled(
     crate::library::snapshot::set_enabled(&db, enabled)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_snapshot_set_keep_count(
     db: State<'_, LibraryDb>,
     count: i64,
@@ -3708,7 +3708,7 @@ pub fn library_snapshot_set_keep_count(
     crate::library::snapshot::set_keep_count(&db, count)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_snapshot_set_cadence_days(
     db: State<'_, LibraryDb>,
     days: i64,
@@ -3726,7 +3726,7 @@ pub fn library_snapshot_take_now(
     Ok(p.to_string_lossy().into_owned())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_snapshot_reveal_dir(
     db: State<'_, LibraryDb>,
     app: tauri::AppHandle,
@@ -3743,7 +3743,7 @@ pub fn library_snapshot_reveal_dir(
 /// handle prevents a hot swap). On next launch, the boot sequence
 /// stashes the current DB as `library-pre-restore-<timestamp>.db` then
 /// copies the snapshot over `library.db`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_snapshot_schedule_restore(
     db: State<'_, LibraryDb>,
     snapshot_path: String,
@@ -3916,7 +3916,7 @@ fn bootstrap_home_folder(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_clock_format(
     db: State<'_, LibraryDb>,
     format: String,
@@ -3929,7 +3929,7 @@ pub fn library_set_clock_format(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_delete_default(
     db: State<'_, LibraryDb>,
     default: String,
@@ -3942,7 +3942,7 @@ pub fn library_set_delete_default(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_poster_cache_cap(
     db: State<'_, LibraryDb>,
     cap_bytes: u64,
@@ -4192,7 +4192,7 @@ fn walk_for_basename(
 ///
 /// Used by the Library right-click "Remove Metadata" action when the
 /// user wants a clean slate before re-running auto-fill.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_remove_identity_metadata(
     db: State<'_, LibraryDb>,
     identity_id: i64,
@@ -4448,7 +4448,7 @@ fn rand_unit() -> f64 {
 /// `video-params/w` / `video-params/h` properties are available.
 /// Overwrites filename-tag values (e.g. "1080p") but never clobbers
 /// an existing pixel-form value (avoids per-play write churn).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_save_actual_resolution(
     db: State<'_, LibraryDb>,
     path: String,
@@ -4478,7 +4478,7 @@ pub fn library_save_actual_resolution(
     Ok(n > 0)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_find_file_by_path(
     db: State<'_, LibraryDb>,
     path: String,
@@ -4514,7 +4514,7 @@ pub fn library_find_file_by_path(
 /// throttled progress writer (~every 5 s + on stop). Crossing the 75 %
 /// threshold also flips `watched` so the next library refresh shows the
 /// row as seen.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_watch_progress(
     db: State<'_, LibraryDb>,
     file_id: i64,
@@ -4552,7 +4552,7 @@ pub fn library_set_watch_progress(
 
 /// Right-click "Mark as watched" — sets the watched bit and zeroes the
 /// progress (so the next play prompts to start over, not resume).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_mark_watched(
     db: State<'_, LibraryDb>,
     file_id: i64,
@@ -4573,7 +4573,7 @@ pub fn library_mark_watched(
 /// Right-click "Reset progress" — clears watch_progress_ms AND the
 /// watched flag (per directive: "if it's manually marked as having been
 /// watched, or it was 'watched' per the 75% threshold, it resets").
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_reset_progress(
     db: State<'_, LibraryDb>,
     file_id: i64,
@@ -4606,7 +4606,7 @@ pub struct ProbablePair {
 ///
 /// Returns at most one pair per (left, right) ordering — we sort by id so
 /// the lower id is always "left" and dedupe accordingly.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_find_probable_pairs(
     db: State<'_, LibraryDb>,
 ) -> Result<Vec<ProbablePair>, String> {
@@ -4860,7 +4860,7 @@ pub struct TransferChecklist {
 /// target's field is empty and `from`'s is non-empty (manual overrides on
 /// the target win). Drift_warning is set on every file pointing to the
 /// target identity so the user is forced to re-verify any .free.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_transfer_curation(
     db: State<'_, LibraryDb>,
     from_identity: i64,
@@ -5015,7 +5015,7 @@ pub fn transfer_curation_core(
 /// (click, drag, scope change, etc.) calls this with a short string
 /// so the terminal-attached console shows causal traces alongside
 /// backend events.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_dbg(msg: String) -> Result<(), String> {
     crate::log!("ui", "{msg}");
     Ok(())
@@ -5024,7 +5024,7 @@ pub fn library_dbg(msg: String) -> Result<(), String> {
 /// Stop flagging a (left, right) pair as a probable match — user said
 /// "not the same movie" (or explicitly chose Keep Both). Lower fingerprint
 /// goes first so order-flipped re-evaluations still match.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_dismiss_pair(
     db: State<'_, LibraryDb>,
     fingerprint_a: String,
@@ -5056,7 +5056,7 @@ pub fn library_dismiss_pair(
 /// `library_dismiss_pair` — that's permanent ("not the same movie"),
 /// this is "I'll decide later, ask me in a day." find_probable_pairs
 /// filters pairs whose snooze_until is in the future.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_snooze_pair(
     db: State<'_, LibraryDb>,
     fingerprint_a: String,
@@ -5097,7 +5097,7 @@ pub struct DuplicateCluster {
 /// in. The directive's "Quality variant / Different cut" cluster types
 /// fall out of `library_find_probable_pairs` (PROBABLE matches); this
 /// command handles the simpler "same fingerprint" case.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_find_duplicates(
     db: State<'_, LibraryDb>,
 ) -> Result<Vec<DuplicateCluster>, String> {
@@ -5250,7 +5250,7 @@ pub struct FuzzyDupPair {
 ///
 /// Bounded at 5000 candidate pairs to keep the review modal sane on
 /// large libraries; the user can re-run after resolving the first set.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_find_possible_duplicates(
     db: State<'_, LibraryDb>,
 ) -> Result<Vec<FuzzyDupPair>, String> {
@@ -5564,7 +5564,7 @@ pub async fn library_apply_image_url(
 
 /// Flip the non_family_friendly flag on a collection or series.
 /// Family Mode reads this column to suppress whole groups.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_set_scope_nff(
     db: State<'_, LibraryDb>,
     kind: String,
@@ -5729,7 +5729,7 @@ pub async fn library_probe_file(
 /// removed so the UI can toast a confirmation. Orphan identities are
 /// cascaded as a side effect (FK + the same post-delete sweep
 /// library_remove_files uses).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_remove_broken_links(db: State<'_, LibraryDb>) -> Result<u32, String> {
     let mut conn = db.lock();
     let tx = conn.transaction().map_err(|e| format!("tx: {e}"))?;
@@ -5756,7 +5756,7 @@ pub fn library_remove_broken_links(db: State<'_, LibraryDb>) -> Result<u32, Stri
 /// Recency weighting biases toward not-recently-watched titles per the
 /// directive. Series-momentum boost adds 110% to the next unwatched item
 /// in any series with a recent watch.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_roulette_pick(
     db: State<'_, LibraryDb>,
     file_ids: Vec<i64>,
@@ -5968,7 +5968,7 @@ pub fn roulette_pick_core(
 ///   - When we DO pick a title that belongs to a series, swap to the
 ///     closest-to-first-unwatched item in that series — the user almost
 ///     certainly wants the next chronological entry, not a random one.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_suggest_next(
     db: State<'_, LibraryDb>,
     family_view_on: bool,
@@ -6213,7 +6213,7 @@ fn load_want_to_watch_identity_ids(
 
 /// "Next" button on the suggestion — record this identity as dismissed
 /// for the next 7 days so we don't surface it again immediately.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_dismiss_suggestion(
     db: State<'_, LibraryDb>,
     identity_id: i64,
@@ -6236,7 +6236,7 @@ pub fn library_dismiss_suggestion(
 /// decay multiplier resumes (and by then it's already been months
 /// of zero exposure, so the ramp is at 100% - the title returns to
 /// full eligibility immediately).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_skip_suggestion_for_months(
     db: State<'_, LibraryDb>,
     identity_id: i64,
@@ -6263,7 +6263,7 @@ pub fn library_skip_suggestion_for_months(
 /// engines pick up the membership via load_want_to_watch_identity_ids
 /// and apply a 3× boost. Returns the collection_id so the frontend
 /// can navigate into it if the user wants.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_add_to_want_to_watch(
     db: State<'_, LibraryDb>,
     identity_id: i64,
@@ -6323,7 +6323,7 @@ pub fn library_add_to_want_to_watch(
 /// explicitly marked as no-profile-necessary. Bonus weight to titles
 /// sharing genres with existing profiled titles (signal that the user
 /// invests time on this kind of movie).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_profile_creator_suggest(
     db: State<'_, LibraryDb>,
     family_view_on: bool,
@@ -6414,7 +6414,7 @@ pub fn profile_creator_suggest_core(
 /// the profile still aligns (or they updated it). Resets `drift_warning`
 /// to 0; the next re-fingerprint with a different content hash would
 /// flip it back on.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_clear_drift_warning(
     db: State<'_, LibraryDb>,
     file_id: i64,
@@ -6501,7 +6501,7 @@ pub struct AnalyticsSnapshot {
 ///   - `days` alone (recent rolling window of N days from now), OR
 ///   - explicit `start_unix` + `end_unix` for a custom date range.
 /// When both are provided the explicit range wins.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_analytics(
     db: State<'_, LibraryDb>,
     days: i64,

@@ -141,7 +141,7 @@ pub fn add_subtitle(player: State<'_, MpvPlayer>, path: String) -> Result<(), St
     player.add_subtitle(&path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn replace_subtitle(
     player: State<'_, MpvPlayer>,
     path: String,
@@ -487,7 +487,7 @@ pub async fn detect_stereo(
 
 /// User override of a file's layout (Video → 3D → Layout). Saved to the
 /// library so it sticks across sessions and devices.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_stereo_layout_for_path(
     app: tauri::AppHandle,
     path: String,

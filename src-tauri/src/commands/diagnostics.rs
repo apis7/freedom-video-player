@@ -36,13 +36,13 @@ pub struct ReportPayload {
     pub tail_lines: Vec<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_recent_log_lines(n: usize) -> Vec<String> {
     let cap = n.clamp(1, 500);
     crate::logging::recent_log_lines(cap)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn submit_report(app: tauri::AppHandle, payload: ReportPayload) -> Result<String, String> {
     use tauri::Manager;
     let dir = app

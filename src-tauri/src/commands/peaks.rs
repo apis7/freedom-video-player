@@ -73,7 +73,7 @@ pub fn load_peaks(video_path: String) -> Result<Option<LoadedPeaksDto>, String> 
 /// Compute (or resume) the peaks sidecar in the background. Emits
 /// `fvp:peaks-progress` during the run and `fvp:peaks-done` /
 /// `fvp:peaks-paused` / `fvp:peaks-failed` at the end. Returns immediately.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn build_peaks(
     app: AppHandle,
     video_path: String,
@@ -86,7 +86,7 @@ pub fn build_peaks(
 
 /// Pause the running build for this video; its progress is kept and the
 /// next `build_peaks` resumes from there.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pause_peaks(video_path: String) {
     peaks::request_pause(&video_path);
 }

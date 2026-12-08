@@ -440,7 +440,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(commands::mpv_queue::wrap(tauri::generate_handler![
             commands::diagnostics::get_recent_log_lines,
             commands::diagnostics::submit_report,
             commands::playback::open_file,
@@ -652,7 +652,7 @@ pub fn run() {
             commands::hub::hub_upload,
             commands::hub::hub_take_pending_deep_link,
             commands::hub::hub_library_candidates,
-        ])
+        ]))
         .run(tauri::generate_context!())
         .expect("error while running FVP");
 }

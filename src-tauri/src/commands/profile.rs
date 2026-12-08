@@ -271,7 +271,7 @@ fn local_date_of_file(p: &Path) -> Result<Option<chrono::NaiveDate>, String> {
     Ok(Some(dt.date_naive()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn verify_profile(profile: FreeFile) -> Result<bool, String> {
     match signing::verify(&profile) {
         Ok(()) => Ok(true),

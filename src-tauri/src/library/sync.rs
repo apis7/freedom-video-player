@@ -296,7 +296,9 @@ pub fn force_push(db: &LibraryDb) -> Result<PathBuf, String> {
     let home = home_folder(db).ok_or_else(|| {
         "No home folder set. Pick one in Settings → Library before syncing.".to_string()
     })?;
-    if !home.is_dir() {
+    // Quick (1.5 s) probe first: `is_dir` on an offline share waits out
+    // the SMB timeout (~20 s+).
+    if !crate::net_share::reachable(&home.to_string_lossy()) || !home.is_dir() {
         return Err(format!(
             "Home folder not reachable right now: {}",
             home.display()

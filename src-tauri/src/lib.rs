@@ -421,21 +421,42 @@ pub fn run() {
             // close. Best-effort: if the share isn't reachable (NAS
             // offline) we log and proceed - blocking the close on a
             // dead network share would feel worse than the data risk.
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            // Runs on `Destroyed`, not `CloseRequested`: the window is
+            // already gone from the screen, so a slow NAS can't make a
+            // visible window hang (and a close the user cancels at the
+            // unsaved-work prompt no longer pushes). The push runs on a
+            // worker thread and is waited for at most CLOSE_PUSH_BUDGET;
+            // after that the process exits anyway and the next launch's
+            // cadence tick pushes.
+            if let tauri::WindowEvent::Destroyed = event {
                 if window.label() != "main" {
                     return;
                 }
-                let app = window.app_handle();
-                let db = app.state::<library::LibraryDb>();
-                match library::sync::force_push(&db) {
-                    Ok(p) => log!(
+                const CLOSE_PUSH_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+                // The window is gone: stop playback now so no sound carries
+                // on while the push finishes.
+                if let Some(p) = window.app_handle().try_state::<MpvPlayer>() {
+                    let _ = p.stop();
+                }
+                let db = window.app_handle().state::<library::LibraryDb>().inner().clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(library::sync::force_push(&db));
+                });
+                match rx.recv_timeout(CLOSE_PUSH_BUDGET) {
+                    Ok(Ok(p)) => log!(
                         "library:sync",
                         "close-push: wrote {} (force-push on window close)",
                         p.display()
                     ),
-                    Err(e) => log!(
+                    Ok(Err(e)) => log!(
                         "library:sync",
                         "close-push: SKIPPED ({e}) - local edits stay in local DB only until next launch's cadence tick"
+                    ),
+                    Err(_) => log!(
+                        "library:sync",
+                        "close-push: gave up after {}s (network drive slow) - the next launch pushes",
+                        CLOSE_PUSH_BUDGET.as_secs()
                     ),
                 }
             }

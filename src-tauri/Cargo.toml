@@ -1,6 +1,6 @@
 [package]
 name = "fvp"
-version = "0.1.8"
+version = "0.1.9"
 description = "Freedom Video Player"
 authors = ["FVP"]
 edition = "2021"
@@ -33,6 +33,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 parking_lot = "0.12"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand = "0.8"
+argon2 = "0.5"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 thiserror = "2"

@@ -183,6 +183,22 @@ pub fn consume_restore_marker(db_path: &Path) -> Result<bool, String> {
     } else {
         None
     };
+    // Adopting the share copy must keep THIS device's role and keys; the
+    // share's copy of them (if an older version pushed any) is ignored.
+    let saved_device_settings = if adopting_share && db_path.exists() {
+        match rusqlite::Connection::open(db_path)
+            .map_err(|e| format!("open current DB: {e}"))
+            .and_then(|c| crate::library::sync::read_device_local_settings(&c))
+        {
+            Ok(v) => Some(v),
+            Err(e) => {
+                let _ = std::fs::remove_file(&marker);
+                return Err(format!("read this device's settings before pull: {e}"));
+            }
+        }
+    } else {
+        None
+    };
     // Copy snapshot over the active DB path. WAL/SHM files from the
     // OLD DB are stale — delete them so SQLite doesn't get confused.
     let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
@@ -194,6 +210,16 @@ pub fn consume_restore_marker(db_path: &Path) -> Result<bool, String> {
             db_path.display()
         )
     })?;
+    if adopting_share {
+        let saved = saved_device_settings.unwrap_or_default();
+        let fixed = rusqlite::Connection::open(db_path)
+            .map_err(|e| format!("open adopted DB: {e}"))
+            .and_then(|c| crate::library::sync::restore_device_local_settings(&c, &saved));
+        if let Err(e) = fixed {
+            crate::log!("library:snapshot", "consume_restore_marker: {e}");
+            return Err(e);
+        }
+    }
     if let Some(s) = share_stamp {
         crate::library::sync::note_adopted_share_copy(db_path, &snapshot_pb, s);
     } else if !adopting_share {

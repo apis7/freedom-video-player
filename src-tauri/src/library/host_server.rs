@@ -82,12 +82,20 @@ enum Access {
 
 /// Constant-time check of `provided` against the full token, then the
 /// read-only token (only when the option is on, i.e. `readonly` is Some).
+/// Shortest key the Host accepts or serves with. Real keys are 64 hex chars;
+/// this refuses empty and toy keys (an empty key used to match an empty
+/// stored token — audit 2026-12-23 H3).
+pub const MIN_TOKEN_LEN: usize = 32;
+
 fn authenticate(provided: &str, full: &str, readonly: Option<&str>) -> Option<Access> {
-    if ct_eq(provided.as_bytes(), full.as_bytes()) {
+    if provided.len() < MIN_TOKEN_LEN {
+        return None;
+    }
+    if full.len() >= MIN_TOKEN_LEN && ct_eq(provided.as_bytes(), full.as_bytes()) {
         return Some(Access::Full);
     }
     match readonly {
-        Some(ro) if !ro.is_empty() && ct_eq(provided.as_bytes(), ro.as_bytes()) => {
+        Some(ro) if ro.len() >= MIN_TOKEN_LEN && ct_eq(provided.as_bytes(), ro.as_bytes()) => {
             Some(Access::ReadOnly)
         }
         _ => None,
@@ -173,6 +181,9 @@ pub fn start(
     port: u16,
     app: tauri::AppHandle,
 ) -> Result<HostServerHandle, String> {
+    if token.len() < MIN_TOKEN_LEN {
+        return Err("Host key is missing or too short; regenerate it in Library settings.".into());
+    }
     // Bind synchronously with std so we can fail fast + report the
     // real bound port back to the caller before any async work
     // begins. tokio takes ownership after we set it non-blocking.
@@ -1308,6 +1319,10 @@ fn call_add_folder(
 ) -> Result<Value, String> {
     let path = arg_str(&args, "path")?;
     let recursive = arg_opt_bool(&args, "recursive").unwrap_or(true);
+    check_lan_unc(&path, &lan_roots(db)?)?;
+    if has_parent_component(&path) {
+        return Err(format!("Not allowed from another device: {path}"));
+    }
     let pb = std::path::PathBuf::from(&path);
     if !pb.is_dir() {
         return Err(format!("Not a folder (from Host's perspective): {path}"));
@@ -1558,6 +1573,7 @@ fn call_refresh_profile_status(
     args: Value,
 ) -> Result<Value, String> {
     let video_path = arg_str(&args, "video_path")?;
+    check_lan_unc(&video_path, &lan_roots(db)?)?;
     crate::library::index::refresh_free_siblings_for_path(db, &video_path)?;
     Ok(json!({"ok": true}))
 }
@@ -1598,6 +1614,7 @@ fn call_remove_files(db: &LibraryDb, args: Value) -> Result<Value, String> {
 
 fn call_trash_files(db: &LibraryDb, args: Value) -> Result<Value, String> {
     let file_ids = arg_i64_array(&args, "file_ids")?;
+    check_lan_file_ids(db, &lan_roots(db)?, &file_ids)?;
     let summary = crate::commands::library::trash_files_core(db, file_ids)?;
     serde_json::to_value(summary).map_err(|e| format!("serialize: {e}"))
 }
@@ -1763,6 +1780,16 @@ fn call_transfer_curation(db: &LibraryDb, args: Value) -> Result<Value, String> 
 fn call_relocate_file(db: &LibraryDb, args: Value) -> Result<Value, String> {
     let file_id = arg_i64(&args, "file_id")?;
     let new_path = arg_str(&args, "new_path")?;
+    // Only a video inside a watched folder: otherwise a LAN caller could
+    // point a row at any file and then rename or trash it.
+    check_lan_library_path(&new_path, &lan_roots(db)?, false)?;
+    let is_video = std::path::Path::new(&new_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(crate::library::index::is_video_extension);
+    if !is_video {
+        return Err(format!("Not a video file: {new_path}"));
+    }
     // Validate new path from the Host's filesystem perspective (the Host
     // is the one that has to read this file).
     if !std::path::Path::new(&new_path).exists() {
@@ -1790,6 +1817,18 @@ fn call_search_by_filename(db: &LibraryDb, args: Value) -> Result<Value, String>
 fn call_set_custom_thumbnail(db: &LibraryDb, args: Value) -> Result<Value, String> {
     let identity_id = arg_i64(&args, "identity_id")?;
     let path = arg_opt_str(&args, "path");
+    if let Some(p) = path.as_deref() {
+        // Source must be an image inside the library or home folder, never
+        // an arbitrary file on the Host (it gets copied and served).
+        check_lan_library_path(p, &lan_roots(db)?, true)?;
+        let is_image = std::path::Path::new(p)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| THUMB_EXTS.contains(&e.to_lowercase().as_str()));
+        if !is_image {
+            return Err(format!("Not an image file: {p}"));
+        }
+    }
     // The path arg, when Some, MUST be readable from the Host's
     // filesystem (NOT the Client's). The Tauri command surface
     // documents this; if a Client passes a Client-local path, the
@@ -1801,11 +1840,113 @@ fn call_set_custom_thumbnail(db: &LibraryDb, args: Value) -> Result<Value, Strin
 fn call_rename_file(db: &LibraryDb, args: Value) -> Result<Value, String> {
     let file_id = arg_i64(&args, "file_id")?;
     let new_basename = arg_str(&args, "new_basename")?;
+    check_lan_file_ids(db, &lan_roots(db)?, &[file_id])?;
     // Same core as the local `library_rename_file`: `new_basename` is the
     // whole file name (the modal pre-fills it with the extension), and an
     // existing target is refused.
     let new_path = crate::commands::library::rename_file_core(db, file_id, &new_basename)?;
     Ok(json!(new_path))
+}
+
+// ── LAN path confinement (audit 2026-12-23 H2/M4) ───────────────────
+//
+// LAN callers manage the library, not the Host's whole disk. Paths they
+// send that the Host will touch must sit inside a watched folder (or the
+// home folder where noted), and UNC paths must be on a share the Host
+// already uses — touching `\\attacker\x` makes Windows send its login
+// hash to that machine.
+
+struct LanRoots {
+    /// Normalised watched-folder paths.
+    watched: Vec<String>,
+    /// Normalised home folder, if set.
+    home: Option<String>,
+    /// `(server, share)` of every watched folder + the home folder.
+    unc_shares: Vec<(String, String)>,
+}
+
+fn lan_roots(db: &LibraryDb) -> Result<LanRoots, String> {
+    let conn = db.lock();
+    let mut watched = Vec::new();
+    {
+        let mut st = conn
+            .prepare("SELECT path FROM watched_folders")
+            .map_err(|e| format!("watched folders: {e}"))?;
+        let rows = st
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("watched folders: {e}"))?;
+        watched.extend(rows.filter_map(|r| r.ok()));
+    }
+    let home = crate::library::db::get_setting(&conn, "home_folder_path")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+    drop(conn);
+    let unc_shares = watched
+        .iter()
+        .chain(home.iter())
+        .filter_map(|r| unc_server_share(r).and_then(|x| x.ok()))
+        .collect();
+    Ok(LanRoots {
+        watched: watched.iter().map(|w| normalise_dir(w)).collect(),
+        home: home.map(|h| normalise_dir(&h)),
+        unc_shares,
+    })
+}
+
+fn has_parent_component(path: &str) -> bool {
+    path.replace('/', "\\").split('\\').any(|c| c == "..")
+}
+
+fn under_dir(path: &str, dir: &str) -> bool {
+    let n = normalise_dir(path);
+    !dir.is_empty() && (n == dir || n.starts_with(&format!("{dir}\\")))
+}
+
+/// Refuse device paths and UNC paths on shares the Host doesn't use.
+fn check_lan_unc(path: &str, roots: &LanRoots) -> Result<(), String> {
+    match unc_server_share(path) {
+        None => Ok(()),
+        Some(Err(())) => Err(format!("Not allowed from another device: {path}")),
+        Some(Ok(ss)) if roots.unc_shares.iter().any(|a| *a == ss) => Ok(()),
+        Some(Ok(_)) => Err(format!(
+            "That network share isn't one this Host uses. Add it on the Host itself: {path}"
+        )),
+    }
+}
+
+/// `path` must be inside a watched folder (or the home folder when
+/// `allow_home`), with no `..`, and on a known share if UNC.
+fn check_lan_library_path(path: &str, roots: &LanRoots, allow_home: bool) -> Result<(), String> {
+    if path.trim().is_empty() || has_parent_component(path) {
+        return Err(format!("Not allowed from another device: {path}"));
+    }
+    check_lan_unc(path, roots)?;
+    let inside = roots.watched.iter().any(|w| under_dir(path, w))
+        || (allow_home && roots.home.as_deref().is_some_and(|h| under_dir(path, h)));
+    if inside {
+        Ok(())
+    } else {
+        Err(format!("From another device, only files inside the library's folders can be used: {path}"))
+    }
+}
+
+/// Every row must currently sit inside a watched folder.
+fn check_lan_file_ids(db: &LibraryDb, roots: &LanRoots, ids: &[i64]) -> Result<(), String> {
+    let conn = db.lock();
+    for id in ids {
+        let path: Option<String> = conn
+            .query_row("SELECT path FROM library_files WHERE id = ?1", rusqlite::params![id], |r| r.get(0))
+            .ok();
+        if let Some(p) = path {
+            if check_lan_library_path(&p, roots, false).is_err() {
+                return Err(format!(
+                    "That file is outside the library's watched folders, so it can only be changed on the Host: {p}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -1843,6 +1984,16 @@ mod host_readonly_tests {
         assert_eq!(authenticate(RO, FULL, None), None);
         // An empty read-only key never matches an empty header.
         assert_eq!(authenticate("", FULL, Some("")), None);
+    }
+
+    #[test]
+    fn empty_or_short_stored_token_never_authenticates() {
+        // Regression (audit 2026-12-23 H3): a synced DB could set the Host
+        // token to "" and an empty header then matched it.
+        assert_eq!(authenticate("", "", None), None);
+        assert_eq!(authenticate("", "", Some("")), None);
+        assert_eq!(authenticate("abc", "abc", None), None);
+        assert_eq!(authenticate("abc", FULL, Some("abc")), None);
     }
 
     #[test]
@@ -1892,5 +2043,51 @@ mod host_readonly_tests {
         ] {
             assert!(!readonly_allows(c), "should deny {c}");
         }
+    }
+}
+
+#[cfg(test)]
+mod lan_path_tests {
+    use super::*;
+
+    fn roots() -> LanRoots {
+        LanRoots {
+            watched: vec![normalise_dir(r"D:\Movies"), normalise_dir(r"\\NAS\Jay_Movies\Films")],
+            home: Some(normalise_dir(r"\\NAS\Jay_Movies\FVP")),
+            unc_shares: vec![("nas".into(), "jay_movies".into())],
+        }
+    }
+
+    // Regression (audit 2026-12-23 H2/M4): LAN callers can't reach files
+    // outside the library or make the Host contact unknown SMB servers.
+    #[test]
+    fn library_paths_allowed() {
+        let r = roots();
+        assert!(check_lan_library_path(r"D:\Movies\a.mkv", &r, false).is_ok());
+        assert!(check_lan_library_path(r"d:/movies/sub/a.mkv", &r, false).is_ok());
+        assert!(check_lan_library_path(r"\\nas\jay_movies\Films\a.mkv", &r, false).is_ok());
+        assert!(check_lan_library_path(r"\\NAS\Jay_Movies\FVP\poster.jpg", &r, true).is_ok());
+    }
+
+    #[test]
+    fn outside_paths_refused() {
+        let r = roots();
+        assert!(check_lan_library_path(r"C:\Users\User\Documents\taxes.xlsx", &r, false).is_err());
+        assert!(check_lan_library_path(r"D:\MoviesX\a.mkv", &r, false).is_err());
+        assert!(check_lan_library_path(r"D:\Movies\..\secret\a.mkv", &r, false).is_err());
+        assert!(check_lan_library_path(r"\\NAS\Jay_Movies\FVP\poster.jpg", &r, false).is_err());
+        assert!(check_lan_library_path(r"\\attacker\x\a.mkv", &r, false).is_err());
+        assert!(check_lan_library_path(r"\\?\C:\Movies\a.mkv", &r, false).is_err());
+        assert!(check_lan_library_path("", &r, false).is_err());
+    }
+
+    #[test]
+    fn unknown_unc_refused_known_allowed() {
+        let r = roots();
+        assert!(check_lan_unc(r"\\attacker\share", &r).is_err());
+        assert!(check_lan_unc(r"//attacker/share/x", &r).is_err());
+        assert!(check_lan_unc(r"\\.\pipe\x", &r).is_err());
+        assert!(check_lan_unc(r"\\NAS\Jay_Movies\New", &r).is_ok());
+        assert!(check_lan_unc(r"E:\New", &r).is_ok());
     }
 }

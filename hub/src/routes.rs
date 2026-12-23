@@ -113,14 +113,14 @@ async fn check_password_limited(
     phc: Option<&str>,
 ) -> Result<bool, ApiError> {
     let now = Instant::now();
-    if let Err(wait) = st.login.check(ip_key, user_key, now) {
+    // Reserve the attempt first (counts as a failure until proven right), so
+    // parallel guesses can't all pass the check during the slow hash.
+    if let Err(wait) = st.login.begin(ip_key, user_key, now) {
         return Err(ApiError::rate_limited(retry_secs(wait)));
     }
     let ok = st.verify_password(password.to_string(), phc.map(str::to_string)).await?;
     if ok {
-        st.login.succeeded(ip_key, user_key);
-    } else {
-        st.login.failed(ip_key, user_key, now);
+        st.login.succeeded_after_begin(ip_key, user_key, now);
     }
     Ok(ok)
 }
@@ -373,6 +373,11 @@ pub async fn change_email(
         ));
     }
     confirm_current_password(&st, peer, &headers, &session.user, &req.current_password).await?;
+    if email.is_some() {
+        if let Err(wait) = st.email_change_user.try_acquire(&session.user.id.to_string(), Instant::now()) {
+            return Err(ApiError::rate_limited(retry_secs(wait)));
+        }
+    }
     match db::set_email(&st.db, session.user.id, email.as_deref()).await? {
         Ok(()) => {}
         Err(_) => {

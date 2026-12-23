@@ -27,6 +27,10 @@ pub const CAPTCHA_SPEND_WINDOW: Duration = Duration::from_secs(60 * 60);
 /// `GET /api/captcha/challenge` per IP.
 pub const CHALLENGES_PER_IP: usize = 30;
 pub const CHALLENGE_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// Email changes per account (taken or not): stops a signed-in user from
+/// testing which addresses are registered (audit 2026-12-23 M2).
+pub const EMAIL_CHANGES_PER_USER: usize = 5;
+pub const EMAIL_CHANGE_WINDOW: Duration = Duration::from_secs(60 * 60);
 pub const MATCH_WINDOW: Duration = Duration::from_secs(10 * 60);
 pub const MATCHES_PER_IP: usize = 60;
 /// Each argon2 hash holds ~19 MiB; cap how many run at once.
@@ -51,6 +55,7 @@ pub struct Inner {
     pub challenge_ip: Limiter,
     /// "Find profiles for this file" requests per client IP.
     pub match_ip: Limiter,
+    pub email_change_user: Limiter,
     /// Profile uploads per account and per IP (3/hour, 10/day).
     pub upload_limits: UploadLimits,
     /// Uploaded profile files on disk.
@@ -82,6 +87,7 @@ impl AppState {
             captcha_spend_ip: Limiter::new(CAPTCHA_SPENDS_PER_IP, CAPTCHA_SPEND_WINDOW),
             challenge_ip: Limiter::new(CHALLENGES_PER_IP, CHALLENGE_WINDOW),
             match_ip: Limiter::new(MATCHES_PER_IP, MATCH_WINDOW),
+            email_change_user: Limiter::new(EMAIL_CHANGES_PER_USER, EMAIL_CHANGE_WINDOW),
             upload_limits: UploadLimits::new(),
             hash_slots: Semaphore::new(MAX_CONCURRENT_HASHES),
             dummy_hash,

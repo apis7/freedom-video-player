@@ -68,3 +68,6 @@ promo/.venv-vc/
 # Shared Rust crate build output
 crates/*/target/
 crates/*/Cargo.lock
+
+# Security audit reports (public repo: keep out of git)
+security/

@@ -59,6 +59,35 @@ impl Limiter {
         self.lock().remove(key);
     }
 
+    /// Check and count in one step, under one lock: `Ok` means an event was
+    /// recorded at `now`. Concurrent callers can't all pass a check that
+    /// would only be recorded after slow work (argon2) — the race that let
+    /// 40 parallel wrong passwords through a limit of 5.
+    pub fn try_acquire(&self, key: &str, now: Instant) -> Result<(), Duration> {
+        let mut m = self.lock();
+        let q = m.entry(key.to_string()).or_default();
+        Self::drop_old(q, now, self.window);
+        if q.len() >= self.max {
+            let oldest = *q.front().expect("non-empty");
+            return Err((oldest + self.window).saturating_duration_since(now).max(Duration::from_secs(1)));
+        }
+        q.push_back(now);
+        Ok(())
+    }
+
+    /// Give back one event recorded by `try_acquire` at `at`.
+    pub fn release(&self, key: &str, at: Instant) {
+        let mut m = self.lock();
+        if let Some(q) = m.get_mut(key) {
+            if let Some(i) = q.iter().rposition(|t| *t == at) {
+                q.remove(i);
+            }
+            if q.is_empty() {
+                m.remove(key);
+            }
+        }
+    }
+
     /// Forget everything older than the window. Run periodically.
     pub fn prune(&self, now: Instant) {
         let window = self.window;
@@ -101,6 +130,25 @@ impl LoginLimits {
             .filter_map(Result::err)
             .max();
         wait.map_or(Ok(()), Err)
+    }
+
+    /// Reserve one attempt on both limits before the password is checked.
+    /// The reservation counts as a failure unless `succeeded_after_begin`
+    /// releases it, so parallel guesses are bounded by the limit.
+    pub fn begin(&self, ip: &str, user: &str, now: Instant) -> Result<(), Duration> {
+        self.per_ip.try_acquire(ip, now)?;
+        if let Err(wait) = self.per_user_ip.try_acquire(&Self::pair(ip, user), now) {
+            self.per_ip.release(ip, now);
+            return Err(wait);
+        }
+        Ok(())
+    }
+
+    /// A correct password after `begin`: drop the IP reservation (successes
+    /// don't count against the address) and clear the pair's failures.
+    pub fn succeeded_after_begin(&self, ip: &str, user: &str, at: Instant) {
+        self.per_ip.release(ip, at);
+        self.succeeded(ip, user);
     }
 
     pub fn failed(&self, ip: &str, user: &str, now: Instant) {
@@ -211,6 +259,30 @@ mod tests {
         assert!(l.check("1.1.1.1", "alice", t0).is_ok());
         assert!(l.check("2.2.2.2", "alice", t0).is_err());
         l.prune(t0 + 16 * MIN);
+        assert_eq!(l.per_ip.keys() + l.per_user_ip.keys(), 0);
+    }
+
+    #[test]
+    fn begin_bounds_parallel_attempts() {
+        // Regression (audit 2026-12-23 H1): 40 attempts started before any
+        // finished must not all get through a limit of 5 per user+IP.
+        let l = LoginLimits::new(10, 5, 15 * MIN);
+        let t0 = Instant::now();
+        let started = (0..40).filter(|_| l.begin("6.6.6.6", "alice", t0).is_ok()).count();
+        assert_eq!(started, 5);
+        // Per-IP total holds too, across usernames.
+        let others = ["b", "c", "d", "e", "f", "g", "h"].iter().filter(|u| l.begin("6.6.6.6", u, t0).is_ok()).count();
+        assert_eq!(others, 5);
+    }
+
+    #[test]
+    fn begin_then_success_frees_the_slots() {
+        let l = LoginLimits::new(2, 2, 15 * MIN);
+        let t0 = Instant::now();
+        for _ in 0..10 {
+            assert!(l.begin("1.1.1.1", "alice", t0).is_ok());
+            l.succeeded_after_begin("1.1.1.1", "alice", t0);
+        }
         assert_eq!(l.per_ip.keys() + l.per_user_ip.keys(), 0);
     }
 

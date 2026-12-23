@@ -67,10 +67,10 @@ pub fn supervisor_boot(
         );
         return;
     }
-    let Some(tok) = token else {
+    let Some(tok) = token.filter(|t| t.len() >= crate::library::host_server::MIN_TOKEN_LEN) else {
         crate::log!(
             "library:host",
-            "supervisor_boot: mode=host but no auth token saved — refusing to start server"
+            "supervisor_boot: mode=host but no usable auth token saved — refusing to start server"
         );
         return;
     };
@@ -2689,11 +2689,39 @@ const HOST_READONLY_TOKEN_KEY: &str = host_server::HOST_READONLY_TOKEN_KEY;
 const CLIENT_DEVICE_KEY_KEY: &str = "client_device_key";
 const FIRST_RUN_WIZARD_KEY: &str = "first_run_wizard_completed"; // "1" once shown
 
+/// Salted argon2id PHC string. The PIN hash travels in the shared sync DB,
+/// so an unsalted SHA-256 of a short PIN was reversible in seconds by anyone
+/// who could read the share (audit 2026-12-23 H3).
 fn hash_pin(pin: &str) -> String {
+    use argon2::password_hash::{rand_core::OsRng, PasswordHasher, SaltString};
+    let salt = SaltString::generate(&mut OsRng);
+    argon2::Argon2::default()
+        .hash_password(pin.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .unwrap_or_else(|_| legacy_hash_pin(pin))
+}
+
+/// The pre-2026-12-23 format (plain SHA-256 hex). Still accepted so existing
+/// PINs keep working; upgraded to argon2 on the next correct entry.
+fn legacy_hash_pin(pin: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(pin.as_bytes());
     format!("{:x}", h.finalize())
+}
+
+/// `(matches, needs_upgrade)` for a stored PIN hash in either format.
+fn verify_pin_hash(stored: &str, pin: &str) -> (bool, bool) {
+    if stored.starts_with("$argon2") {
+        use argon2::password_hash::{PasswordHash, PasswordVerifier};
+        let ok = PasswordHash::new(stored)
+            .map(|h| argon2::Argon2::default().verify_password(pin.as_bytes(), &h).is_ok())
+            .unwrap_or(false);
+        (ok, false)
+    } else {
+        let ok = stored == legacy_hash_pin(pin);
+        (ok, ok)
+    }
 }
 
 // ── Family-View PIN speed bump ───────────────────────────────────────
@@ -2777,8 +2805,12 @@ fn check_pin_with_lockout(
     if let Some(rem) = lk.remaining_secs(now) {
         return Err(lockout_message(rem));
     }
-    if stored == hash_pin(pin) {
+    let (ok, upgrade) = verify_pin_hash(&stored, pin);
+    if ok {
         lk.record_success();
+        if upgrade {
+            let _ = crate::library::db::set_setting(conn, PIN_KEY, &hash_pin(pin));
+        }
         Ok(true)
     } else {
         lk.record_failure(now);
@@ -2991,6 +3023,24 @@ mod family_view_pin_tests {
             .unwrap()
             .as_deref()
             == Some("1")
+    }
+
+    #[test]
+    fn pin_hash_is_salted_and_legacy_upgrades() {
+        // Regression (audit 2026-12-23 H3): same PIN → different hashes.
+        assert_ne!(hash_pin("1234"), hash_pin("1234"));
+        assert!(hash_pin("1234").starts_with("$argon2"));
+        // An old plain-SHA-256 PIN still works and is upgraded on success.
+        let conn = conn_with_pin(None);
+        crate::library::db::set_setting(&conn, PIN_KEY, &legacy_hash_pin("1234")).unwrap();
+        let lk = Mutex::new(PinLockout::default());
+        assert_eq!(check_pin_with_lockout(&conn, &lk, "9999", Instant::now()), Ok(false));
+        assert!(!crate::library::db::get_setting(&conn, PIN_KEY).unwrap().unwrap().starts_with("$argon2"));
+        assert_eq!(check_pin_with_lockout(&conn, &lk, "1234", Instant::now()), Ok(true));
+        let stored = crate::library::db::get_setting(&conn, PIN_KEY).unwrap().unwrap();
+        assert!(stored.starts_with("$argon2"));
+        assert_eq!(check_pin_with_lockout(&conn, &lk, "1234", Instant::now()), Ok(true));
+        assert_eq!(check_pin_with_lockout(&conn, &lk, "4321", Instant::now()), Ok(false));
     }
 
     #[test]

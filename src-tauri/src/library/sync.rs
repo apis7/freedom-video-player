@@ -63,6 +63,66 @@ static CONFLICT_NOTIFIED: AtomicBool = AtomicBool::new(false);
 /// another device AND this device has local changes that won't sync.
 pub const CONFLICT_EVENT: &str = "library-sync-conflict";
 
+/// Settings that describe THIS device (its role, its secrets) and must never
+/// travel through the shared `library-sync.db`: anyone who can read the share
+/// would get the keys, and anyone who can write it could switch a device into
+/// Host mode with a key of their choosing (audit 2026-12-23 H3). Clients get
+/// the Host key from the home folder's `auth-token` file, not from here.
+pub const DEVICE_LOCAL_SETTINGS: &[&str] = &[
+    "library_mode",
+    "home_folder_path",
+    "host_address",
+    "host_auth_token",
+    "host_readonly_token",
+    "client_device_key",
+];
+
+fn device_local_in_list() -> String {
+    DEVICE_LOCAL_SETTINGS.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(",")
+}
+
+/// Remove the device-local settings from a DB file (the copy about to be
+/// pushed, or the share copy just adopted).
+pub fn strip_device_local_settings(conn: &rusqlite::Connection) -> Result<(), String> {
+    conn.execute(
+        &format!("DELETE FROM library_settings WHERE key IN ({})", device_local_in_list()),
+        [],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("strip device settings: {e}"))
+}
+
+/// This device's own values of the device-local settings.
+pub fn read_device_local_settings(conn: &rusqlite::Connection) -> Result<Vec<(String, String)>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT key, value FROM library_settings WHERE key IN ({})",
+            device_local_in_list()
+        ))
+        .map_err(|e| format!("read device settings: {e}"))?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| format!("read device settings: {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("read device settings: {e}"))
+}
+
+/// After adopting a share copy: drop whatever device-local settings it
+/// carried and put this device's own back.
+pub fn restore_device_local_settings(
+    conn: &rusqlite::Connection,
+    saved: &[(String, String)],
+) -> Result<(), String> {
+    strip_device_local_settings(conn)?;
+    for (k, v) in saved {
+        conn.execute(
+            "INSERT OR REPLACE INTO library_settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![k, v],
+        )
+        .map_err(|e| format!("restore device setting {k}: {e}"))?;
+    }
+    Ok(())
+}
+
 fn total_changes(conn: &rusqlite::Connection) -> i64 {
     conn.query_row("SELECT total_changes()", [], |r| r.get(0))
         .unwrap_or(i64::MAX)
@@ -440,6 +500,14 @@ pub fn push_now(db: &LibraryDb, sync_path: &Path) -> Result<(), String> {
     // file. A leftover `.tmp` from an interrupted push (crash, SMB drop)
     // used to make every later push fail with "output file already
     // exists" — clear it first, and clean up if this push fails.
+    // The share copy never carries this device's role or keys.
+    let stripped = rusqlite::Connection::open(&local)
+        .map_err(|e| format!("open push copy: {e}"))
+        .and_then(|c| strip_device_local_settings(&c));
+    if let Err(e) = stripped {
+        let _ = std::fs::remove_file(&local);
+        return Err(e);
+    }
     let tmp = sync_path.with_extension("db.tmp");
     let _ = std::fs::remove_file(&tmp);
     let copied = std::fs::copy(&local, &tmp)
@@ -768,5 +836,48 @@ mod tests {
         assert_eq!(read_stamp(&db, &share), Some(s));
         assert_eq!(read_stamp(&db, Path::new(r"\NAS\Other\library-sync.db")), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod device_local_settings_tests {
+    use super::*;
+
+    fn db_with(rows: &[(&str, &str)]) -> rusqlite::Connection {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE library_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);").unwrap();
+        for (k, v) in rows {
+            c.execute("INSERT INTO library_settings VALUES (?1, ?2)", rusqlite::params![k, v]).unwrap();
+        }
+        c
+    }
+
+    fn get(c: &rusqlite::Connection, k: &str) -> Option<String> {
+        c.query_row("SELECT value FROM library_settings WHERE key = ?1", [k], |r| r.get(0)).ok()
+    }
+
+    // Regression (audit 2026-12-23 H3): the shared copy carries no device
+    // role/keys, and adopting it keeps this device's own.
+    #[test]
+    fn push_copy_has_no_device_keys() {
+        let c = db_with(&[("host_auth_token", "secret"), ("host_readonly_token", "ro"), ("library_mode", "host"), ("clock_format", "24h")]);
+        strip_device_local_settings(&c).unwrap();
+        assert_eq!(get(&c, "host_auth_token"), None);
+        assert_eq!(get(&c, "host_readonly_token"), None);
+        assert_eq!(get(&c, "library_mode"), None);
+        assert_eq!(get(&c, "clock_format").as_deref(), Some("24h"));
+    }
+
+    #[test]
+    fn adopted_copy_keeps_this_devices_role() {
+        let mine = db_with(&[("library_mode", "client"), ("home_folder_path", r"\\NAS\x")]);
+        let saved = read_device_local_settings(&mine).unwrap();
+        // A tampered share copy tries to turn this device into an open Host.
+        let adopted = db_with(&[("library_mode", "host"), ("host_auth_token", ""), ("clock_format", "12h")]);
+        restore_device_local_settings(&adopted, &saved).unwrap();
+        assert_eq!(get(&adopted, "library_mode").as_deref(), Some("client"));
+        assert_eq!(get(&adopted, "host_auth_token"), None);
+        assert_eq!(get(&adopted, "home_folder_path").as_deref(), Some(r"\\NAS\x"));
+        assert_eq!(get(&adopted, "clock_format").as_deref(), Some("12h"));
     }
 }

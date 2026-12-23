@@ -61,6 +61,12 @@ export function keyFor(id: string, overrides: Record<string, string>): string {
   return overrides[id] ?? spec?.defaultKey ?? "";
 }
 
+/** Display form of the active key for tooltips: "m" → "M", "Space" stays. */
+export function keyLabel(id: string, overrides: Record<string, string>): string {
+  const k = keyFor(id, overrides);
+  return k.length === 1 ? k.toUpperCase() : k;
+}
+
 /** True if the KeyboardEvent matches the resolved key for `id`. */
 export function matchesHotkey(
   id: string,

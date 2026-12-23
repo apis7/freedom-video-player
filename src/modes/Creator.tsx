@@ -65,6 +65,7 @@ import { sanitizeForDisplay } from "../utils/sanitize";
 
 import { DEFAULT_CATEGORIES, CATEGORY_COLOR } from "../state/categories";
 import { askConfirm } from "../utils/confirmDialog";
+import { keyLabel } from "../state/hotkeys";
 
 function colorForSnip(snip: Snip): string {
   if (snip.categories.length === 0) return "#8a8f9c";
@@ -1085,6 +1086,7 @@ function CreatorTopToolbar({
   const flagCount = useAppStore((s) => s.flags.length);
   const clearFlags = useAppStore((s) => s.clearFlags);
   const commitToHistory = useAppStore((s) => s.commitToHistory);
+  const kAb = keyLabel("ab-toggle", useAppStore((s) => s.customHotkeys));
 
   return (
     <div className="h-10 bg-fvp-surface border-b border-fvp-border flex items-center px-3 gap-1 text-xs select-none">
@@ -1190,7 +1192,7 @@ function CreatorTopToolbar({
         Clear all
       </ToolbarButton>
       <div className="flex-1" />
-      <ToolbarButton title="A/B preview toggle (T)" disabled={!hasFile}>A/B</ToolbarButton>
+      <ToolbarButton title={`A/B preview toggle (${kAb})`} disabled={!hasFile}>A/B</ToolbarButton>
       <ToolbarButton title="Snip preset hotkeys — coming soon" disabled>
         Preset hotkeys…
       </ToolbarButton>
@@ -4255,6 +4257,7 @@ function EdgeHandle({
 /* ───────────────────────── Status bar ───────────────────────── */
 
 function CreatorStatusBar() {
+  const kAb = keyLabel("ab-toggle", useAppStore((s) => s.customHotkeys));
   const snips = useAppStore((s) => s.snips);
   const markers = useAppStore((s) => s.markers);
   const flags = useAppStore((s) => s.flags);
@@ -4290,7 +4293,7 @@ function CreatorStatusBar() {
         </>
       )}
       <span>·</span>
-      <span>Preview (T): {abToggleOn ? "ON" : "OFF"}</span>
+      <span>Preview ({kAb}): {abToggleOn ? "ON" : "OFF"}</span>
       <span className="flex-1" />
       <HotkeyTicker />
       <span>autosave: {autosaveDraft ? "on" : "off"}</span>

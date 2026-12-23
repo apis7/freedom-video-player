@@ -6,6 +6,7 @@ import { toggleShuffle, cycleRepeat } from "../controller/playerAdjust";
 import { queueNext, queuePrev } from "../utils/queue";
 import { playback } from "../ipc";
 import { SeekBar } from "./SeekBar";
+import { keyLabel } from "../state/hotkeys";
 
 const VOLUME_STEPS = [25, 50, 75, 100, 125, 150];
 const SPEED_STEPS = [0.25, 0.5, 1, 1.25, 1.5, 2, 10, 25];
@@ -23,6 +24,11 @@ export function TransportBar({ onOpenFile, variant = "player" }: TransportBarPro
   const currentFile = useAppStore((s) => s.currentFile);
   const abToggleOn = useAppStore((s) => s.abToggleOn);
   const playDirection = useAppStore((s) => s.playDirection);
+  const hk = useAppStore((s) => s.customHotkeys);
+  const kPlay = keyLabel("play-pause", hk);
+  const kMute = keyLabel("mute", hk);
+  const kFull = keyLabel("fullscreen", hk);
+  const kAb = keyLabel("ab-toggle", hk);
   const isCreator = variant === "creator";
   const showQueueButtons = !isCreator;
   const showFullscreen = !isCreator;
@@ -67,8 +73,8 @@ export function TransportBar({ onOpenFile, variant = "player" }: TransportBarPro
           <TransportButton
             title={
               playing && playDirection === "forward"
-                ? "Pause (Space)"
-                : "Play forwards (Space)"
+                ? `Pause (${kPlay})`
+                : `Play forwards (${kPlay})`
             }
             onClick={() => void playerController.playForwardToggle()}
             disabled={disabled}
@@ -83,7 +89,7 @@ export function TransportBar({ onOpenFile, variant = "player" }: TransportBarPro
       ) : (
         <>
           <TransportButton
-            title={playing ? "Pause (Space)" : "Play (Space)"}
+            title={playing ? `Pause (${kPlay})` : `Play (${kPlay})`}
             onClick={() => void playerController.togglePause()}
             disabled={disabled}
           >
@@ -106,7 +112,7 @@ export function TransportBar({ onOpenFile, variant = "player" }: TransportBarPro
 
       <div className="relative">
         <TransportButton
-          title={muted ? "Unmute (M)" : "Mute (M)"}
+          title={muted ? `Unmute (${kMute})` : `Mute (${kMute})`}
           onClick={() => void playerController.toggleMute()}
           disabled={disabled}
         >
@@ -127,8 +133,8 @@ export function TransportBar({ onOpenFile, variant = "player" }: TransportBarPro
         disabled={disabled}
         title={
           abToggleOn
-            ? "Profile preview ON — click or press T to turn off"
-            : "Profile preview OFF — click or press T to turn on"
+            ? `Profile preview ON — click or press ${kAb} to turn off`
+            : `Profile preview OFF — click or press ${kAb} to turn on`
         }
         className={clsx(
           "px-2 h-8 flex items-center justify-center rounded text-[10px] font-semibold border",
@@ -152,7 +158,7 @@ export function TransportBar({ onOpenFile, variant = "player" }: TransportBarPro
         <>
           <div className="w-px h-5 bg-fvp-border" />
           <TransportButton
-            title={fullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
+            title={fullscreen ? `Exit fullscreen (${kFull})` : `Fullscreen (${kFull})`}
             onClick={() => void playerController.toggleFullscreen()}
             disabled={disabled}
           >

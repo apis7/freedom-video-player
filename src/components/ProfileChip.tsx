@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useAppStore } from "../state/appStore";
+import { keyLabel } from "../state/hotkeys";
 import { useHubStore, hubHintDone, markHubHintDone } from "../state/hubStore";
 
 /**
@@ -13,6 +14,7 @@ export function ProfileChip() {
   const abToggleOn = useAppStore((s) => s.abToggleOn);
   const setSwitcherOpen = useAppStore((s) => s.setSwitcherOpen);
   const scanPending = useAppStore((s) => s.profileScanPending);
+  const hk = useAppStore((s) => s.customHotkeys);
   const [hintDone, setHintDone] = useState(hubHintDone);
 
   if (!currentFile) return null;
@@ -22,7 +24,7 @@ export function ProfileChip() {
   let label: string;
   let variant: "off" | "none" | "active";
   if (!abToggleOn) {
-    label = "Profile OFF (T)";
+    label = `Profile OFF (${keyLabel("ab-toggle", hk)})`;
     variant = "off";
   } else if (detected.length === 0) {
     label = "No profile";
@@ -83,7 +85,7 @@ export function ProfileChip() {
       onClick={() => setSwitcherOpen(true)}
       title={
         variant === "off"
-          ? "Profile filter is off — press T to re-enable"
+          ? `Profile filter is off — press ${keyLabel("ab-toggle", hk)} to re-enable`
           : "Click to switch / stack profiles"
       }
       className={

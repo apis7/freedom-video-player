@@ -162,7 +162,7 @@ export function MovieRouletteModal({ fileIds, poolRows, poolLabel, filterNote, o
           {stage === "spinning"
             ? "Spinning the wheel of cinematic destiny…"
             : stage === "reveal"
-              ? "Drumroll please…"
+              ? "Tonight's pick:"
               : "Couldn't pick a movie."}
         </div>
         {stage !== "error" && (

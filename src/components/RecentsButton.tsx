@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getRecentEntries, type RecentEntry, type RecentsList } from "../utils/recentFiles";
 import { openVideoPath } from "../utils/openFileFlow";
+import { guardUnsavedBeforeOpen } from "../utils/unsavedWork";
 
 const MAX_ENTRIES = 5;
 
@@ -75,10 +76,13 @@ export function RecentsButton({ list = "player" }: { list?: RecentsList }) {
               key={e.path}
               onClick={() => {
                 setOpen(false);
-                void openVideoPath(
-                  e.path,
-                  list === "creator" ? { targetMode: "creator", autoPlay: false } : {},
-                );
+                void guardUnsavedBeforeOpen(e.path).then((ok) => {
+                  if (!ok) return;
+                  void openVideoPath(
+                    e.path,
+                    list === "creator" ? { targetMode: "creator", autoPlay: false } : {},
+                  );
+                });
               }}
               title={e.path}
               className="w-full px-3 py-2 flex items-baseline gap-3 hover:bg-white/10 text-left"

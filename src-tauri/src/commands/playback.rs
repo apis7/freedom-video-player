@@ -6,13 +6,33 @@ use crate::playback::{AudioDevice, Chapter, MpvPlayer, PlayerState, SubtitleTrac
 use crate::profile::format::{Snip, SnipAction};
 use tauri::{Emitter, State};
 
+/// Highest open generation seen (see `open_file`).
+static LATEST_OPEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Serialises the loadfile + play of concurrent opens.
+static OPEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Error returned to an open that a newer open overtook. The frontend
+/// ignores completions of superseded opens anyway.
+pub const OPEN_SUPERSEDED: &str = "superseded by a newer open";
+
+/// `open_file` is async (its own task, outside the ordered libmpv queue), so
+/// two quick opens could finish in either order — e.g. a slow network-share
+/// probe for the first lets the second load first, then the first loads over
+/// it. `gen` (increasing per open, chosen by the frontend) fixes that: an
+/// open that is no longer the newest by the time it would load does nothing
+/// and returns `OPEN_SUPERSEDED`. Without `gen` the call behaves as before.
 #[tauri::command(async)]
 pub fn open_file(
     player: State<'_, MpvPlayer>,
     db: State<'_, LibraryDb>,
     app: tauri::AppHandle,
     path: String,
+    gen: Option<u64>,
 ) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let gen = gen.unwrap_or_else(|| LATEST_OPEN.load(Ordering::Acquire).saturating_add(1));
+    LATEST_OPEN.fetch_max(gen, Ordering::AcqRel);
+    let superseded = || LATEST_OPEN.load(Ordering::Acquire) > gen;
     // Lazy is_missing detection — same idea as library_reveal_in_explorer.
     // If the file is gone, flag the matching DB row(s) is_missing=1 now
     // and emit a refresh event so the UI lights up the broken thumbnail
@@ -36,6 +56,11 @@ pub fn open_file(
             );
             let _ = app.emit("library:list-changed", ());
         }
+    }
+    let _order = OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if superseded() {
+        crate::log!("playback", "open_file: gen {gen} superseded before load — skipped ({path})");
+        return Err(OPEN_SUPERSEDED.into());
     }
     player.load_file(&path)?;
     player.play()

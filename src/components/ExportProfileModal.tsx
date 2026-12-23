@@ -74,7 +74,7 @@ export function ExportProfileModal({
   const dirty = name !== defaultName;
   const tryClose = async () => {
     if (busy) return;
-    if (dirty && !await askConfirm("Discard this export and close?")) return;
+    if (dirty && !await askConfirm("Discard this export and close?", { title: "Discard export?", okLabel: "Discard", destructive: true })) return;
     onCancel();
   };
 

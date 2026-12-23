@@ -62,10 +62,11 @@ export function LibrarySettingsPanel() {
             /* fall back to manual */
           }
         }
-        if (!endpoint && fresh.host_address && fresh.host_auth_token) {
+        const manualToken = fresh.client_device_key || fresh.host_auth_token;
+        if (!endpoint && fresh.host_address && manualToken) {
           endpoint = {
             url: fresh.host_address,
-            token: fresh.host_auth_token,
+            token: manualToken,
           };
         }
         setHostEndpoint(endpoint);
@@ -97,6 +98,12 @@ export function LibrarySettingsPanel() {
       `Remove "${f.path}" from the library?\n\n` +
         `OK to also drop its indexed items from the library DB.\n` +
         `Cancel to just stop watching (items stay indexed).`,
+      {
+        title: "Remove folder",
+        okLabel: "Remove items too",
+        cancelLabel: "Keep items indexed",
+        destructive: true,
+      },
     );
     try {
       await libraryIpc.removeFolder(f.id, deleteItems);
@@ -497,6 +504,7 @@ function SnapshotBackupSection() {
                       `This will OVERWRITE your current library with this snapshot when FVP next launches.\n\n` +
                       `Your current library will be saved as library-pre-restore-<timestamp>.db in the same folder, so you can roll the restore back manually if needed.\n\n` +
                       `Profiles (.free) and custom thumbnails next to your videos are NOT affected.`,
+                    { title: "Restore snapshot?", okLabel: "Restore", destructive: true },
                   );
                   if (!ok) return;
                   void libraryIpc
@@ -925,6 +933,10 @@ function LibraryNetworkingSection({
         </div>
       )}
 
+      {snap.library_mode === "host" && (
+        <ReadOnlyKeySection snap={snap} reload={reload} />
+      )}
+
       {snap.library_mode === "client" && (
         <ClientModeSection snap={snap} reload={reload} />
       )}
@@ -941,6 +953,165 @@ function LibraryNetworkingSection({
         />
       )}
     </>
+  );
+}
+
+/** Host: optional read-only device key (default off). The key lives in
+ *  this Host's DB only — never in the home folder — so the owner hands
+ *  it to a TV / kid's laptop by hand (Client Settings → Device key). */
+function ReadOnlyKeySection({
+  snap,
+  reload,
+}: {
+  snap: LibrarySettingsSnapshot;
+  reload: () => Promise<void>;
+}) {
+  const showToast = useAppStore((s) => s.showToast);
+  const [busy, setBusy] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const key = snap.host_readonly_token;
+  const enabled = !!key;
+
+  const toggle = async (on: boolean) => {
+    if (
+      !on &&
+      !await askConfirm(
+        "Turn off the read-only device key? Devices using it will be disconnected until they get a new key.",
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      await libraryIpc.setReadonlyKeyEnabled(on);
+      await reload();
+    } catch (err) {
+      showToast(`${err}`, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const regenerate = async () => {
+    if (
+      !await askConfirm(
+        "Make a new read-only key? Devices using the old one stop working until you give them the new key.",
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      await libraryIpc.regenerateReadonlyKey();
+      showToast("New read-only key made.", "info", 2500);
+      await reload();
+    } catch (err) {
+      showToast(`${err}`, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <label className="flex items-center gap-2 text-xs cursor-pointer">
+        <input
+          type="checkbox"
+          checked={enabled}
+          disabled={busy}
+          onChange={(e) => void toggle(e.target.checked)}
+          className="accent-fvp-accent"
+        />
+        <span>Read-only device key (optional)</span>
+        <span
+          className="text-[10px] text-fvp-muted cursor-help"
+          title="Give this key to devices that should only browse and play — a TV or a kid's laptop. They can't delete, move, rename or change flags."
+        >
+          (?)
+        </span>
+      </label>
+      {enabled && key && (
+        <>
+          <div className="flex items-center gap-2">
+            <code className="flex-1 px-2 py-1 bg-fvp-bg border border-fvp-border rounded text-[10px] font-mono break-all">
+              {visible ? key : "•".repeat(Math.min(48, key.length))}
+            </code>
+            <button
+              onClick={() => setVisible((v) => !v)}
+              className="px-2 py-1 text-[11px] bg-fvp-bg border border-fvp-border rounded hover:border-fvp-muted shrink-0"
+            >
+              {visible ? "Hide" : "Show"}
+            </button>
+            <button
+              onClick={() => {
+                void navigator.clipboard.writeText(key);
+                showToast("Read-only key copied.", "info", 1500);
+              }}
+              className="px-2 py-1 text-[11px] bg-fvp-bg border border-fvp-border rounded hover:border-fvp-muted shrink-0"
+            >
+              Copy
+            </button>
+            <button
+              onClick={() => void regenerate()}
+              disabled={busy}
+              className="px-2 py-1 text-[11px] text-fvp-err hover:bg-fvp-err/10 rounded shrink-0 disabled:opacity-50"
+            >
+              Regenerate
+            </button>
+          </div>
+          <p className="text-[10px] text-fvp-muted">
+            Not written to the home folder. On the other device, paste it into
+            Settings → Library → Client → <strong>Device key</strong>.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Client: optional manually entered device key. Overrides the
+ *  `auth-token` read from the home folder (e.g. the Host's read-only key). */
+function DeviceKeyField({
+  current,
+  onSaved,
+}: {
+  current: string | null;
+  onSaved: (v: string | null) => Promise<void>;
+}) {
+  const [val, setVal] = useState(current ?? "");
+  useEffect(() => {
+    setVal(current ?? "");
+  }, [current]);
+  return (
+    <div className="space-y-1">
+      <div className="text-[11px] uppercase tracking-wider text-fvp-muted">
+        Device key
+      </div>
+      <div className="flex items-center gap-2">
+        <input
+          type="password"
+          value={val}
+          onChange={(e) => setVal(e.target.value)}
+          placeholder="Leave empty to use the Host's key from the home folder"
+          className="flex-1 px-2 py-1 text-xs bg-fvp-bg border border-fvp-border rounded font-mono"
+        />
+        <button
+          onClick={() => void onSaved(val.trim() || null)}
+          className="px-3 py-1 text-xs bg-fvp-accent text-white rounded hover:opacity-90"
+        >
+          Save
+        </button>
+        {current && (
+          <button
+            onClick={() => void onSaved(null)}
+            className="px-2 py-1 text-[11px] text-fvp-err hover:bg-fvp-err/10 rounded"
+          >
+            Clear
+          </button>
+        )}
+      </div>
+      <p className="text-[10px] text-fvp-muted">
+        Optional. Leave empty to use the Host&apos;s key from the home folder.
+        Paste a read-only key here to make this device browse-and-play only.
+      </p>
+    </div>
   );
 }
 
@@ -985,6 +1156,7 @@ function SyncModeSection() {
       !await askConfirm(
         "Pull from share now? This will replace your LOCAL library state with what's on the share on next launch. " +
           "Any local edits since your last push will be lost. (Use this when a fresh device accidentally pushed an empty DB and you need to re-pull the real library.)",
+        { title: "Pull from share?", okLabel: "Pull and replace", destructive: true },
       )
     )
       return;
@@ -1137,7 +1309,12 @@ function ClientModeSection({
       .then((d) => setDiscovery(d))
       .catch(() => setDiscovery(null))
       .finally(() => setBusyDiscover(false));
-  }, [snap.home_folder_path, snap.home_folder_exists, snap.host_address]);
+  }, [
+    snap.home_folder_path,
+    snap.home_folder_exists,
+    snap.host_address,
+    snap.client_device_key,
+  ]);
 
   const useDiscovered = async () => {
     if (!discovery) return;
@@ -1155,7 +1332,8 @@ function ClientModeSection({
   };
 
   const effectiveUrl = snap.host_address || discovery?.host_url || null;
-  const effectiveToken = snap.host_auth_token || discovery?.token || null;
+  const effectiveToken =
+    snap.client_device_key || snap.host_auth_token || discovery?.token || null;
 
   return (
     <div className="space-y-2">
@@ -1209,6 +1387,23 @@ function ClientModeSection({
         Manual entry — e.g. <code>http://192.168.1.7:42171</code>. Use
         when no home folder is set, or to override auto-discovery.
       </p>
+
+      <DeviceKeyField
+        current={snap.client_device_key}
+        onSaved={async (v) => {
+          try {
+            await libraryIpc.setClientDeviceKey(v);
+            await reload();
+            showToast(
+              v ? "Device key saved." : "Device key cleared — using the home folder's key.",
+              "info",
+              2000,
+            );
+          } catch (err) {
+            showToast(`${err}`, "error");
+          }
+        }}
+      />
 
       <ClientTestConnectionRow url={effectiveUrl} token={effectiveToken} />
     </div>

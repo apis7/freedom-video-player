@@ -21,10 +21,14 @@ export const profileIpc = {
     invoke<void>("save_profile", { path, profile }),
   verifyProfile: (profile: FreeFile) =>
     invoke<boolean>("verify_profile", { profile }),
+  /** Atomic write; resolves to the autosave's new mtime (ms since epoch). */
   saveDraft: (videoPath: string, json: string) =>
-    invoke<void>("save_draft", { videoPath, json }),
+    invoke<number | null>("save_draft", { videoPath, json }),
   loadDraft: (videoPath: string) =>
     invoke<string | null>("load_draft", { videoPath }),
+  /** mtime (ms since epoch) of the video's autosave, null if absent. */
+  draftMtime: (videoPath: string) =>
+    invoke<number | null>("draft_mtime", { videoPath }),
   deleteDraft: (videoPath: string) =>
     invoke<void>("delete_draft", { videoPath }),
   fileExists: (path: string) => invoke<boolean>("file_exists", { path }),

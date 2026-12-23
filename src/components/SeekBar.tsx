@@ -1,7 +1,7 @@
 import React, { useRef, useState, useEffect, useMemo } from "react";
 import { useAppStore } from "../state/appStore";
 import { playback } from "../ipc";
-import { clearUserNavigation, markUserNavigation } from "../utils/navGuard";
+import { clearUserNavigation, markUserNavigation, setScrubbing } from "../utils/navGuard";
 import { formatTime, parseTime } from "../utils/format";
 import type { Snip } from "../ipc/types";
 
@@ -86,6 +86,7 @@ export function SeekBar({ onScrubStateChange }: SeekBarProps) {
     () => () => {
       scrub.current.active = false;
       cancelAnimationFrame(scrub.current.raf);
+      setScrubbing(false);
     },
     [],
   );
@@ -100,6 +101,7 @@ export function SeekBar({ onScrubStateChange }: SeekBarProps) {
     sc.active = true;
     sc.target = null;
     sc.sent = null;
+    setScrubbing(true);
     const startX = e.clientX;
     let moved = false;
 
@@ -116,7 +118,7 @@ export function SeekBar({ onScrubStateChange }: SeekBarProps) {
       sc.raf = 0;
       if (moved) clearUserNavigation();
       const finalT = seekFromClientX(ev.clientX);
-      void playback.seek(finalT);
+      void playback.seek(finalT).finally(() => setScrubbing(false));
       setDragging(false);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);

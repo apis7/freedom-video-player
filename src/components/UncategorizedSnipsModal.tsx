@@ -68,6 +68,8 @@ export function UncategorizedSnipsModal({ onClose }: Props) {
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
         className="bg-fvp-surface border border-fvp-border rounded-lg shadow-2xl p-5 min-w-[440px] max-w-[560px]"
         onClick={(e) => e.stopPropagation()}
       >

@@ -907,8 +907,29 @@ fn validate_imdb_url(url: &str) -> Result<(), ValidationError> {
             url: url.to_string(),
         });
     };
-    let host_end = after_scheme.find('/').unwrap_or(after_scheme.len());
-    let host = &after_scheme[..host_end];
+    // The authority ends at the first `/ ? # \` — browsers treat `\` like
+    // `/`, so `https://evil.com\.imdb.com/` and `https://evil.com#.imdb.com/`
+    // both go to evil.com and must not be read as imdb.com hosts.
+    let authority_end = after_scheme
+        .find(['/', '?', '#', '\\'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    // Userinfo (`https://www.imdb.com@evil.com/`) is never legitimate here.
+    if authority.contains('@') {
+        return Err(ValidationError::BadImdbUrl {
+            url: url.to_string(),
+        });
+    }
+    // Strip an optional `:port` (digits only).
+    let host = match authority.rsplit_once(':') {
+        Some((h, port)) if port.chars().all(|c| c.is_ascii_digit()) => h,
+        Some(_) => {
+            return Err(ValidationError::BadImdbUrl {
+                url: url.to_string(),
+            })
+        }
+        None => authority,
+    };
     let host_lower = host.to_ascii_lowercase();
     let is_imdb = host_lower == "imdb.com" || host_lower.ends_with(".imdb.com");
     if !is_imdb {
@@ -1190,9 +1211,37 @@ mod tests {
             "http://imdb.com/title/x",
             "https://m.imdb.com/title/x",
             "https://pro.imdb.com/title/x",
+            "https://www.imdb.com/title/tt0111161/parentalguide",
+            "https://www.imdb.com",
+            "https://www.imdb.com:443/title/x",
+            "https://www.imdb.com?ref=x",
+            "https://www.imdb.com#top",
         ] {
             file.payload.metadata.imdb_url = Some(url.to_string());
             assert!(file.validate().is_ok(), "should accept {url}");
+        }
+    }
+
+    #[test]
+    fn validate_rejects_imdb_host_spoofs() {
+        let mut file = FreeFile::new(sample_fingerprint(), "Test");
+        for url in [
+            "https://evil.com#.imdb.com/",
+            "https://evil.com\\.imdb.com/",
+            "https://evil.com?.imdb.com/",
+            "https://www.imdb.com@evil.com/",
+            "https://user@www.imdb.com/title/x",
+            "https://evil.com:.imdb.com/",
+            "https://evil.com/.imdb.com",
+            "https://imdb.com.evil.com/",
+            "https://notimdb.com/",
+        ] {
+            file.payload.metadata.imdb_url = Some(url.to_string());
+            let err = file.validate().unwrap_err();
+            assert!(
+                matches!(err, ValidationError::BadImdbUrl { .. }),
+                "should reject {url}"
+            );
         }
     }
 

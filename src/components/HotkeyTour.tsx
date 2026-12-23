@@ -232,7 +232,7 @@ function buildSteps(hk: Record<string, string>): Step[] {
     },
     {
       title: "Drop a marker",
-      body: "Drops a marker at the playhead — a bookmark for a spot you want to come back to.",
+      body: "Drops a marker at the playhead — a bookmark for a spot you want to come back to. (Profile Creator only.)",
       keys: [[k("marker-drop")]],
       target: "ruler",
       setup: (s) => ({ ...noEdge(s), ab: true, ms: 100_000 }),
@@ -322,7 +322,7 @@ function buildSteps(hk: Record<string, string>): Step[] {
     },
     {
       title: "Nudge the edge 5 seconds",
-      body: "With an edge active, the arrow keys move the EDGE by 5 seconds.",
+      body: "With an edge active, the arrow keys move the EDGE by 5 seconds. Hold the key to keep going — one Ctrl+Z undoes the whole hold.",
       keys: [["←"], ["→"]],
       target: "edge-s2-start",
       setup: edgeOn,
@@ -457,7 +457,8 @@ function buildSteps(hk: Record<string, string>): Step[] {
       title: "Mark the profile complete",
       body:
         "Finished? Click Mark complete (next to Export). Every snip must have a category. It removes the work stop, " +
-        "saves the profile and becomes a green ✓ Complete badge — click that for a summary, or to un-mark it.",
+        "saves the profile and becomes a green ✓ Complete badge — click that for a summary, or to un-mark it. " +
+        "(Cancel the save and it stays not-complete, work stop and all.)",
       keys: [["Click"]],
       target: "complete",
       setup: (s) => ({ ...noEdge(s), workStop: s.workStop ?? 66_000, complete: false }),

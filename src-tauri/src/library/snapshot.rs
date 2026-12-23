@@ -148,14 +148,15 @@ pub fn consume_restore_marker(db_path: &Path) -> Result<bool, String> {
             "Restore marker points at missing file: {snapshot_path}"
         ));
     }
-    // Backup the current DB before clobbering it.
+    // Backup the current DB before clobbering it — INCLUDING commits
+    // still in library.db-wal (they're about to be deleted below).
     if db_path.exists() {
         let backup_name = format!(
             "library-pre-restore-{}.db",
             chrono::Local::now().format("%Y-%m-%d-%H%M%S")
         );
         let backup_path = db_path.with_file_name(backup_name);
-        if let Err(e) = std::fs::copy(db_path, &backup_path) {
+        if let Err(e) = backup_with_wal(db_path, &backup_path) {
             crate::log!(
                 "library:snapshot",
                 "consume_restore_marker: pre-restore backup FAILED ({e}) — aborting restore to avoid data loss"
@@ -168,7 +169,20 @@ pub fn consume_restore_marker(db_path: &Path) -> Result<bool, String> {
             "consume_restore_marker: backed up current DB to {}",
             backup_path.display()
         );
+        rotate_pre_restore_backups(db_path, PRE_RESTORE_KEEP);
     }
+    // Restoring the sync mirror = adopting the share copy. Stat it
+    // BEFORE copying so the stamp describes (at worst) an older state;
+    // a later change then still reads as "changed".
+    let adopting_share = snapshot_pb
+        .file_name()
+        .map(|n| n.to_string_lossy().eq_ignore_ascii_case(crate::library::sync::SYNC_FILE_NAME))
+        .unwrap_or(false);
+    let share_stamp = if adopting_share {
+        crate::library::sync::stat_share(&snapshot_pb)
+    } else {
+        None
+    };
     // Copy snapshot over the active DB path. WAL/SHM files from the
     // OLD DB are stale — delete them so SQLite doesn't get confused.
     let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
@@ -180,6 +194,11 @@ pub fn consume_restore_marker(db_path: &Path) -> Result<bool, String> {
             db_path.display()
         )
     })?;
+    if let Some(s) = share_stamp {
+        crate::library::sync::note_adopted_share_copy(db_path, &snapshot_pb, s);
+    } else if !adopting_share {
+        crate::library::sync::note_local_restore(db_path);
+    }
     let _ = std::fs::remove_file(&marker);
     crate::log!(
         "library:snapshot",
@@ -188,6 +207,76 @@ pub fn consume_restore_marker(db_path: &Path) -> Result<bool, String> {
         db_path.display()
     );
     Ok(true)
+}
+
+/// Pre-restore backups kept next to library.db.
+const PRE_RESTORE_KEEP: usize = 5;
+
+/// Consistent copy of a (closed) WAL-mode DB. Preferred: open it and
+/// `VACUUM INTO` the backup, which folds in library.db-wal. If SQLite
+/// can't open it (corrupt), fall back to raw copies of the DB and its
+/// -wal / -shm sidecars side by side, so SQLite can still replay them.
+fn backup_with_wal(db_path: &Path, backup_path: &Path) -> Result<(), String> {
+    let _ = std::fs::remove_file(backup_path);
+    let vacuum = rusqlite::Connection::open(db_path)
+        .map_err(|e| format!("open: {e}"))
+        .and_then(|conn| {
+            conn.execute(
+                &format!(
+                    "VACUUM INTO '{}'",
+                    backup_path.to_string_lossy().replace('\'', "''")
+                ),
+                [],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("VACUUM INTO: {e}"))
+        });
+    match vacuum {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            crate::log!(
+                "library:snapshot",
+                "pre-restore backup: {e} — falling back to raw copy of db + wal + shm"
+            );
+            let _ = std::fs::remove_file(backup_path);
+            std::fs::copy(db_path, backup_path).map_err(|e| format!("copy db: {e}"))?;
+            for ext in ["db-wal", "db-shm"] {
+                let side = db_path.with_extension(ext);
+                if side.exists() {
+                    std::fs::copy(&side, backup_path.with_extension(ext))
+                        .map_err(|e| format!("copy {ext}: {e}"))?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Keep only the newest `keep` `library-pre-restore-*.db` files (and
+/// their -wal / -shm sidecars). Names sort by timestamp.
+fn rotate_pre_restore_backups(db_path: &Path, keep: usize) {
+    let Some(dir) = db_path.parent() else { return };
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    let mut backups: Vec<PathBuf> = read
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .map(|n| {
+                    let n = n.to_string_lossy();
+                    n.starts_with("library-pre-restore-") && n.ends_with(".db")
+                })
+                .unwrap_or(false)
+        })
+        .collect();
+    backups.sort();
+    while backups.len() > keep {
+        let old = backups.remove(0);
+        for p in [old.clone(), old.with_extension("db-wal"), old.with_extension("db-shm")] {
+            let _ = std::fs::remove_file(p);
+        }
+        crate::log!("library:snapshot", "pre-restore rotate: deleted {}", old.display());
+    }
 }
 
 fn take_snapshot_now(db: &LibraryDb, keep: i64) -> Result<PathBuf, String> {
@@ -203,17 +292,28 @@ fn take_snapshot_now(db: &LibraryDb, keep: i64) -> Result<PathBuf, String> {
     let _ = std::fs::remove_file(&tmp);
     // VACUUM INTO is atomic from the source DB's perspective and
     // produces a clean (defragmented) copy. Faster + simpler than
-    // the rusqlite Backup API for our size class.
+    // the rusqlite Backup API for our size class. It goes to a LOCAL
+    // temp file so the global DB lock is held only for a fast local
+    // write, never for an SMB write (same as sync::push_now).
+    let local = std::env::temp_dir().join(format!("fvp_snapshot_{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&local);
     {
         let conn = db.lock();
         conn.execute(
             &format!(
                 "VACUUM INTO '{}'",
-                tmp.to_string_lossy().replace('\'', "''")
+                local.to_string_lossy().replace('\'', "''")
             ),
             [],
         )
-        .map_err(|e| format!("VACUUM INTO {}: {e}", tmp.display()))?;
+        .map_err(|e| format!("VACUUM INTO {}: {e}", local.display()))?;
+    }
+    let copied = std::fs::copy(&local, &tmp)
+        .map_err(|e| format!("copy {} → {}: {e}", local.display(), tmp.display()));
+    let _ = std::fs::remove_file(&local);
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
     if let Err(e) = std::fs::rename(&tmp, &path) {
         let _ = std::fs::remove_file(&tmp);

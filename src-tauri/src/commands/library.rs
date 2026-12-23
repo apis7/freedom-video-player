@@ -184,9 +184,9 @@ pub fn library_add_folder(
                     .and_then(|it| it.collect::<Result<Vec<_>, _>>())
             })
             .unwrap_or_default();
-        let new_norm = pb.to_string_lossy().replace('\\', "/").to_lowercase();
+        let new_norm = folder_path_key(&pb.to_string_lossy());
         for existing in &existing_recursive {
-            let exist_norm = existing.replace('\\', "/").to_lowercase();
+            let exist_norm = folder_path_key(existing);
             if exist_norm == new_norm {
                 continue; // same path is fine — handled by the upsert below
             }
@@ -209,19 +209,31 @@ pub fn library_add_folder(
 
     let folder = {
         let conn = db.lock();
-        match conn.query_row(
-            "SELECT id, recursive, added_at, scan_on_startup FROM watched_folders WHERE path = ?1",
-            params![path],
-            |r| {
-                Ok(WatchedFolder {
-                    id: r.get(0)?,
-                    path: path.clone(),
-                    recursive: r.get::<_, i64>(1)? != 0,
-                    added_at: r.get(2)?,
-                    scan_on_startup: r.get::<_, i64>(3)? != 0,
-                })
-            },
-        ) {
+        // Same folder spelled differently (D:\Movies vs d:\movies\ on
+        // Windows) is the SAME folder — reuse its row instead of adding a
+        // second watcher. Case-sensitive on Linux/macOS.
+        let key = folder_path_key(&path);
+        let existing: Result<WatchedFolder, rusqlite::Error> = conn
+            .prepare("SELECT id, path, recursive, added_at, scan_on_startup FROM watched_folders")
+            .and_then(|mut stmt| {
+                let rows = stmt.query_map([], |r| {
+                    Ok(WatchedFolder {
+                        id: r.get(0)?,
+                        path: r.get(1)?,
+                        recursive: r.get::<_, i64>(2)? != 0,
+                        added_at: r.get(3)?,
+                        scan_on_startup: r.get::<_, i64>(4)? != 0,
+                    })
+                })?;
+                for row in rows {
+                    let w = row?;
+                    if folder_path_key(&w.path) == key {
+                        return Ok(w);
+                    }
+                }
+                Err(rusqlite::Error::QueryReturnedNoRows)
+            });
+        match existing {
             Ok(existing) => existing,
             Err(rusqlite::Error::QueryReturnedNoRows) => {
                 conn.execute(
@@ -244,6 +256,19 @@ pub fn library_add_folder(
 
     orchestrator::on_folder_added(folder.id, pb, recursive, app);
     Ok(folder)
+}
+
+/// Comparison key for a watched-folder path: `/` separators, no trailing
+/// separator; case-folded on Windows only (Linux paths are case-sensitive).
+fn folder_path_key(p: &str) -> String {
+    let unified = p.replace('\\', "/");
+    let trimmed = unified.trim_end_matches('/');
+    let trimmed = if trimmed.is_empty() { unified.as_str() } else { trimmed };
+    if cfg!(windows) {
+        trimmed.to_lowercase()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Search every watched folder tree for a file whose final-component
@@ -347,14 +372,7 @@ pub fn library_remove_folder(
         "library",
         "remove_folder id={folder_id} delete_items={delete_items}"
     );
-    orchestrator::on_folder_removed(folder_id);
-    if delete_items {
-        orchestrator::purge_folder_files(&db, folder_id)?;
-    }
-    let conn = db.lock();
-    conn.execute("DELETE FROM watched_folders WHERE id = ?1", params![folder_id])
-        .map_err(|e| format!("delete folder: {e}"))?;
-    Ok(())
+    orchestrator::remove_watched_folder(&db, folder_id, delete_items)
 }
 
 #[tauri::command(async)]
@@ -1377,6 +1395,10 @@ pub struct DeleteSummary {
     pub removed: u32,
     pub trashed: u32,
     pub failed: Vec<String>,
+    /// Paths deleted PERMANENTLY instead of recycled (network shares have
+    /// no recycle bin). Lets the UI say so. Empty for remove-only.
+    #[serde(default)]
+    pub permanently_deleted: Vec<String>,
 }
 
 /// Remove a set of files from the library DB only. Their on-disk
@@ -1406,6 +1428,7 @@ pub fn remove_files_core(
         removed: 0,
         trashed: 0,
         failed: Vec::new(),
+        permanently_deleted: Vec::new(),
     };
     let mut conn = db.lock();
     let tx = conn.transaction().map_err(|e| format!("tx: {e}"))?;
@@ -1473,8 +1496,81 @@ pub fn remove_files_core(
 /// `\\?\UNC\server\share\file.mp4` (extended-length UNC form). These
 /// can't be sent to the Recycle Bin on Windows — the shell APIs
 /// require a per-volume `$RECYCLE.BIN` which doesn't exist on SMB.
+/// Mapped network drive letters (DRIVE_REMOTE) count too: they're SMB
+/// underneath and have no recycle bin either.
 fn is_unc_or_network_path(path: &str) -> bool {
-    path.starts_with("\\\\") || path.starts_with("//")
+    path.starts_with("//") || crate::net_share::is_network_path(path)
+}
+
+/// True when sending `path` to the trash would actually delete it for good
+/// (network share: no recycle bin). Drives the pre-confirm warning.
+pub fn trash_is_permanent(path: &str) -> bool {
+    is_unc_or_network_path(path)
+}
+
+#[derive(serde::Serialize)]
+pub struct TrashPreview {
+    /// Paths that "Send to Recycle Bin" would delete PERMANENTLY.
+    pub permanent_paths: Vec<String>,
+}
+
+/// Pre-confirm preview for the delete modal: which of these files can't go
+/// to the Recycle Bin (network share / mapped network drive). Read-only;
+/// never touches the disk (drive type is a local lookup).
+#[tauri::command(async)]
+pub fn library_trash_preview(
+    db: State<'_, LibraryDb>,
+    file_ids: Vec<i64>,
+) -> Result<TrashPreview, String> {
+    trash_preview_core(&db, file_ids)
+}
+
+pub fn trash_preview_core(db: &LibraryDb, file_ids: Vec<i64>) -> Result<TrashPreview, String> {
+    let paths: Vec<String> = {
+        let conn = db.lock();
+        let mut stmt = conn
+            .prepare("SELECT path FROM library_files WHERE id = ?1")
+            .map_err(|e| format!("prepare: {e}"))?;
+        file_ids
+            .iter()
+            .filter_map(|id| stmt.query_row(params![id], |r| r.get::<_, String>(0)).ok())
+            .collect()
+    };
+    Ok(TrashPreview {
+        permanent_paths: paths.into_iter().filter(|p| trash_is_permanent(p)).collect(),
+    })
+}
+
+/// What we can say about a library file's presence on disk.
+#[derive(Debug, PartialEq, Eq)]
+enum DiskPresence {
+    Present,
+    /// Its folder is reachable and the file isn't in it.
+    Gone,
+    /// Share / drive offline, folder missing, or permission error: we
+    /// can't tell, so the library row must NOT be dropped.
+    Unknown(String),
+}
+
+fn disk_presence(path: &str) -> DiskPresence {
+    if !crate::net_share::reachable(path) {
+        return DiskPresence::Unknown("network drive not reachable".into());
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => DiskPresence::Present,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // "Not found" is also what a vanished drive letter / unmounted
+            // share / deleted folder reports. Only trust it when the
+            // parent directory itself is there.
+            match std::path::Path::new(path).parent().map(std::fs::metadata) {
+                Some(Ok(md)) if md.is_dir() => DiskPresence::Gone,
+                Some(Ok(_)) => DiskPresence::Unknown("parent is not a folder".into()),
+                Some(Err(pe)) => DiskPresence::Unknown(format!("folder not reachable: {pe}")),
+                None => DiskPresence::Unknown("no parent folder".into()),
+            }
+        }
+        Err(e) => DiskPresence::Unknown(e.to_string()),
+    }
 }
 
 #[tauri::command(async)]
@@ -1513,21 +1609,35 @@ pub fn trash_files_core(
         removed: 0,
         trashed: 0,
         failed: Vec::new(),
+        permanently_deleted: Vec::new(),
     };
     let mut to_remove: Vec<i64> = Vec::new();
     for (id, path) in &paths {
         // Already absent on disk → user's intent ("get rid of this") is
         // satisfied; just drop the library row. Pre-check is necessary
         // because the trash crate's error mapping for "missing" is
-        // inconsistent across OS / shell versions.
-        if !std::path::Path::new(path).exists() {
-            crate::log!(
-                "library",
-                "trash_files: {path} already absent on disk — silently removing row"
-            );
-            summary.trashed += 1;
-            to_remove.push(*id);
-            continue;
+        // inconsistent across OS / shell versions. But "absent" must be
+        // DEFINITE: an offline NAS / unplugged drive / permission error
+        // also fails exists(), and dropping the row there would lose the
+        // curation (tags, notes, art) of a file that's still fine.
+        match disk_presence(path) {
+            DiskPresence::Present => {}
+            DiskPresence::Gone => {
+                crate::log!(
+                    "library",
+                    "trash_files: {path} already absent on disk — silently removing row"
+                );
+                summary.trashed += 1;
+                to_remove.push(*id);
+                continue;
+            }
+            DiskPresence::Unknown(why) => {
+                crate::log!("library", "trash_files: REFUSED {path}: can't reach it ({why})");
+                summary.failed.push(format!(
+                    "{path}: can't reach this file right now ({why}). Nothing was deleted; it stays in the library."
+                ));
+                continue;
+            }
         }
         // UNC / network-share paths can't be sent to the Recycle Bin
         // at all on Windows. The OS shell returns "Class not registered"
@@ -1542,9 +1652,10 @@ pub fn trash_files_core(
                 Ok(()) => {
                     crate::log!(
                         "library",
-                        "trash_files: {path} permanently deleted (UNC path — no recycle bin on remote shares)"
+                        "trash_files: {path} permanently deleted (network share / mapped network drive — no recycle bin)"
                     );
                     summary.trashed += 1;
+                    summary.permanently_deleted.push(path.clone());
                     to_remove.push(*id);
                 }
                 Err(e) => {
@@ -1574,7 +1685,7 @@ pub fn trash_files_core(
                 crate::log!("library", "trash_files: trashed {path}");
             }
             Err(e) => {
-                if !std::path::Path::new(path).exists() {
+                if disk_presence(path) == DiskPresence::Gone {
                     crate::log!(
                         "library",
                         "trash_files: {path} disappeared during trash (race) — silently removing row"
@@ -2241,6 +2352,51 @@ pub fn library_set_custom_thumbnail(
     set_custom_thumbnail_core(&db, identity_id, path)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SniffedImage {
+    Jpeg,
+    Png,
+    Webp,
+    Gif,
+    Bmp,
+    Tiff,
+}
+
+/// Identify an image by its magic bytes. Errors for anything that isn't
+/// one of the supported image formats.
+fn sniff_image_kind(src: &std::path::Path) -> Result<SniffedImage, String> {
+    use std::io::Read;
+    let mut head = [0u8; 16];
+    let mut f = std::fs::File::open(src).map_err(|e| format!("open thumbnail: {e}"))?;
+    let mut n = 0;
+    while n < head.len() {
+        match f.read(&mut head[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) => return Err(format!("read thumbnail: {e}")),
+        }
+    }
+    let h = &head[..n];
+    let kind = if h.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        SniffedImage::Jpeg
+    } else if h.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        SniffedImage::Png
+    } else if h.len() >= 12 && &h[0..4] == b"RIFF" && &h[8..12] == b"WEBP" {
+        SniffedImage::Webp
+    } else if h.starts_with(b"GIF87a") || h.starts_with(b"GIF89a") {
+        SniffedImage::Gif
+    } else if h.starts_with(b"BM") && h.len() >= 14 {
+        SniffedImage::Bmp
+    } else if h.starts_with(&[b'I', b'I', 0x2A, 0x00]) || h.starts_with(&[b'M', b'M', 0x00, 0x2A]) {
+        SniffedImage::Tiff
+    } else {
+        return Err(
+            "That file isn't a supported image (JPEG, PNG, WebP, GIF, BMP or TIFF).".to_string(),
+        );
+    };
+    Ok(kind)
+}
+
 pub fn set_custom_thumbnail_core(
     db: &LibraryDb,
     identity_id: i64,
@@ -2263,22 +2419,20 @@ pub fn set_custom_thumbnail_core(
             if !src.exists() {
                 return Err(format!("Source file not found: {src_str}"));
             }
-            let src_ext = src
-                .extension()
-                .and_then(|e| e.to_str())
-                .filter(|e| e.len() <= 5)
-                .unwrap_or("jpg")
-                .to_lowercase();
-            // Browser-renderable extensions get a verbatim byte copy
-            // (fast, no re-encode). Anything else (jfif, bmp, tiff,
-            // heic if someone enables it later) gets decoded and
-            // re-encoded as JPEG so the webview can actually display
-            // it. We also normalize jpeg → jpg so the sibling filename
-            // is predictable.
-            let (ext, needs_convert) = match src_ext.as_str() {
-                "jpg" | "jpeg" => ("jpg".to_string(), false),
-                "png" | "webp" | "gif" => (src_ext.clone(), false),
-                _ => ("jpg".to_string(), true), // includes jfif, bmp, tiff
+            // Security: the output becomes `<media>.fvp-thumb.<ext>`, which
+            // the LAN Host serves via /v1/poster. Decide by the file's
+            // magic bytes, never by its name, so a non-image (e.g. an SSH
+            // key renamed or extensionless) can't be copied out.
+            // Browser-renderable types get a verbatim byte copy (fast, no
+            // re-encode); bmp / tiff get decoded and re-encoded as JPEG so
+            // the webview can display them. jpeg → jpg so the sibling
+            // filename is predictable.
+            let (ext, needs_convert) = match sniff_image_kind(src)? {
+                SniffedImage::Jpeg => ("jpg".to_string(), false),
+                SniffedImage::Png => ("png".to_string(), false),
+                SniffedImage::Webp => ("webp".to_string(), false),
+                SniffedImage::Gif => ("gif".to_string(), false),
+                SniffedImage::Bmp | SniffedImage::Tiff => ("jpg".to_string(), true),
             };
             // Pull every file path under this identity. Order by id so
             // the "first" we pick to store is stable.
@@ -2528,6 +2682,11 @@ const LIBRARY_MODE_KEY: &str = "library_mode"; // "standalone" | "host" | "clien
 const HOME_FOLDER_PATH_KEY: &str = "home_folder_path"; // absolute path to shared folder
 const HOST_ADDRESS_KEY: &str = "host_address"; // e.g. "http://192.168.1.7:42171" (Client mode)
 const HOST_AUTH_TOKEN_KEY: &str = "host_auth_token"; // 32-byte hex; shared via home folder file
+// Optional read-only device key (Host side). DB only — never written to the home folder.
+const HOST_READONLY_TOKEN_KEY: &str = host_server::HOST_READONLY_TOKEN_KEY;
+// Client side: a key typed in by hand (e.g. the Host's read-only key).
+// When set it overrides the `auth-token` file read from the home folder.
+const CLIENT_DEVICE_KEY_KEY: &str = "client_device_key";
 const FIRST_RUN_WIZARD_KEY: &str = "first_run_wizard_completed"; // "1" once shown
 
 fn hash_pin(pin: &str) -> String {
@@ -2535,6 +2694,115 @@ fn hash_pin(pin: &str) -> String {
     let mut h = Sha256::new();
     h.update(pin.as_bytes());
     format!("{:x}", h.finalize())
+}
+
+// ── Family-View PIN speed bump ───────────────────────────────────────
+//
+// Per directive the PIN is "a speed bump for kids, not a lockdown", so
+// this is deliberately simple: an in-memory counter (resets when the app
+// restarts). After PIN_BURST wrong tries in a row every PIN check is
+// refused for 60 s; each further burst doubles the wait, capped at 5 min.
+// A correct PIN resets everything. Every PIN-checking path goes through
+// `check_pin_with_lockout`, so the counter is shared.
+
+const PIN_BURST: u32 = 5;
+const PIN_LOCK_BASE_SECS: u64 = 60;
+const PIN_LOCK_MAX_SECS: u64 = 300;
+
+#[derive(Debug, Default)]
+pub(crate) struct PinLockout {
+    /// Wrong tries since the last lock (or the last success).
+    failures: u32,
+    /// How many locks have been applied since the last success.
+    bursts: u32,
+    locked_until: Option<std::time::Instant>,
+}
+
+impl PinLockout {
+    pub(crate) const fn new() -> Self {
+        Self { failures: 0, bursts: 0, locked_until: None }
+    }
+
+    /// Seconds left on the current lock, or None when not locked.
+    fn remaining_secs(&self, now: std::time::Instant) -> Option<u64> {
+        match self.locked_until {
+            Some(t) if t > now => Some((t - now).as_secs().max(1)),
+            _ => None,
+        }
+    }
+
+    fn record_failure(&mut self, now: std::time::Instant) {
+        self.failures += 1;
+        if self.failures >= PIN_BURST {
+            let secs = PIN_LOCK_BASE_SECS
+                .saturating_mul(1u64 << self.bursts.min(10))
+                .min(PIN_LOCK_MAX_SECS);
+            self.locked_until = Some(now + std::time::Duration::from_secs(secs));
+            self.bursts = self.bursts.saturating_add(1);
+            self.failures = 0;
+        }
+    }
+
+    fn record_success(&mut self) {
+        *self = Self::new();
+    }
+}
+
+static PIN_LOCKOUT: std::sync::Mutex<PinLockout> = std::sync::Mutex::new(PinLockout::new());
+
+fn lockout_message(remaining_secs: u64) -> String {
+    if remaining_secs <= 60 {
+        "Too many tries. Wait a minute.".into()
+    } else {
+        format!(
+            "Too many tries. Wait {} minutes.",
+            remaining_secs.div_ceil(60)
+        )
+    }
+}
+
+/// Check `pin` against the stored hash, through the speed-bump lockout.
+/// `Ok(true)` = correct (or no PIN set), `Ok(false)` = wrong,
+/// `Err(..)` = locked out (message is shown to the user as-is).
+fn check_pin_with_lockout(
+    conn: &rusqlite::Connection,
+    lockout: &std::sync::Mutex<PinLockout>,
+    pin: &str,
+    now: std::time::Instant,
+) -> Result<bool, String> {
+    let Some(stored) = crate::library::db::get_setting(conn, PIN_KEY)? else {
+        return Ok(true);
+    };
+    let mut lk = lockout.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(rem) = lk.remaining_secs(now) {
+        return Err(lockout_message(rem));
+    }
+    if stored == hash_pin(pin) {
+        lk.record_success();
+        Ok(true)
+    } else {
+        lk.record_failure(now);
+        crate::log!("library", "family-view PIN: wrong PIN entered");
+        Ok(false)
+    }
+}
+
+/// Like `check_pin_with_lockout`, but a wrong PIN is an error too.
+/// Used by the commands that change Family-View state.
+fn require_pin(
+    conn: &rusqlite::Connection,
+    lockout: &std::sync::Mutex<PinLockout>,
+    pin: Option<&str>,
+    now: std::time::Instant,
+) -> Result<(), String> {
+    if crate::library::db::get_setting(conn, PIN_KEY)?.is_none() {
+        return Ok(());
+    }
+    if check_pin_with_lockout(conn, lockout, pin.unwrap_or_default(), now)? {
+        Ok(())
+    } else {
+        Err("Wrong PIN.".into())
+    }
 }
 
 /// True when a Family-View PIN is set. Used by Settings to gate UI state.
@@ -2545,19 +2813,15 @@ pub fn library_has_pin(db: State<'_, LibraryDb>) -> Result<bool, String> {
 }
 
 /// Verify a PIN without changing anything. Frontend uses this to gate
-/// disabling Family View or changing the PIN itself.
+/// disabling Family View or changing the PIN itself. Returns an error
+/// (not `false`) while the speed-bump lockout is active.
 #[tauri::command(async)]
 pub fn library_verify_pin(
     db: State<'_, LibraryDb>,
     pin: String,
 ) -> Result<bool, String> {
     let conn = db.lock();
-    let Some(stored) = crate::library::db::get_setting(&conn, PIN_KEY)? else {
-        // No PIN set — verification trivially succeeds (caller decides
-        // whether to require a PIN before reaching this point).
-        return Ok(true);
-    };
-    Ok(stored == hash_pin(&pin))
+    check_pin_with_lockout(&conn, &PIN_LOCKOUT, &pin, std::time::Instant::now())
 }
 
 /// Set or change the PIN. When changing (PIN already set), `current_pin`
@@ -2570,19 +2834,33 @@ pub fn library_set_pin(
     current_pin: Option<String>,
 ) -> Result<(), String> {
     let conn = db.lock();
-    let existing = crate::library::db::get_setting(&conn, PIN_KEY)?;
-    if existing.is_some() {
-        let cur = current_pin.unwrap_or_default();
-        if existing.as_deref() != Some(&hash_pin(&cur)) {
-            return Err("Current PIN is incorrect.".into());
-        }
+    set_pin_core(
+        &conn,
+        &PIN_LOCKOUT,
+        new_pin,
+        current_pin,
+        std::time::Instant::now(),
+    )
+}
+
+fn set_pin_core(
+    conn: &rusqlite::Connection,
+    lockout: &std::sync::Mutex<PinLockout>,
+    new_pin: Option<String>,
+    current_pin: Option<String>,
+    now: std::time::Instant,
+) -> Result<(), String> {
+    if crate::library::db::get_setting(conn, PIN_KEY)?.is_some()
+        && !check_pin_with_lockout(conn, lockout, current_pin.as_deref().unwrap_or_default(), now)?
+    {
+        return Err("Current PIN is incorrect.".into());
     }
     match new_pin {
         Some(p) => {
             if p.len() != 4 || !p.chars().all(|c| c.is_ascii_digit()) {
                 return Err("PIN must be exactly 4 digits.".into());
             }
-            crate::library::db::set_setting(&conn, PIN_KEY, &hash_pin(&p))?;
+            crate::library::db::set_setting(conn, PIN_KEY, &hash_pin(&p))?;
         }
         None => {
             // Clearing the PIN also disables Family View permission, so
@@ -2598,48 +2876,234 @@ pub fn library_set_pin(
 }
 
 /// Enable Family View capability (the feature itself, not the runtime
-/// toggle). Per directive: only available when a PIN is set.
+/// toggle). Per directive: only available when a PIN is set. Turning
+/// the capability OFF while Family View is ON would switch Family View
+/// off too, so that path needs the PIN (`pin`) and clears the toggle.
 #[tauri::command(async)]
 pub fn library_set_family_view_allowed(
     db: State<'_, LibraryDb>,
     allowed: bool,
+    pin: Option<String>,
 ) -> Result<(), String> {
     crate::log!("library", "set_family_view_allowed → {allowed}");
     let conn = db.lock();
-    if allowed && crate::library::db::get_setting(&conn, PIN_KEY)?.is_none() {
+    set_family_view_allowed_core(
+        &conn,
+        &PIN_LOCKOUT,
+        allowed,
+        pin.as_deref(),
+        std::time::Instant::now(),
+    )
+}
+
+fn set_family_view_allowed_core(
+    conn: &rusqlite::Connection,
+    lockout: &std::sync::Mutex<PinLockout>,
+    allowed: bool,
+    pin: Option<&str>,
+    now: std::time::Instant,
+) -> Result<(), String> {
+    if allowed && crate::library::db::get_setting(conn, PIN_KEY)?.is_none() {
         return Err("Set a PIN first.".into());
     }
+    if !allowed {
+        let enabled = crate::library::db::get_setting(conn, FAMILY_VIEW_ENABLED_KEY)?
+            .as_deref()
+            == Some("1");
+        if enabled {
+            require_pin(conn, lockout, pin, now)?;
+            crate::library::db::set_setting(conn, FAMILY_VIEW_ENABLED_KEY, "0")?;
+        }
+    }
     crate::library::db::set_setting(
-        &conn,
+        conn,
         FAMILY_VIEW_ALLOWED_KEY,
         if allowed { "1" } else { "0" },
     )?;
     Ok(())
 }
 
-/// Turn the Family View runtime toggle on/off. When turning OFF, the
-/// frontend MUST have verified the PIN already (we don't double-check
-/// here — caller is responsible for the gate).
+/// Turn the Family View runtime toggle on/off. Turning it ON needs no
+/// PIN; turning it OFF requires the PIN (`pin`), checked here through
+/// the same speed-bump lockout as `library_verify_pin`.
 #[tauri::command(async)]
 pub fn library_set_family_view_enabled(
     db: State<'_, LibraryDb>,
     enabled: bool,
+    pin: Option<String>,
 ) -> Result<(), String> {
     crate::log!("library", "set_family_view_enabled → {enabled}");
     let conn = db.lock();
+    set_family_view_enabled_core(
+        &conn,
+        &PIN_LOCKOUT,
+        enabled,
+        pin.as_deref(),
+        std::time::Instant::now(),
+    )
+}
+
+fn set_family_view_enabled_core(
+    conn: &rusqlite::Connection,
+    lockout: &std::sync::Mutex<PinLockout>,
+    enabled: bool,
+    pin: Option<&str>,
+    now: std::time::Instant,
+) -> Result<(), String> {
     if enabled
-        && crate::library::db::get_setting(&conn, FAMILY_VIEW_ALLOWED_KEY)?
+        && crate::library::db::get_setting(conn, FAMILY_VIEW_ALLOWED_KEY)?
             .as_deref()
             != Some("1")
     {
         return Err("Family View isn't allowed yet — enable it in Settings.".into());
     }
+    if !enabled {
+        require_pin(conn, lockout, pin, now)?;
+    }
     crate::library::db::set_setting(
-        &conn,
+        conn,
         FAMILY_VIEW_ENABLED_KEY,
         if enabled { "1" } else { "0" },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod family_view_pin_tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    fn conn_with_pin(pin: Option<&str>) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE library_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .unwrap();
+        if let Some(p) = pin {
+            crate::library::db::set_setting(&conn, PIN_KEY, &hash_pin(p)).unwrap();
+        }
+        conn
+    }
+
+    fn enabled(conn: &rusqlite::Connection) -> bool {
+        crate::library::db::get_setting(conn, FAMILY_VIEW_ENABLED_KEY)
+            .unwrap()
+            .as_deref()
+            == Some("1")
+    }
+
+    #[test]
+    fn locks_after_five_wrong_then_doubles_and_resets() {
+        let conn = conn_with_pin(Some("1234"));
+        let lk = Mutex::new(PinLockout::new());
+        let t0 = Instant::now();
+        for _ in 0..5 {
+            assert_eq!(check_pin_with_lockout(&conn, &lk, "0000", t0), Ok(false));
+        }
+        // Locked — even the right PIN is refused.
+        let err = check_pin_with_lockout(&conn, &lk, "1234", t0).unwrap_err();
+        assert_eq!(err, "Too many tries. Wait a minute.");
+        // After 60 s it works again; another burst locks for 120 s.
+        let t1 = t0 + Duration::from_secs(61);
+        for _ in 0..5 {
+            assert_eq!(check_pin_with_lockout(&conn, &lk, "9999", t1), Ok(false));
+        }
+        assert!(check_pin_with_lockout(&conn, &lk, "1234", t1 + Duration::from_secs(90)).is_err());
+        // Third burst: 240 s; fourth: capped at 300 s.
+        let t2 = t1 + Duration::from_secs(121);
+        for _ in 0..5 {
+            let _ = check_pin_with_lockout(&conn, &lk, "9999", t2);
+        }
+        assert!(check_pin_with_lockout(&conn, &lk, "1234", t2 + Duration::from_secs(239)).is_err());
+        let t3 = t2 + Duration::from_secs(241);
+        for _ in 0..5 {
+            let _ = check_pin_with_lockout(&conn, &lk, "9999", t3);
+        }
+        let err = check_pin_with_lockout(&conn, &lk, "1234", t3).unwrap_err();
+        assert_eq!(err, "Too many tries. Wait 5 minutes.");
+        assert!(check_pin_with_lockout(&conn, &lk, "1234", t3 + Duration::from_secs(299)).is_err());
+        // Success after the lock resets the counter fully.
+        let t4 = t3 + Duration::from_secs(301);
+        assert_eq!(check_pin_with_lockout(&conn, &lk, "1234", t4), Ok(true));
+        for _ in 0..4 {
+            assert_eq!(check_pin_with_lockout(&conn, &lk, "0000", t4), Ok(false));
+        }
+        assert_eq!(check_pin_with_lockout(&conn, &lk, "1234", t4), Ok(true));
+    }
+
+    #[test]
+    fn analytics_family_view_sql_runs() {
+        // Validates the Family View filters in analytics_core against
+        // the real schema (syntax + bound-parameter counts).
+        let dir = tempfile::tempdir().unwrap();
+        let db = LibraryDb::open(&dir.path().join("lib.db")).unwrap();
+        for fv in [false, true] {
+            let snap = analytics_core(&db, 30, None, None, None, fv).unwrap();
+            assert_eq!(snap.total_opens, 0);
+            analytics_core(&db, 30, Some("x".into()), None, None, fv).unwrap();
+            // Errors here are swallowed by analytics_core; check directly.
+            compute_series_progress(&db.lock(), 0, i64::MAX, fv).unwrap();
+        }
+    }
+
+    #[test]
+    fn no_pin_always_verifies() {
+        let conn = conn_with_pin(None);
+        let lk = Mutex::new(PinLockout::new());
+        assert_eq!(check_pin_with_lockout(&conn, &lk, "", Instant::now()), Ok(true));
+    }
+
+    #[test]
+    fn turning_family_view_off_requires_pin() {
+        let conn = conn_with_pin(Some("1234"));
+        let lk = Mutex::new(PinLockout::new());
+        let now = Instant::now();
+        set_family_view_allowed_core(&conn, &lk, true, None, now).unwrap();
+        set_family_view_enabled_core(&conn, &lk, true, None, now).unwrap();
+        assert!(enabled(&conn));
+        assert!(set_family_view_enabled_core(&conn, &lk, false, None, now).is_err());
+        assert!(set_family_view_enabled_core(&conn, &lk, false, Some("0000"), now).is_err());
+        assert!(enabled(&conn));
+        // Turning the capability off would also switch it off — PIN needed.
+        assert!(set_family_view_allowed_core(&conn, &lk, false, None, now).is_err());
+        assert!(enabled(&conn));
+        set_family_view_enabled_core(&conn, &lk, false, Some("1234"), now).unwrap();
+        assert!(!enabled(&conn));
+    }
+
+    #[test]
+    fn disabling_capability_with_pin_turns_family_view_off() {
+        let conn = conn_with_pin(Some("1234"));
+        let lk = Mutex::new(PinLockout::new());
+        let now = Instant::now();
+        set_family_view_allowed_core(&conn, &lk, true, None, now).unwrap();
+        set_family_view_enabled_core(&conn, &lk, true, None, now).unwrap();
+        set_family_view_allowed_core(&conn, &lk, false, Some("1234"), now).unwrap();
+        assert!(!enabled(&conn));
+    }
+
+    #[test]
+    fn change_and_clear_pin_require_current_pin_through_lockout() {
+        let conn = conn_with_pin(Some("1234"));
+        let lk = Mutex::new(PinLockout::new());
+        let now = Instant::now();
+        assert!(set_pin_core(&conn, &lk, Some("5555".into()), None, now).is_err());
+        assert!(set_pin_core(&conn, &lk, None, Some("0000".into()), now).is_err());
+        for _ in 0..3 {
+            let _ = set_pin_core(&conn, &lk, None, Some("0000".into()), now);
+        }
+        // 5 wrong tries across set_pin → locked for verify too.
+        assert_eq!(
+            check_pin_with_lockout(&conn, &lk, "1234", now).unwrap_err(),
+            "Too many tries. Wait a minute."
+        );
+        let later = now + Duration::from_secs(61);
+        set_pin_core(&conn, &lk, Some("5555".into()), Some("1234".into()), later).unwrap();
+        assert_eq!(check_pin_with_lockout(&conn, &lk, "5555", later), Ok(true));
+        set_pin_core(&conn, &lk, None, Some("5555".into()), later).unwrap();
+        assert!(crate::library::db::get_setting(&conn, PIN_KEY).unwrap().is_none());
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -2657,6 +3121,11 @@ pub struct LibrarySettingsSnapshot {
     pub home_folder_exists: bool,         // true if the path resolves and is a dir
     pub host_address: Option<String>,
     pub host_auth_token: Option<String>,  // visible in Settings so the user can rotate / share
+    /// Host: the optional read-only device key (None = option off).
+    /// Local Settings only — the Host's remote `get_settings` never sends it.
+    pub host_readonly_token: Option<String>,
+    /// Client: manually entered device key overriding the home-folder `auth-token`.
+    pub client_device_key: Option<String>,
 }
 
 #[tauri::command(async)]
@@ -2672,7 +3141,7 @@ pub fn library_get_settings(
         let mut stmt = conn
             .prepare(
                 "SELECT key, value FROM library_settings
-                 WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )
             .map_err(|e| format!("prepare settings bulk: {e}"))?;
         let rows = stmt
@@ -2687,6 +3156,8 @@ pub fn library_get_settings(
                     HOME_FOLDER_PATH_KEY,
                     HOST_ADDRESS_KEY,
                     HOST_AUTH_TOKEN_KEY,
+                    HOST_READONLY_TOKEN_KEY,
+                    CLIENT_DEVICE_KEY_KEY,
                 ],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
@@ -2715,6 +3186,8 @@ pub fn library_get_settings(
     let home_folder_path = settings.get(HOME_FOLDER_PATH_KEY).cloned();
     let host_address = settings.get(HOST_ADDRESS_KEY).cloned();
     let host_auth_token = settings.get(HOST_AUTH_TOKEN_KEY).cloned();
+    let host_readonly_token = settings.get(HOST_READONLY_TOKEN_KEY).cloned();
+    let client_device_key = settings.get(CLIENT_DEVICE_KEY_KEY).cloned();
     let cap = crate::library::poster_cache::get_cap_bytes(&conn);
     // Release the DB before touching the share: `is_dir` on an offline
     // NAS waits out the SMB timeout (~20 s), and holding the lock that
@@ -2744,6 +3217,8 @@ pub fn library_get_settings(
         home_folder_exists,
         host_address,
         host_auth_token,
+        host_readonly_token,
+        client_device_key,
     })
 }
 
@@ -3250,6 +3725,84 @@ pub fn library_rotate_auth_token(
     Ok(tok)
 }
 
+/// Host: turn the optional read-only device key on or off. On mints a
+/// key if there isn't one (keeps an existing one); off deletes it so it
+/// stops working immediately. The key lives in the DB only — never in the
+/// home folder. Returns the key now in force (None when off).
+#[tauri::command(async)]
+pub fn library_set_readonly_key_enabled(
+    db: State<'_, LibraryDb>,
+    enabled: bool,
+) -> Result<Option<String>, String> {
+    let conn = db.lock();
+    let key = if enabled {
+        match crate::library::db::get_setting(&conn, HOST_READONLY_TOKEN_KEY)? {
+            Some(k) if !k.is_empty() => Some(k),
+            _ => {
+                let k = mint_auth_token();
+                crate::library::db::set_setting(&conn, HOST_READONLY_TOKEN_KEY, &k)?;
+                Some(k)
+            }
+        }
+    } else {
+        conn.execute(
+            "DELETE FROM library_settings WHERE key = ?1",
+            params![HOST_READONLY_TOKEN_KEY],
+        )
+        .map_err(|e| format!("clear read-only key: {e}"))?;
+        None
+    };
+    drop(conn);
+    host_server::set_readonly_token(key.clone());
+    crate::log!("library:host", "read-only device key → {}", if enabled { "on" } else { "off" });
+    Ok(key)
+}
+
+/// Host: replace the read-only device key with a fresh one. The old key
+/// stops working immediately. Errors when the option is off.
+#[tauri::command(async)]
+pub fn library_regenerate_readonly_key(db: State<'_, LibraryDb>) -> Result<String, String> {
+    let conn = db.lock();
+    if crate::library::db::get_setting(&conn, HOST_READONLY_TOKEN_KEY)?.is_none() {
+        return Err("The read-only device key is off. Turn it on first.".into());
+    }
+    let k = mint_auth_token();
+    crate::library::db::set_setting(&conn, HOST_READONLY_TOKEN_KEY, &k)?;
+    drop(conn);
+    host_server::set_readonly_token(Some(k.clone()));
+    crate::log!("library:host", "read-only device key regenerated");
+    Ok(k)
+}
+
+/// Client: set (or clear with None / empty) a manually entered device
+/// key. When set it overrides the `auth-token` read from the home folder.
+#[tauri::command(async)]
+pub fn library_set_client_device_key(
+    db: State<'_, LibraryDb>,
+    key: Option<String>,
+) -> Result<(), String> {
+    let key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    let conn = db.lock();
+    match key {
+        None => {
+            conn.execute(
+                "DELETE FROM library_settings WHERE key = ?1",
+                params![CLIENT_DEVICE_KEY_KEY],
+            )
+            .map_err(|e| format!("clear device key: {e}"))?;
+            crate::log!("library", "client device key → cleared");
+        }
+        Some(k) => {
+            if k.len() != 64 || !k.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err("A device key is 64 characters, 0-9 and a-f. Copy it from the Host's Settings.".into());
+            }
+            crate::library::db::set_setting(&conn, CLIENT_DEVICE_KEY_KEY, &k.to_ascii_lowercase())?;
+            crate::log!("library", "client device key → set (len={})", k.len());
+        }
+    }
+    Ok(())
+}
+
 /// Status of the local Host HTTP server. UI uses this to show "Host is
 /// running on 192.168.x.y:42171" in Settings. Cheap call — no DB
 /// access, just inspects the supervisor.
@@ -3535,9 +4088,15 @@ pub struct HomeDiscoverySnapshot {
 pub fn library_read_home_discovery(
     db: State<'_, LibraryDb>,
 ) -> Result<Option<HomeDiscoverySnapshot>, String> {
-    let home = {
+    let (home, device_key) = {
         let conn = db.lock();
-        crate::library::db::get_setting(&conn, HOME_FOLDER_PATH_KEY)?
+        (
+            crate::library::db::get_setting(&conn, HOME_FOLDER_PATH_KEY)?,
+            // A manually entered device key (e.g. a read-only key) wins
+            // over the home folder's `auth-token`.
+            crate::library::db::get_setting(&conn, CLIENT_DEVICE_KEY_KEY)?
+                .filter(|k| !k.is_empty()),
+        )
     };
     let Some(home_str) = home else {
         return Ok(None);
@@ -3562,15 +4121,18 @@ pub fn library_read_home_discovery(
             return Ok(None);
         }
     };
-    let token = match std::fs::read_to_string(&token_path) {
-        Ok(s) => s.trim().to_string(),
-        Err(e) => {
-            crate::log!(
-                "library:host",
-                "read_home_discovery: missing/unreadable auth-token: {e}"
-            );
-            return Ok(None);
-        }
+    let token = match device_key {
+        Some(k) => k,
+        None => match std::fs::read_to_string(&token_path) {
+            Ok(s) => s.trim().to_string(),
+            Err(e) => {
+                crate::log!(
+                    "library:host",
+                    "read_home_discovery: missing/unreadable auth-token: {e}"
+                );
+                return Ok(None);
+            }
+        },
     };
     let disc: serde_json::Value =
         serde_json::from_slice(&disc_bytes).map_err(|e| format!("parse discovery: {e}"))?;
@@ -3616,6 +4178,14 @@ pub fn library_sync_push_now(
 ) -> Result<String, String> {
     let p = crate::library::sync::force_push(&db)?;
     Ok(p.to_string_lossy().into_owned())
+}
+
+/// True once this session found the shared library changed by another
+/// device while this PC had unsynced changes (`library-sync-conflict`).
+/// Lets the banner reappear after a window reload. No I/O.
+#[tauri::command]
+pub fn library_sync_conflict() -> bool {
+    crate::library::sync::conflict_notified()
 }
 
 /// Force a pull from the share. Used for recovery when a fresh device
@@ -4074,11 +4644,15 @@ pub fn try_refind_core(
         .ok()
     };
     if let Some((target_file_id, target_path)) = sibling {
-        let conn = db.lock();
-        let _ = conn.execute("DELETE FROM library_files WHERE id = ?1", params![file_id]);
+        // Watch history merges into the sibling (log rows move over,
+        // newer progress wins) before the stale row goes.
+        {
+            let conn = db.lock();
+            crate::library::index::merge_file_row_into(&conn, file_id, target_file_id)?;
+        }
         crate::log!(
             "library",
-            "try_refind: file_id={file_id} MERGED into sibling {target_file_id} at {target_path}"
+            "try_refind: file_id={file_id} MERGED into sibling {target_file_id} at {target_path} (watch history kept)"
         );
         return Ok(RefindResult::MergedInto {
             target_file_id,
@@ -4108,37 +4682,100 @@ pub fn try_refind_core(
         }
         out
     };
-    let mut found_path: Option<String> = None;
-    'roots: for root in watched {
+    // Same name is not enough: curation keys to the fingerprint, never
+    // the path (directive). A candidate must have the row's size AND the
+    // identity's cheap fingerprint (head+tail hash, includes size).
+    let (row_size, identity_fp): (i64, String) = {
+        let conn = db.lock();
+        conn.query_row(
+            "SELECT f.size_bytes, i.cheap_fingerprint
+               FROM library_files f JOIN library_identities i ON i.id = f.identity_id
+              WHERE f.id = ?1",
+            params![file_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| format!("lookup identity for file_id {file_id}: {e}"))?
+    };
+    let mut candidates: Vec<String> = Vec::new();
+    for root in watched {
         let root_pb = std::path::PathBuf::from(&root);
         if !root_pb.is_dir() {
             continue;
         }
-        if let Some(p) = walk_for_basename(&root_pb, &needle, 0, 8) {
-            found_path = Some(p);
-            break 'roots;
+        walk_for_basename(&root_pb, &needle, 0, 8, &mut candidates);
+        if candidates.len() >= MAX_REFIND_CANDIDATES {
+            break;
+        }
+    }
+    let mut found_path: Option<String> = None;
+    for cand in candidates {
+        let size_ok = std::fs::metadata(&cand)
+            .map(|m| m.len() as i64 == row_size)
+            .unwrap_or(false);
+        if !size_ok {
+            continue;
+        }
+        // Already another row's path (UNIQUE) — not ours to take.
+        let taken = {
+            let conn = db.lock();
+            conn.query_row(
+                "SELECT 1 FROM library_files WHERE path = ?1",
+                params![&cand],
+                |_| Ok(()),
+            )
+            .is_ok()
+        };
+        if taken {
+            continue;
+        }
+        match crate::library::fingerprint::cheap_fingerprint(std::path::Path::new(&cand)) {
+            Ok(fp) if fp == identity_fp => {
+                found_path = Some(cand);
+                break;
+            }
+            Ok(_) => crate::log!(
+                "library",
+                "try_refind: file_id={file_id} candidate {cand} has the same name+size but different content — not rebinding"
+            ),
+            Err(e) => crate::log!("library", "try_refind: fingerprint {cand}: {e}"),
         }
     }
     if let Some(new_path) = found_path {
-        let conn = db.lock();
-        let _ = conn.execute(
-            "UPDATE library_files
-                SET path = ?1, is_missing = 0, missing_since = NULL
-              WHERE id = ?2",
-            params![&new_path, file_id],
-        );
-        crate::log!(
-            "library",
-            "try_refind: file_id={file_id} REBOUND to {new_path}"
-        );
-        return Ok(RefindResult::Rebound { new_path });
+        let updated = {
+            let conn = db.lock();
+            conn.execute(
+                "UPDATE library_files
+                    SET path = ?1, is_missing = 0, missing_since = NULL
+                  WHERE id = ?2",
+                params![&new_path, file_id],
+            )
+        };
+        match updated {
+            Ok(n) if n > 0 => {
+                crate::log!(
+                    "library",
+                    "try_refind: file_id={file_id} REBOUND to {new_path} (size + fingerprint match)"
+                );
+                return Ok(RefindResult::Rebound { new_path });
+            }
+            Ok(_) => {}
+            Err(e) => crate::log!(
+                "library",
+                "try_refind: file_id={file_id} rebind to {new_path} FAILED: {e} — left missing"
+            ),
+        }
+        return Ok(RefindResult::StillMissing);
     }
     crate::log!(
         "library",
-        "try_refind: file_id={file_id} STILL MISSING (no sibling, no basename match in any watched folder)"
+        "try_refind: file_id={file_id} STILL MISSING (no sibling, no same-name file with matching size+fingerprint in any watched folder)"
     );
     Ok(RefindResult::StillMissing)
 }
+
+/// Same-name files looked at per refind (each costs a stat, and a
+/// head+tail read when the size matches).
+const MAX_REFIND_CANDIDATES: usize = 16;
 
 /// Recursive walk under `dir` looking for a file whose basename
 /// matches `needle_lower` (case-insensitive). Skips recycle bins the
@@ -4149,12 +4786,13 @@ fn walk_for_basename(
     needle_lower: &str,
     depth: usize,
     max_depth: usize,
-) -> Option<String> {
-    if depth >= max_depth {
-        return None;
+    out: &mut Vec<String>,
+) {
+    if depth >= max_depth || out.len() >= MAX_REFIND_CANDIDATES {
+        return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return None;
+        return;
     };
     let mut subdirs: Vec<std::path::PathBuf> = Vec::new();
     for e in entries.flatten() {
@@ -4172,16 +4810,16 @@ fn walk_for_basename(
         }
         if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
             if name.to_lowercase() == needle_lower {
-                return Some(p.to_string_lossy().to_string());
+                out.push(p.to_string_lossy().to_string());
+                if out.len() >= MAX_REFIND_CANDIDATES {
+                    return;
+                }
             }
         }
     }
     for sub in subdirs {
-        if let Some(hit) = walk_for_basename(&sub, needle_lower, depth + 1, max_depth) {
-            return Some(hit);
-        }
+        walk_for_basename(&sub, needle_lower, depth + 1, max_depth, out);
     }
-    None
 }
 
 /// Wipe TMDb-sourced + curated metadata from a library identity,
@@ -4648,8 +5286,11 @@ pub fn find_probable_pairs_core(
         }
         by_identity.entry(i.id).or_insert((f, i));
     }
-    let entries: Vec<(crate::library::model::LibraryFile, LibraryIdentity)> =
+    let mut entries: Vec<(crate::library::model::LibraryFile, LibraryIdentity)> =
         by_identity.into_values().collect();
+    // Deterministic order (HashMap order used to decide which side of a
+    // pair was "left", i.e. parsed from its filename).
+    entries.sort_by_key(|(_, i)| i.id);
 
     // Pull dismissals so we can skip those pairs. Borrow handling needs
     // an outer Vec<(String, String)> so the prepared statement can drop
@@ -4723,9 +5364,17 @@ pub fn find_probable_pairs_core(
         entries.len(),
         recent_vanished_folders.len()
     );
+    let candidates = probable_pair_candidates(&entries);
     let mut out: Vec<ProbablePair> = Vec::new();
-    for i in 0..entries.len() {
-        for j in (i + 1)..entries.len() {
+    'pairs: for (i, j) in candidates {
+        {
+            if out.len() >= PROBABLE_PAIR_CAP {
+                crate::log!(
+                    "library",
+                    "find_probable_pairs: capped at {PROBABLE_PAIR_CAP} pair(s) — resolve some and re-run"
+                );
+                break 'pairs;
+            }
             let (left_file, left_id) = &entries[i];
             let (right_file, right_id) = &entries[j];
             // Skip dismissed pairs (canonical order: lower fingerprint first).
@@ -4792,6 +5441,61 @@ pub fn find_probable_pairs_core(
         started.elapsed()
     );
     Ok(out)
+}
+
+/// Max ProbablePairs returned per run (the review dialog can't use more).
+const PROBABLE_PAIR_CAP: usize = 500;
+
+/// Index pairs `(i, j)`, `i < j`, that CAN score Probable in
+/// `score_identity_pair(entries[i] as new, entries[j] as existing)`.
+/// Exact pre-filter (same results as scoring every pair): Probable needs
+/// either equal TMDb ids, or `titles_match(filename title of i, stored
+/// title of j)` — which requires at least one shared title token. So we
+/// tokenize each side ONCE and only pair entries that share a token
+/// (inverted index) or a TMDb id. Sorted for deterministic output.
+fn probable_pair_candidates(
+    entries: &[(crate::library::model::LibraryFile, LibraryIdentity)],
+) -> Vec<(usize, usize)> {
+    use crate::library::reconcile::title_tokens;
+    let left_tokens: Vec<Vec<String>> = entries
+        .iter()
+        .map(|(f, _)| {
+            title_tokens(&crate::library::metadata::parse_filename(std::path::Path::new(&f.path)).title)
+        })
+        .collect();
+    let mut by_token: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut by_tmdb: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (j, (_, ident)) in entries.iter().enumerate() {
+        let mut toks = title_tokens(ident.movie_title.as_deref().unwrap_or(""));
+        toks.sort();
+        toks.dedup();
+        for t in toks {
+            by_token.entry(t).or_default().push(j);
+        }
+        if let Some(t) = ident.tmdb_id {
+            by_tmdb.entry(t).or_default().push(j);
+        }
+    }
+    let mut set: std::collections::BTreeSet<(usize, usize)> = std::collections::BTreeSet::new();
+    for (i, toks) in left_tokens.iter().enumerate() {
+        for t in toks {
+            if let Some(js) = by_token.get(t) {
+                for &j in js {
+                    if j > i {
+                        set.insert((i, j));
+                    }
+                }
+            }
+        }
+    }
+    for js in by_tmdb.values() {
+        for (a, &i) in js.iter().enumerate() {
+            for &j in &js[a + 1..] {
+                set.insert((i.min(j), i.max(j)));
+            }
+        }
+    }
+    set.into_iter().collect()
 }
 
 /// Helper: load a LibraryRow by file_id. Used by reconciliation pair
@@ -5281,28 +5985,13 @@ pub fn library_find_possible_duplicates(
             (*id, fuzzy_title_key(title), i.movie_year, i.is_3d, i.is_extended)
         })
         .collect();
-    const SCORE_THRESHOLD: f64 = 0.85;
+    let index_pairs = fuzzy_dup_pairs(&candidates);
     const HARD_PAIR_CAP: usize = 5000;
     let mut pairs: Vec<FuzzyDupPair> = Vec::new();
-    'outer: for i in 0..candidates.len() {
-        for j in (i + 1)..candidates.len() {
+    'outer: for (i, j, score) in index_pairs {
+        {
             let a = &candidates[i];
             let b = &candidates[j];
-            if a.1.is_empty() || b.1.is_empty() {
-                continue;
-            }
-            if a.3 != b.3 || a.4 != b.4 {
-                continue;
-            }
-            if let (Some(ya), Some(yb)) = (a.2, b.2) {
-                if (ya - yb).abs() > 1 {
-                    continue;
-                }
-            }
-            let score = similarity(&a.1, &b.1);
-            if score < SCORE_THRESHOLD {
-                continue;
-            }
             let Some(row_a) = build_row(&db, by_identity[&a.0].0.id)? else { continue };
             let Some(row_b) = build_row(&db, by_identity[&b.0].0.id)? else { continue };
             pairs.push(FuzzyDupPair {
@@ -5319,23 +6008,111 @@ pub fn library_find_possible_duplicates(
     Ok(pairs)
 }
 
-/// Rename a file ON DISK and update the library row. Used by the
-/// fuzzy-duplicate review modal's inline-rename action: the user spots
-/// a mis-named copy, types a clean name, hits OK — we rename the file
-/// in place (same directory, new basename) and update the DB.
-#[tauri::command(async)]
-pub fn library_rename_file(
-    db: State<'_, LibraryDb>,
-    file_id: i64,
-    new_basename: String,
-) -> Result<String, String> {
-    let trimmed = new_basename.trim();
-    if trimmed.is_empty() {
+const FUZZY_SCORE_THRESHOLD: f64 = 0.85;
+
+/// Candidate pairs `(i, j, similarity)` for the fuzzy duplicate finder:
+/// non-empty keys, same 3D / extended flags, years within ±1 (or either
+/// unknown), similarity ≥ 0.85. Same result set as comparing every pair,
+/// but sorted by key length so each entry is only compared with keys
+/// whose length makes 0.85 reachable (Levenshtein distance ≥ length
+/// difference), which turns the O(N²) Levenshtein sweep into a narrow
+/// band. Pairs come back ordered by (identity id, identity id).
+fn fuzzy_dup_pairs(candidates: &[(i64, String, Option<i64>, bool, bool)]) -> Vec<(usize, usize, f64)> {
+    // (capped char length as `similarity` sees it, index)
+    let mut order: Vec<(usize, usize)> = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !c.1.is_empty())
+        .map(|(k, c)| (c.1.chars().take(60).count(), k))
+        .collect();
+    order.sort_by_key(|&(len, k)| (len, candidates[k].0));
+    let mut out: Vec<(usize, usize, f64)> = Vec::new();
+    for x in 0..order.len() {
+        let (m, ia) = order[x];
+        for &(n, ib) in &order[x + 1..] {
+            // n ≥ m. Upper bound on similarity: 1 - (n - m) / n — it only
+            // falls as n grows, so stop at the first miss.
+            if n > 0 && 1.0 - ((n - m) as f64 / n as f64) < FUZZY_SCORE_THRESHOLD {
+                break;
+            }
+            let a = &candidates[ia];
+            let b = &candidates[ib];
+            if a.3 != b.3 || a.4 != b.4 {
+                continue;
+            }
+            if let (Some(ya), Some(yb)) = (a.2, b.2) {
+                if (ya - yb).abs() > 1 {
+                    continue;
+                }
+            }
+            let score = similarity(&a.1, &b.1);
+            if score < FUZZY_SCORE_THRESHOLD {
+                continue;
+            }
+            // Keep the lower identity id on the left.
+            let (l, r) = if a.0 <= b.0 { (ia, ib) } else { (ib, ia) };
+            out.push((l, r, score));
+        }
+    }
+    out.sort_by_key(|&(l, r, _)| (candidates[l].0, candidates[r].0));
+    out
+}
+
+/// Validate a user-supplied new file name for `rename_file` (local
+/// command and the LAN Host's `rename_file` both call this). Returns the
+/// trimmed name. Rejects anything that could leave the file's directory
+/// or that Windows can't store: path separators, `..`, drive colons,
+/// `<>:"|?*`, control chars, trailing dot, empty names.
+pub fn validate_new_basename(raw: &str) -> Result<&str, String> {
+    let name = raw.trim();
+    if name.is_empty() {
         return Err("New name can't be empty.".into());
     }
-    if trimmed.contains('\\') || trimmed.contains('/') {
+    if name.contains('\\') || name.contains('/') {
         return Err("New name can't contain path separators.".into());
     }
+    if name == "." || name.contains("..") {
+        return Err("New name can't contain \"..\".".into());
+    }
+    if let Some(c) = name
+        .chars()
+        .find(|c| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    {
+        return Err(format!("New name can't contain {c:?}."));
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return Err("New name can't end with a dot or space.".into());
+    }
+    if is_windows_reserved_name(name) {
+        return Err(format!("\"{name}\" is a reserved Windows device name."));
+    }
+    Ok(name)
+}
+
+/// CON, PRN, AUX, NUL, COM1-9, LPT1-9 — reserved by Windows with or
+/// without an extension (`nul.mp4` is still the NUL device).
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
+    match stem.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" => true,
+        s if s.len() == 4 && (s.starts_with("COM") || s.starts_with("LPT")) => {
+            matches!(s.as_bytes()[3], b'1'..=b'9')
+        }
+        _ => false,
+    }
+}
+
+/// Rename a library file on disk (same directory) and update its row.
+/// `new_basename` is the WHOLE new file name, extension included. Shared
+/// by the local `library_rename_file` command and the LAN Host's
+/// `rename_file` so both behave identically: same validation, same
+/// "target already exists" refusal. Returns the new path.
+pub fn rename_file_core(
+    db: &LibraryDb,
+    file_id: i64,
+    new_basename: &str,
+) -> Result<String, String> {
+    let trimmed = validate_new_basename(new_basename)?;
     let conn = db.lock();
     let old_path: String = conn
         .query_row(
@@ -5369,6 +6146,44 @@ pub fn library_rename_file(
     .map_err(|e| format!("update path: {e}"))?;
     crate::log!("library", "rename_file: {old_path} → {new_path_str}");
     Ok(new_path_str)
+}
+
+#[cfg(test)]
+mod validate_new_basename_tests {
+    use super::validate_new_basename;
+
+    #[test]
+    fn rejects_reserved_device_names() {
+        for n in [
+            "CON", "con", "PRN", "aux", "NUL", "nul.mp4", "COM1", "com9.mkv",
+            "LPT1", "lpt5.txt", "Con.tar.gz",
+        ] {
+            assert!(validate_new_basename(n).is_err(), "should reject {n}");
+        }
+    }
+
+    #[test]
+    fn accepts_similar_ordinary_names() {
+        for n in [
+            "Console.mp4", "CONTACT.mkv", "COM0.mp4", "COM10.mp4", "LPT.mp4",
+            "Aux Movie.mp4", "nullify.mp4", "Movie (2020).mkv",
+        ] {
+            assert!(validate_new_basename(n).is_ok(), "should accept {n}");
+        }
+    }
+}
+
+/// Rename a file ON DISK and update the library row. Used by the
+/// fuzzy-duplicate review modal's inline-rename action: the user spots
+/// a mis-named copy, types a clean name, hits OK — we rename the file
+/// in place (same directory, new basename) and update the DB.
+#[tauri::command(async)]
+pub fn library_rename_file(
+    db: State<'_, LibraryDb>,
+    file_id: i64,
+    new_basename: String,
+) -> Result<String, String> {
+    rename_file_core(&db, file_id, &new_basename)
 }
 
 /// One image result from a Google Custom Search image query.
@@ -6511,8 +7326,9 @@ pub fn library_analytics(
     tag: Option<String>,
     start_unix: Option<i64>,
     end_unix: Option<i64>,
+    family_view_on: Option<bool>,
 ) -> Result<AnalyticsSnapshot, String> {
-    analytics_core(&db, days, tag, start_unix, end_unix)
+    analytics_core(&db, days, tag, start_unix, end_unix, family_view_on.unwrap_or(false))
 }
 
 pub fn analytics_core(
@@ -6521,8 +7337,12 @@ pub fn analytics_core(
     tag: Option<String>,
     start_unix: Option<i64>,
     end_unix: Option<i64>,
+    family_view_on: bool,
 ) -> Result<AnalyticsSnapshot, String> {
     let now = now_unix();
+    // Family View: leave non-family-friendly titles out of every widget
+    // (directive: "All tools should respect this").
+    let nff: i64 = if family_view_on { 1 } else { 0 };
     // Resolve the window. Custom dates beat the days parameter. We
     // accept either bound being None: missing-start defaults to N
     // days back from end, missing-end defaults to now.
@@ -6558,13 +7378,18 @@ pub fn analytics_core(
                   JOIN library_tags lt ON lt.identity_id = lf.identity_id
                   WHERE LOWER(lt.tag) = LOWER(?2)
               ))
+              AND (?4 = 0 OR file_id NOT IN (
+                  SELECT lf.id FROM library_files lf
+                  JOIN library_identities li ON li.id = lf.identity_id
+                  WHERE li.non_family_friendly != 0
+              ))
             GROUP BY day
             ORDER BY day ASC
             "#,
         )
         .map_err(|e| format!("prepare daily: {e}"))?;
     let daily_rows = daily_stmt
-        .query_map(params![cutoff, tag.as_deref(), end_at], |r| {
+        .query_map(params![cutoff, tag.as_deref(), end_at, nff], |r| {
             Ok(AnalyticsDailyBucket {
                 day: r.get(0)?,
                 opens: r.get(1).unwrap_or_default(),
@@ -6593,10 +7418,15 @@ pub fn analytics_core(
                       JOIN library_tags lt ON lt.identity_id = lf.identity_id
                       WHERE LOWER(lt.tag) = LOWER(?2)
                   ))
+                  AND (?4 = 0 OR file_id NOT IN (
+                      SELECT lf.id FROM library_files lf
+                      JOIN library_identities li ON li.id = lf.identity_id
+                      WHERE li.non_family_friendly != 0
+                  ))
                 "#,
             )
             .map_err(|e| format!("prepare distinct: {e}"))?;
-        stmt.query_row(params![cutoff, tag.as_deref(), end_at], |r| {
+        stmt.query_row(params![cutoff, tag.as_deref(), end_at, nff], |r| {
             r.get::<_, i64>(0)
         })
         .unwrap_or_default()
@@ -6618,6 +7448,7 @@ pub fn analytics_core(
                   JOIN library_tags lt ON lt.identity_id = lf2.identity_id
                   WHERE LOWER(lt.tag) = LOWER(?2)
               ))
+              AND (?4 = 0 OR li.non_family_friendly = 0)
             GROUP BY li.id
             ORDER BY (opens + watched_ms / 60000) DESC
             LIMIT 10
@@ -6625,7 +7456,7 @@ pub fn analytics_core(
         )
         .map_err(|e| format!("prepare top: {e}"))?;
     let top_movies: Vec<AnalyticsTopRow> = top_stmt
-        .query_map(params![cutoff, tag.as_deref(), end_at], |r| {
+        .query_map(params![cutoff, tag.as_deref(), end_at, nff], |r| {
             Ok(AnalyticsTopRow {
                 identity_id: r.get(0)?,
                 movie_title: r.get(1).ok(),
@@ -6646,8 +7477,10 @@ pub fn analytics_core(
             FROM library_watch_log lwl
             JOIN library_files lf ON lf.id = lwl.file_id
             JOIN library_tags lt ON lt.identity_id = lf.identity_id
+            JOIN library_identities li ON li.id = lf.identity_id
             WHERE lwl.started_at >= ?1
               AND lwl.started_at <= ?2
+              AND (?3 = 0 OR li.non_family_friendly = 0)
             GROUP BY lt.tag
             ORDER BY opens DESC
             LIMIT 20
@@ -6655,7 +7488,7 @@ pub fn analytics_core(
         )
         .map_err(|e| format!("prepare tag: {e}"))?;
     let by_tag: Vec<AnalyticsTagSlice> = tag_stmt
-        .query_map(params![cutoff, end_at], |r| {
+        .query_map(params![cutoff, end_at, nff], |r| {
             Ok(AnalyticsTagSlice {
                 tag: r.get(0)?,
                 opens: r.get(1).unwrap_or_default(),
@@ -6666,7 +7499,7 @@ pub fn analytics_core(
         .filter_map(|r| r.ok())
         .collect();
 
-    let series_progress = compute_series_progress(&conn, cutoff, end_at).unwrap_or_default();
+    let series_progress = compute_series_progress(&conn, cutoff, end_at, family_view_on).unwrap_or_default();
 
     Ok(AnalyticsSnapshot {
         daily,
@@ -6688,7 +7521,9 @@ fn compute_series_progress(
     conn: &rusqlite::Connection,
     cutoff: i64,
     end_at: i64,
+    family_view_on: bool,
 ) -> Result<Vec<AnalyticsSeriesProgress>, String> {
+    let nff: i64 = if family_view_on { 1 } else { 0 };
     // First: which series have ANY opened event in the window, and
     // what was the most recent watch time?
     let mut series_stmt = conn
@@ -6700,16 +7535,18 @@ fn compute_series_progress(
             JOIN library_series_items lsi ON lsi.series_id = s.id
             JOIN library_files lf ON lf.identity_id = lsi.identity_id
             JOIN library_watch_log lwl ON lwl.file_id = lf.id
+            JOIN library_identities li ON li.id = lf.identity_id
             WHERE lwl.event_type = 'opened'
               AND lwl.started_at >= ?1
               AND lwl.started_at <= ?2
+              AND (?3 = 0 OR (s.non_family_friendly = 0 AND li.non_family_friendly = 0))
             GROUP BY s.id
             ORDER BY last_watched_at DESC
             "#,
         )
         .map_err(|e| format!("prepare series_progress: {e}"))?;
     let series_rows: Vec<(i64, String, bool, Option<i64>)> = series_stmt
-        .query_map(params![cutoff, end_at], |r| {
+        .query_map(params![cutoff, end_at, nff], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -6888,7 +7725,7 @@ fn row_from(r: &rusqlite::Row<'_>) -> (LibraryFile, LibraryIdentity) {
         imdb_id: r.get(26).ok(),
         imdb_rating: r.get(27).ok(),
         poster_url: r.get(28).ok(),
-        poster_local_path: r.get(29).ok(),
+        poster_local_path: crate::library::poster_cache::resolve_for_device(r.get(29).ok()),
         custom_thumbnail_path: r.get(30).ok(),
         notes: r.get(31).ok(),
         family_rating: r.get(32).ok(),
@@ -6989,4 +7826,176 @@ fn regex_lite_capture(s: &str, _pat: &str) -> Option<(u32, u32)> {
         i += 1;
     }
     None
+}
+
+#[cfg(test)]
+mod duplicate_finder_tests {
+    use super::*;
+    use crate::library::model::LibraryFile;
+
+    fn ident(id: i64, title: &str, year: Option<i64>, dur: i64, tmdb: Option<i64>, is_3d: bool) -> LibraryIdentity {
+        LibraryIdentity {
+            id,
+            cheap_fingerprint: format!("fp{id}"),
+            strong_fingerprint: None,
+            duration_ms: dur,
+            tmdb_id: tmdb,
+            movie_title: Some(title.to_string()),
+            movie_year: year,
+            movie_director: None,
+            movie_plot: None,
+            movie_stars: Vec::new(),
+            genres: Vec::new(),
+            mpaa_rating: None,
+            imdb_id: None,
+            imdb_rating: None,
+            poster_url: None,
+            poster_local_path: None,
+            custom_thumbnail_path: None,
+            notes: None,
+            family_rating: None,
+            non_family_friendly: false,
+            priority_for_profile: false,
+            no_profile_necessary: false,
+            is_3d,
+            is_extended: false,
+            is_documentary: false,
+            is_background: false,
+            manual_title: false,
+            manual_year: false,
+            manual_thumbnail: false,
+            manual_director: false,
+            manual_plot: false,
+            first_seen_at: 0,
+            last_updated_at: 0,
+            maps_filtered_tier: None,
+            maps_filtered_summary: None,
+            maps_unfiltered_tier: None,
+            maps_unfiltered_summary: None,
+        }
+    }
+
+    fn file(id: i64, path: &str) -> LibraryFile {
+        LibraryFile {
+            id,
+            path: path.to_string(),
+            watched_folder_id: 1,
+            identity_id: id,
+            size_bytes: 0,
+            modified_unix: 0,
+            resolution: Some(if id % 2 == 0 { "1080p" } else { "720p" }.into()),
+            codec: None,
+            is_missing: false,
+            watch_progress_ms: 0,
+            last_watched_at: None,
+            watched: false,
+            added_at: 0,
+            drift_warning: false,
+            has_free_sibling: None,
+            has_subtitle: None,
+            profile_complete: false,
+        }
+    }
+
+    fn fixture() -> Vec<(LibraryFile, LibraryIdentity)> {
+        let rows: &[(&str, &str, Option<i64>, i64, Option<i64>, bool)] = &[
+            (r"\\NAS\M\Alien (1979).mkv", "Alien", Some(1979), 7_020_000, Some(348), false),
+            (r"\\NAS\M\Alien.1979.Directors.Cut.mkv", "Alien", Some(1979), 6_960_000, None, false),
+            (r"\\NAS\M\Aliens (1986).mkv", "Aliens", Some(1986), 8_220_000, Some(679), false),
+            (r"\\NAS\M\Mary Poppins 1964.mp4", "Mary Poppins", Some(1964), 8_340_000, None, false),
+            (r"\\NAS\M\Mary Poppins Returns 2018.mp4", "Mary Poppins Returns", Some(2018), 7_800_000, None, false),
+            (r"\\NAS\M\Mary.Poppins.1964.720p.mkv", "Mary Poppins", Some(1964), 8_320_000, None, false),
+            (r"\\NAS\M\The Stand 1994.mkv", "The Stand", Some(1994), 0, None, false),
+            (r"\\NAS\M\The Stand 2020.mkv", "The Stand", Some(2020), 0, None, false),
+            (r"\\NAS\M\Frozen 3D 2013.mkv", "Frozen", Some(2013), 6_120_000, None, true),
+            (r"\\NAS\M\Frozen 2013.mkv", "Frozen", Some(2013), 6_120_000, None, false),
+            (r"\\NAS\M\Frozen (2013) 1080p.mkv", "Frozen", Some(2013), 6_130_000, None, false),
+            (r"\\NAS\M\Home Video.mp4", "Home Video", None, 0, None, false),
+            (r"\\NAS\M\Home Video 2.mp4", "Home Video 2", None, 0, None, false),
+            (r"\\NAS\M\Something Else.mkv", "Totally Different", None, 0, Some(348), false),
+            (r"\\NAS\M\1917.mkv", "1917", None, 7_140_000, None, false),
+            (r"\\NAS\M\1917 (2019).mkv", "1917", Some(2019), 7_150_000, None, false),
+        ];
+        rows.iter()
+            .enumerate()
+            .map(|(k, (p, t, y, d, tm, three))| {
+                let id = k as i64 + 1;
+                (file(id, p), ident(id, t, *y, *d, *tm, *three))
+            })
+            .collect()
+    }
+
+    fn probable(entries: &[(LibraryFile, LibraryIdentity)], i: usize, j: usize) -> bool {
+        let (lf, li) = &entries[i];
+        let (rf, ri) = &entries[j];
+        crate::library::reconcile::score_identity_pair(
+            li,
+            std::path::Path::new(&lf.path),
+            lf.resolution.as_deref(),
+            lf.codec.as_deref(),
+            ri,
+            Some(std::path::Path::new(&rf.path)),
+            rf.resolution.as_deref(),
+            rf.codec.as_deref(),
+            false,
+        )
+        .band
+            == crate::library::reconcile::MatchBand::Probable
+    }
+
+    #[test]
+    fn probable_pairs_prefilter_matches_full_scan() {
+        let entries = fixture();
+        let mut old: Vec<(usize, usize)> = Vec::new();
+        for i in 0..entries.len() {
+            for j in (i + 1)..entries.len() {
+                if probable(&entries, i, j) {
+                    old.push((i, j));
+                }
+            }
+        }
+        let new: Vec<(usize, usize)> = probable_pair_candidates(&entries)
+            .into_iter()
+            .filter(|&(i, j)| probable(&entries, i, j))
+            .collect();
+        assert!(!old.is_empty(), "fixture should produce some probable pairs");
+        assert_eq!(old, new);
+    }
+
+    #[test]
+    fn fuzzy_prefilter_matches_full_scan() {
+        let entries = fixture();
+        let cands: Vec<(i64, String, Option<i64>, bool, bool)> = entries
+            .iter()
+            .map(|(_, i)| {
+                (i.id, fuzzy_title_key(i.movie_title.as_deref().unwrap_or("")), i.movie_year, i.is_3d, i.is_extended)
+            })
+            .collect();
+        let mut old: Vec<(i64, i64, u32)> = Vec::new();
+        for i in 0..cands.len() {
+            for j in (i + 1)..cands.len() {
+                let (a, b) = (&cands[i], &cands[j]);
+                if a.1.is_empty() || b.1.is_empty() || a.3 != b.3 || a.4 != b.4 {
+                    continue;
+                }
+                if let (Some(ya), Some(yb)) = (a.2, b.2) {
+                    if (ya - yb).abs() > 1 {
+                        continue;
+                    }
+                }
+                let s = similarity(&a.1, &b.1);
+                if s >= 0.85 {
+                    old.push((a.0.min(b.0), a.0.max(b.0), (s * 100.0).round() as u32));
+                }
+            }
+        }
+        old.sort();
+        let mut new: Vec<(i64, i64, u32)> = fuzzy_dup_pairs(&cands)
+            .into_iter()
+            .map(|(l, r, s)| (cands[l].0, cands[r].0, (s * 100.0).round() as u32))
+            .collect();
+        new.sort();
+        assert!(!old.is_empty());
+        assert_eq!(old, new);
+    }
 }

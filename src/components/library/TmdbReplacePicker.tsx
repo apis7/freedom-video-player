@@ -29,11 +29,30 @@ export function TmdbReplacePicker({ identityId, initialQuery, onResolved }: Prop
   const [results, setResults] = useState<TmdbSearchResult[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // Applying a pick: blocks backdrop / Esc / Cancel so the write can't
+  // be abandoned half-way.
+  const [applying, setApplying] = useState(false);
+  // Only the newest search may write results (an older, slower TMDb
+  // response must not overwrite a newer one).
+  const searchSeq = useRef(0);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
     inc();
     return () => dec();
   }, [inc, dec]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const close = () => {
+    if (applying) return;
+    onResolved();
+  };
 
   // Debounced auto-search: fire ~600ms after the user stops typing.
   // Cancels prior pending searches so we don't flood TMDb if the user
@@ -69,39 +88,47 @@ export function TmdbReplacePicker({ identityId, initialQuery, onResolved }: Prop
 
   const runSearch = async (q: string) => {
     lastSearchedQuery.current = q;
+    const seq = ++searchSeq.current;
     if (!q.trim()) {
       setResults([]);
+      setBusy(false);
       return;
     }
     setBusy(true);
     setErr(null);
     try {
-      setResults(await tmdbIpc.searchPicker(q));
+      const found = await tmdbIpc.searchPicker(q);
+      if (!mountedRef.current || seq !== searchSeq.current) return;
+      setResults(found);
     } catch (e) {
+      if (!mountedRef.current || seq !== searchSeq.current) return;
       setErr(`${e}`);
       setResults([]);
     } finally {
-      setBusy(false);
+      if (mountedRef.current && seq === searchSeq.current) setBusy(false);
     }
   };
 
   const apply = async (r: TmdbSearchResult) => {
-    setBusy(true);
+    if (applying) return;
+    setApplying(true);
     try {
       await libraryIpc.applyTmdbId(identityId, r.tmdb_id);
+      if (!mountedRef.current) return;
       showToast(`Metadata replaced with "${r.title}"`, "info", 3000);
+      setApplying(false);
       onResolved();
     } catch (e) {
+      if (!mountedRef.current) return;
       showToast(`Apply failed: ${e}`, "error");
-    } finally {
-      setBusy(false);
+      setApplying(false);
     }
   };
 
   return (
     <div
       className="fixed inset-0 bg-black/70 z-[70] flex items-center justify-center"
-      onClick={onResolved}
+      onClick={close}
     >
       <div
         className="bg-fvp-surface border border-fvp-border rounded-lg shadow-2xl flex flex-col max-w-[640px] w-full max-h-[80vh]"
@@ -148,7 +175,7 @@ export function TmdbReplacePicker({ identityId, initialQuery, onResolved }: Prop
                   void runSearch(query);
                 } else if (e.key === "Escape") {
                   e.preventDefault();
-                  onResolved();
+                  close();
                 }
               }}
               placeholder="Title, Title 2012, or paste a TMDb / IMDb link…"
@@ -177,20 +204,28 @@ export function TmdbReplacePicker({ identityId, initialQuery, onResolved }: Prop
             <button
               key={r.tmdb_id}
               onClick={() => void apply(r)}
-              disabled={busy}
+              disabled={busy || applying}
               className="w-full flex gap-3 p-2 rounded hover:bg-fvp-surface2/60 text-left disabled:opacity-50"
             >
-              <img
-                src={r.poster_url ?? ""}
-                alt=""
-                width={56}
-                height={84}
-                className="object-cover bg-fvp-bg rounded shrink-0"
-                style={{ width: 56, height: 84 }}
-                onError={(e) => {
-                  (e.target as HTMLImageElement).style.visibility = "hidden";
-                }}
-              />
+              {r.poster_url ? (
+                <img
+                  src={r.poster_url}
+                  alt=""
+                  width={56}
+                  height={84}
+                  className="object-cover bg-fvp-bg rounded shrink-0"
+                  style={{ width: 56, height: 84 }}
+                  onError={(e) => {
+                    (e.target as HTMLImageElement).style.visibility = "hidden";
+                  }}
+                />
+              ) : (
+                <div
+                  className="bg-fvp-bg rounded shrink-0"
+                  style={{ width: 56, height: 84 }}
+                  aria-hidden="true"
+                />
+              )}
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-semibold text-fvp-text">
                   {r.title}
@@ -216,11 +251,11 @@ export function TmdbReplacePicker({ identityId, initialQuery, onResolved }: Prop
 
         <footer className="px-5 py-2 border-t border-fvp-border text-xs flex justify-end">
           <button
-            onClick={onResolved}
-            disabled={busy}
-            className="px-3 py-1 text-fvp-text hover:bg-fvp-surface2 rounded"
+            onClick={close}
+            disabled={applying}
+            className="px-3 py-1 text-fvp-text hover:bg-fvp-surface2 rounded disabled:opacity-50"
           >
-            Cancel
+            {applying ? "Applying…" : "Cancel"}
           </button>
         </footer>
       </div>

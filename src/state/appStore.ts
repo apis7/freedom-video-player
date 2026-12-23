@@ -1,13 +1,13 @@
 import { create } from "zustand";
-import type { AppActions, AppState } from "./types";
+import type { AppActions, AppState, HistorySnapshot } from "./types";
 import type { FreeFile, Snip } from "../ipc/types";
 import { flagsFromDto } from "../ipc/types";
 import { DEFAULT_CATEGORIES } from "./categories";
 
-const MAX_LANES = 10;
-
 /** Find the lowest lane index where no existing snip on that lane overlaps the
- *  given time range. Used at snip-creation time so lanes are stable. */
+ *  given time range. Used at snip-creation time so lanes are stable. When
+ *  every existing lane is taken the lane count grows (the snip layer sizes
+ *  itself to the highest lane), so snips never stack on top of each other. */
 function findLowestFreeLane(
   snips: Snip[],
   snipLanes: Record<string, number>,
@@ -22,10 +22,78 @@ function findLowestFreeLane(
     const lane = snipLanes[s.id] ?? 0;
     occupied.add(lane);
   }
-  for (let i = 0; i < MAX_LANES; i++) {
-    if (!occupied.has(i)) return i;
+  let i = 0;
+  while (occupied.has(i)) i++;
+  return i;
+}
+
+/** Undo snapshot of the current editable state. */
+function historySnapshot(s: AppState): HistorySnapshot {
+  return {
+    snips: s.snips,
+    markers: s.markers,
+    flags: s.flags,
+    snipLanes: s.snipLanes,
+    workStopMs: s.workStopMs,
+    groups: s.groups,
+    customCategories: s.customCategories,
+  };
+}
+
+/** `past` with the current state pushed (capped at 100), for actions that
+ *  record their own undo step inside the same `set`. */
+function pushPast(s: AppState): Pick<AppState, "past" | "future"> {
+  return { past: [...s.past, historySnapshot(s)].slice(-100), future: [] };
+}
+
+/** Selection / active edge cleaned against a snip list: drops ids that no
+ *  longer exist; the primary stays if still present, else becomes the last
+ *  remaining selected id (or null); the active edge clears if its snip is
+ *  gone. Keeps selectedSnipId and selectedSnipIds in step. */
+function cleanSelection(
+  snips: Snip[],
+  s: Pick<AppState, "selectedSnipId" | "selectedSnipIds" | "activeSnipEdge">,
+): Pick<AppState, "selectedSnipId" | "selectedSnipIds" | "activeSnipEdge"> {
+  const ids = new Set(snips.map((sn) => sn.id));
+  const selectedSnipIds = s.selectedSnipIds.filter((id) => ids.has(id));
+  let selectedSnipId = s.selectedSnipId && ids.has(s.selectedSnipId) ? s.selectedSnipId : null;
+  if (selectedSnipId && !selectedSnipIds.includes(selectedSnipId)) selectedSnipIds.push(selectedSnipId);
+  if (!selectedSnipId) selectedSnipId = selectedSnipIds[selectedSnipIds.length - 1] ?? null;
+  const activeSnipEdge = s.activeSnipEdge && ids.has(s.activeSnipEdge.snipId) ? s.activeSnipEdge : null;
+  return { selectedSnipId, selectedSnipIds, activeSnipEdge };
+}
+
+/** Merge (union) helper for undo of groups / custom categories. */
+function mergeGroups(
+  restored: AppState["groups"] | undefined,
+  current: AppState["groups"],
+): AppState["groups"] {
+  if (!restored) return current;
+  // Re-add groups the undone step deleted; keep current names (renames
+  // don't record history, so an unrelated undo mustn't revert them).
+  const cur = new Map(current.map((g) => [g.id, g]));
+  const out = restored.map((g) => cur.get(g.id) ?? g);
+  for (const g of current) if (!restored.some((r) => r.id === g.id)) out.push(g);
+  return out.length === current.length && out.every((g, i) => g === current[i]) ? current : out;
+}
+function mergeCategories(restored: string[] | undefined, current: string[]): string[] {
+  if (!restored) return current;
+  const out = [...restored];
+  for (const c of current) if (!out.includes(c)) out.push(c);
+  return out.length === current.length && out.every((c, i) => c === current[i]) ? current : out;
+}
+
+/** Clamp a [start, end] range into [0, durationMs] keeping its length where
+ *  possible. durationMs <= 0 (unknown) only clamps at 0. */
+function clampRange(start: number, end: number, durationMs: number): [number, number] {
+  const len = Math.max(0, end - start);
+  let a = Math.max(0, Math.round(start));
+  let b = a + len;
+  if (durationMs > 0 && b > durationMs) {
+    b = Math.round(durationMs);
+    a = Math.max(0, b - len);
   }
-  return 0; // overflow
+  return [a, Math.round(b)];
 }
 
 /** Lanes for a whole snip list. Keeps each saved lane that is still
@@ -281,11 +349,10 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
       for (const [snipId, lane] of Object.entries(rest)) {
         compacted[snipId] = remap.get(lane) ?? 0;
       }
-      const remainingIds = s.selectedSnipIds.filter((x) => x !== id);
+      const snips = s.snips.filter((sn) => sn.id !== id);
       return {
-        snips: s.snips.filter((sn) => sn.id !== id),
-        selectedSnipId: s.selectedSnipId === id ? null : s.selectedSnipId,
-        selectedSnipIds: remainingIds,
+        snips,
+        ...cleanSelection(snips, s),
         snipLanes: compacted,
       };
     }),
@@ -306,8 +373,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
       }
       return {
         snips: remaining,
-        selectedSnipId: s.selectedSnipId && idSet.has(s.selectedSnipId) ? null : s.selectedSnipId,
-        selectedSnipIds: s.selectedSnipIds.filter((x) => !idSet.has(x)),
+        ...cleanSelection(remaining, s),
         snipLanes: compacted,
       };
     }),
@@ -446,12 +512,16 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
       // Clone each source snip with a tiny stagger (so the playhead+duplicate
       // doesn't sit perfectly on top of the original).
       const STAGGER_MS = offsetMs ?? 500;
+      const durationMs = s.duration * 1000;
       sourceSnips.forEach((src) => {
+        // Clones stay inside the media (a clone of a snip at the very end
+        // slides back rather than running past the duration).
+        const [cs, ce] = clampRange(src.start_ms + STAGGER_MS, src.end_ms + STAGGER_MS, durationMs);
         const clone: Snip = {
           ...src,
           id: crypto.randomUUID(),
-          start_ms: src.start_ms + STAGGER_MS,
-          end_ms: src.end_ms + STAGGER_MS,
+          start_ms: cs,
+          end_ms: ce,
         };
         newIds.push(clone.id);
         lastId = clone.id;
@@ -485,8 +555,19 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
       if (!trimmed || s.customCategories.includes(trimmed)) return s;
       return { customCategories: [...s.customCategories, trimmed] };
     }),
+  // Also strips the category from every snip (otherwise it would linger on
+  // them with no chip to untick). Callers commit history first → undoable.
   removeCustomCategory: (name) =>
-    set((s) => ({ customCategories: s.customCategories.filter((c) => c !== name) })),
+    set((s) => ({
+      customCategories: s.customCategories.filter((c) => c !== name),
+      snips: s.snips.some((sn) => sn.categories.includes(name))
+        ? s.snips.map((sn) =>
+            sn.categories.includes(name)
+              ? { ...sn, categories: sn.categories.filter((c) => c !== name) }
+              : sn,
+          )
+        : s.snips,
+    })),
   toggleJumpPlayheadOnSnipSelect: () =>
     set((s) => ({ jumpPlayheadOnSnipSelect: !s.jumpPlayheadOnSnipSelect })),
   setAutosaveDraft: (v) => set({ autosaveDraft: v }),
@@ -521,9 +602,11 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
   // ── Skip-That (Player Mode passive profile building) ──
   // All snips dropped via these actions start uncategorized — the Creator
   // shows the "needs review" badge and blocks export until categorized.
+  // Each records an undo step and stays inside the media duration.
   skipThatQuick: (currentMs) => {
+    const durMs = useAppStore.getState().duration * 1000;
     const start = Math.max(0, Math.round(currentMs - 5000));
-    const end = Math.round(currentMs + 5000);
+    const end = Math.round(durMs > 0 ? Math.min(durMs, currentMs + 5000) : currentMs + 5000);
     if (end <= start) return;
     const snip: Snip = {
       id: crypto.randomUUID(),
@@ -537,6 +620,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
     set((s) => {
       const lane = findLowestFreeLane(s.snips, s.snipLanes, snip.start_ms, snip.end_ms);
       return {
+        ...pushPast(s),
         snips: [...s.snips, snip].sort((a, b) => a.start_ms - b.start_ms),
         snipLanes: { ...s.snipLanes, [snip.id]: lane },
         skipThatTrayActiveAt: Date.now(),
@@ -544,8 +628,9 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
     });
   },
   skipThatBackAnchored: (currentMs) => {
-    const start = Math.max(0, Math.round(currentMs - 10000));
-    const end = Math.round(currentMs);
+    const durMs = useAppStore.getState().duration * 1000;
+    const end = Math.round(durMs > 0 ? Math.min(durMs, currentMs) : currentMs);
+    const start = Math.max(0, Math.round(end - 10000));
     if (end <= start) return;
     const snip: Snip = {
       id: crypto.randomUUID(),
@@ -559,6 +644,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
     set((s) => {
       const lane = findLowestFreeLane(s.snips, s.snipLanes, snip.start_ms, snip.end_ms);
       return {
+        ...pushPast(s),
         snips: [...s.snips, snip].sort((a, b) => a.start_ms - b.start_ms),
         snipLanes: { ...s.snipLanes, [snip.id]: lane },
         skipThatTrayActiveAt: Date.now(),
@@ -575,8 +661,9 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
       if (s.skipThatPendingStartMs == null) {
         return { skipThatTrayActiveAt: Date.now() };
       }
+      const durMs = s.duration * 1000;
       const start = s.skipThatPendingStartMs;
-      const end = Math.round(currentMs);
+      const end = Math.round(durMs > 0 ? Math.min(durMs, currentMs) : currentMs);
       if (end <= start) {
         return { skipThatPendingStartMs: null, skipThatTrayActiveAt: Date.now() };
       }
@@ -591,6 +678,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
       };
       const lane = findLowestFreeLane(s.snips, s.snipLanes, snip.start_ms, snip.end_ms);
       return {
+        ...pushPast(s),
         snips: [...s.snips, snip].sort((a, b) => a.start_ms - b.start_ms),
         snipLanes: { ...s.snipLanes, [snip.id]: lane },
         skipThatPendingStartMs: null,
@@ -631,6 +719,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
         past: [],
         future: [],
         selectedSnipId: null,
+        selectedSnipIds: [],
         activeSnipEdge: null,
         customCategories: mergedCustoms,
         imdbUrl: profile.payload.metadata.imdb_url ?? null,
@@ -720,6 +809,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
         flags: s.flags.filter((x) => x.ms !== ms),
         snips: newSnips,
         snipLanes: newLanes,
+        ...cleanSelection(newSnips, s),
       };
     }),
   clearFlags: () =>
@@ -733,58 +823,45 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
       for (const sn of newSnips) {
         if (s.snipLanes[sn.id] !== undefined) newLanes[sn.id] = s.snipLanes[sn.id]!;
       }
-      return { flags: [], snips: newSnips, snipLanes: newLanes };
+      return { flags: [], snips: newSnips, snipLanes: newLanes, ...cleanSelection(newSnips, s) };
     }),
-  commitToHistory: () =>
-    set((s) => ({
-      past: [
-        ...s.past,
-        { snips: s.snips, markers: s.markers, flags: s.flags, snipLanes: s.snipLanes, workStopMs: s.workStopMs },
-      ].slice(-100),
-      future: [],
-    })),
+  commitToHistory: () => set((s) => pushPast(s)),
   undo: () =>
     set((s) => {
       if (s.past.length === 0) return s;
       const prev = s.past[s.past.length - 1]!;
-      const validSelection = prev.snips.some((sn) => sn.id === s.selectedSnipId)
-        ? s.selectedSnipId
-        : null;
       return {
         past: s.past.slice(0, -1),
-        future: [
-          ...s.future,
-          { snips: s.snips, markers: s.markers, flags: s.flags, snipLanes: s.snipLanes, workStopMs: s.workStopMs },
-        ],
+        future: [...s.future, historySnapshot(s)],
         snips: prev.snips,
         markers: prev.markers,
         flags: prev.flags ?? [],
         workStopMs: prev.workStopMs ?? null,
         snipLanes: prev.snipLanes,
+        groups: mergeGroups(prev.groups, s.groups),
+        customCategories: mergeCategories(prev.customCategories, s.customCategories),
+        ...cleanSelection(prev.snips, s),
         activeSnipEdge: null,
-        selectedSnipId: validSelection,
       };
     }),
   redo: () =>
     set((s) => {
       if (s.future.length === 0) return s;
       const next = s.future[s.future.length - 1]!;
-      const validSelection = next.snips.some((sn) => sn.id === s.selectedSnipId)
-        ? s.selectedSnipId
-        : null;
       return {
-        past: [
-          ...s.past,
-          { snips: s.snips, markers: s.markers, flags: s.flags, snipLanes: s.snipLanes, workStopMs: s.workStopMs },
-        ],
+        past: [...s.past, historySnapshot(s)],
         future: s.future.slice(0, -1),
         snips: next.snips,
         markers: next.markers,
         flags: next.flags ?? [],
         workStopMs: next.workStopMs ?? null,
         snipLanes: next.snipLanes,
+        // Redo restores the redone state exactly (re-applies a group /
+        // category delete).
+        groups: next.groups ?? s.groups,
+        customCategories: next.customCategories ?? s.customCategories,
+        ...cleanSelection(next.snips, s),
         activeSnipEdge: null,
-        selectedSnipId: validSelection,
       };
     }),
 }));

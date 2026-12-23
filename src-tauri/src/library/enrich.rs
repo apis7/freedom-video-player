@@ -94,24 +94,205 @@ pub fn init(app: AppHandle, db: LibraryDb, app_local_data_dir: PathBuf) {
     if WORKER.get().is_some() {
         return;
     }
+    poster_cache::set_local_data_dir(&app_local_data_dir);
     let (tx, rx) = mpsc::channel::<Job>();
     let worker_app = app.clone();
     let worker_db = db.clone();
     let dir = app_local_data_dir;
+    let maint_tx = tx.clone();
     thread::spawn(move || {
-        while let Ok(job) = rx.recv() {
-            match job {
-                Job::Enrich { identity_id, force } => {
-                    run_enrich(&worker_app, &worker_db, &dir, identity_id, force);
+        let mut next_maintenance = Instant::now() + MAINTENANCE_FIRST;
+        loop {
+            let wait = next_maintenance.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
+                Ok(Job::Enrich { identity_id, force }) => {
+                    // Honour a TMDb 429 Retry-After before the next call.
+                    if let Some(d) = tmdb::rate_limited_for() {
+                        thread::sleep(d);
+                    }
+                    let outcome = run_enrich(&worker_app, &worker_db, &dir, identity_id, force);
+                    if outcome == Outcome::NetworkFailed {
+                        // Rate-limited mid-job: wait it out and try once more.
+                        if let Some(d) = tmdb::rate_limited_for() {
+                            thread::sleep(d);
+                            let _ = run_enrich(&worker_app, &worker_db, &dir, identity_id, force);
+                        }
+                    }
+                    // Throttle between requests. recv_timeout above blocks
+                    // until the next job (or maintenance) when idle.
+                    thread::sleep(Duration::from_millis(THROTTLE_MS));
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            // Throttle between requests. The recv() above will block until
-            // the next job arrives if the queue is empty — the sleep only
-            // costs us when we're actively burning through a backlog.
-            thread::sleep(Duration::from_millis(THROTTLE_MS));
+            if Instant::now() >= next_maintenance {
+                maintenance(&worker_db, &dir, &maint_tx);
+                next_maintenance = Instant::now() + MAINTENANCE_EVERY;
+            }
         }
     });
     let _ = WORKER.set(Worker { job_tx: tx });
+}
+
+/// First maintenance pass this long after startup, then every
+/// MAINTENANCE_EVERY: retry failed enrichments whose back-off elapsed and
+/// re-download posters missing from this device's cache.
+const MAINTENANCE_FIRST: Duration = Duration::from_secs(120);
+const MAINTENANCE_EVERY: Duration = Duration::from_secs(15 * 60);
+/// Max posters re-downloaded per maintenance pass.
+const POSTER_REFETCH_PER_PASS: usize = 100;
+/// `library_settings` key holding `{"<identity_id>": [fail_count, last_fail_unix]}`.
+const FAILURES_KEY: &str = "enrich_failures_json";
+
+#[derive(PartialEq, Eq, Debug)]
+enum Outcome {
+    Done,
+    NetworkFailed,
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Back-off before retrying an identity that failed `count` times.
+fn retry_backoff_secs(count: i64) -> i64 {
+    match count {
+        i64::MIN..=1 => 3600,
+        2 => 6 * 3600,
+        _ => 24 * 3600,
+    }
+}
+
+type FailureMap = std::collections::BTreeMap<String, (i64, i64)>;
+
+fn read_failures(conn: &rusqlite::Connection) -> FailureMap {
+    crate::library::db::get_setting(conn, FAILURES_KEY)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn write_failures(conn: &rusqlite::Connection, m: &FailureMap) {
+    let _ = crate::library::db::set_setting(
+        conn,
+        FAILURES_KEY,
+        &serde_json::to_string(m).unwrap_or_else(|_| "{}".into()),
+    );
+}
+
+fn record_failure(db: &LibraryDb, identity_id: i64) {
+    let conn = db.lock();
+    let mut m = read_failures(&conn);
+    let e = m.entry(identity_id.to_string()).or_insert((0, 0));
+    e.0 += 1;
+    e.1 = now_unix();
+    write_failures(&conn, &m);
+}
+
+fn clear_failure(db: &LibraryDb, identity_id: i64) {
+    let conn = db.lock();
+    let mut m = read_failures(&conn);
+    // Only write when there was an entry: a no-op write would still bump
+    // the change counter and trigger a sync push.
+    if m.remove(&identity_id.to_string()).is_some() {
+        write_failures(&conn, &m);
+    }
+}
+
+/// Periodic pass: (1) re-queue failed enrichments whose back-off has
+/// elapsed (1 h, 6 h, then daily); (2) re-download TMDb posters this
+/// device's cache doesn't have (LRU-evicted, or the row was enriched on
+/// another device). User-chosen thumbnails are never touched.
+fn maintenance(db: &LibraryDb, dir: &std::path::Path, tx: &Sender<Job>) {
+    let now = now_unix();
+    let due: Vec<i64> = {
+        let conn = db.lock();
+        read_failures(&conn)
+            .into_iter()
+            .filter(|(_, (count, last))| now - last >= retry_backoff_secs(*count))
+            .filter_map(|(id, _)| id.parse().ok())
+            .collect()
+    };
+    if !due.is_empty() {
+        crate::log!("library:enrich", "retrying {} failed enrichment(s)", due.len());
+        for id in due {
+            let _ = tx.send(Job::Enrich { identity_id: id, force: false });
+        }
+    }
+
+    // Missing posters. Skip when the cache is near its cap: otherwise a
+    // library bigger than the cap would evict + refetch forever.
+    let cache = poster_cache::cache_dir(dir);
+    let (cap, rows) = {
+        let conn = db.lock();
+        let cap = poster_cache::get_cap_bytes(&conn);
+        let rows: Vec<(i64, String, Option<String>)> = conn
+            .prepare(
+                "SELECT id, poster_url, poster_local_path FROM library_identities
+                  WHERE poster_url IS NOT NULL AND poster_url != ''
+                    AND manual_thumbnail = 0 AND metadata_user_removed = 0
+                  ORDER BY id",
+            )
+            .and_then(|mut st| {
+                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map(|it| it.flatten().collect())
+            })
+            .unwrap_or_default();
+        (cap, rows)
+    };
+    let mut fetched = 0usize;
+    for (id, url, stored) in rows {
+        if fetched >= POSTER_REFETCH_PER_PASS {
+            break;
+        }
+        if poster_cache::current_size_bytes(&cache) >= cap / 10 * 9 {
+            break;
+        }
+        let local = poster_cache::cache_path_for(dir, &url);
+        if local.exists() {
+            if stored.is_none() {
+                set_poster_path_if_null(db, id, &local);
+            }
+            continue;
+        }
+        if let Some(d) = tmdb::rate_limited_for() {
+            thread::sleep(d);
+        }
+        match poster_cache::fetch_to_cache(db, dir, &url) {
+            Ok(p) => {
+                fetched += 1;
+                if stored.is_none() {
+                    set_poster_path_if_null(db, id, &p);
+                }
+            }
+            Err(e) => {
+                // Offline / TMDb down: stop; the next pass tries again.
+                crate::log!("library:enrich", "poster refetch stopped: {e}");
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(THROTTLE_MS));
+    }
+    if fetched > 0 {
+        crate::log!("library:enrich", "re-downloaded {fetched} missing poster(s)");
+    }
+}
+
+/// Fill poster_local_path only when it's empty. Never overwrite another
+/// device's value (the DB is whole-file synced; rewriting paths would
+/// ping-pong between devices). Reads resolve by basename instead
+/// (`poster_cache::resolve_for_device`).
+fn set_poster_path_if_null(db: &LibraryDb, identity_id: i64, p: &std::path::Path) {
+    let conn = db.lock();
+    let _ = conn.execute(
+        "UPDATE library_identities SET poster_local_path = ?1
+          WHERE id = ?2 AND poster_local_path IS NULL AND manual_thumbnail = 0",
+        params![p.to_string_lossy(), identity_id],
+    );
 }
 
 /// Queue an identity for enrichment. Idempotent — same id can be queued
@@ -136,16 +317,18 @@ fn run_enrich(
     app_local_data_dir: &std::path::Path,
     identity_id: i64,
     force: bool,
-) {
+) -> Outcome {
     let job_started = Instant::now();
     let Some(snap) = read_snapshot(db, identity_id) else {
         crate::log!("library:enrich", "identity {identity_id} not found");
+        clear_failure(db, identity_id);
         batch_bump_then_maybe_flush(|b| b.failed += 1);
-        return;
+        return Outcome::Done;
     };
     if snap.tmdb_id.is_some() && !force {
+        clear_failure(db, identity_id);
         batch_bump_then_maybe_flush(|b| b.skipped_already_enriched += 1);
-        return;
+        return Outcome::Done;
     }
     // Respect the user's "Remove Metadata" action. force=true (the
     // manual Refresh / Replace path) overrides — the user is asking
@@ -157,12 +340,14 @@ fn run_enrich(
             "library:enrich",
             "{identity_id} SKIP (metadata_user_removed=1 — user wiped this entry; respect that until they ask for a refresh)"
         );
+        clear_failure(db, identity_id);
         batch_bump_then_maybe_flush(|b| b.skipped_already_enriched += 1);
-        return;
+        return Outcome::Done;
     }
     let Some(query_title) = snap.movie_title.as_deref() else {
+        clear_failure(db, identity_id);
         batch_bump_then_maybe_flush(|b| b.no_match += 1);
-        return;
+        return Outcome::Done;
     };
     let year_u32 = snap.movie_year.and_then(|y| u32::try_from(y).ok());
     // Per-identity logs go to DEBUG band (kept terse) — the batch
@@ -175,8 +360,9 @@ fn run_enrich(
         Ok(r) => r,
         Err(e) => {
             crate::log!("library:enrich", "{identity_id} search FAILED: {e}");
+            record_failure(db, identity_id);
             batch_bump_then_maybe_flush(|b| b.failed += 1);
-            return;
+            return Outcome::NetworkFailed;
         }
     };
     let best = choose_best_match(&results, snap.movie_year);
@@ -186,8 +372,9 @@ fn run_enrich(
             "{identity_id} → no TMDb match ({} candidate(s) returned)",
             results.len()
         );
+        clear_failure(db, identity_id);
         batch_bump_then_maybe_flush(|b| b.no_match += 1);
-        return;
+        return Outcome::Done;
     };
     let details = match tmdb::details(pick.tmdb_id) {
         Ok(d) => d,
@@ -197,8 +384,9 @@ fn run_enrich(
                 "{identity_id} details({}) FAILED: {e}",
                 pick.tmdb_id
             );
+            record_failure(db, identity_id);
             batch_bump_then_maybe_flush(|b| b.failed += 1);
-            return;
+            return Outcome::NetworkFailed;
         }
     };
 
@@ -224,7 +412,11 @@ fn run_enrich(
         None => None,
     };
 
-    apply_details(db, identity_id, &snap, &details, poster_local_path);
+    clear_failure(db, identity_id);
+    if !apply_details(db, identity_id, &snap, force, &details, poster_local_path) {
+        batch_bump_then_maybe_flush(|b| b.skipped_already_enriched += 1);
+        return Outcome::Done;
+    }
     let _ = app.emit(
         "library:identity-updated",
         serde_json::json!({ "identity_id": identity_id }),
@@ -238,6 +430,7 @@ fn run_enrich(
             b.poster_bytes += poster_size;
         }
     });
+    Outcome::Done
 }
 
 struct IdentitySnapshot {
@@ -260,6 +453,10 @@ struct IdentitySnapshot {
 
 fn read_snapshot(db: &LibraryDb, identity_id: i64) -> Option<IdentitySnapshot> {
     let conn = db.lock();
+    read_snapshot_conn(&conn, identity_id)
+}
+
+fn read_snapshot_conn(conn: &rusqlite::Connection, identity_id: i64) -> Option<IdentitySnapshot> {
     conn.query_row(
         "SELECT tmdb_id, movie_title, movie_year,
                 manual_title, manual_year, manual_director, manual_plot, manual_thumbnail,
@@ -301,21 +498,45 @@ fn choose_best_match(
     results.first().cloned()
 }
 
+/// Write TMDb details. The manual_* / metadata_user_removed flags and the
+/// title/year used for the search are RE-READ inside the write
+/// transaction: the network round-trip takes seconds, and a hand edit
+/// made meanwhile must win (directive: "Manual-edit stickiness").
+/// Returns false when nothing was written.
 fn apply_details(
     db: &LibraryDb,
     identity_id: i64,
-    snap: &IdentitySnapshot,
+    before: &IdentitySnapshot,
+    force: bool,
     d: &tmdb::TmdbMovieDetails,
     poster_local_path: Option<String>,
-) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+) -> bool {
+    let now = now_unix();
+    let mut conn = db.lock();
+    let Ok(tx) = conn.transaction() else { return false };
+    let Some(snap) = read_snapshot_conn(&tx, identity_id) else { return false };
+    if !force {
+        if snap.metadata_user_removed {
+            crate::log!("library:enrich", "{identity_id} not written: user removed metadata during the fetch");
+            return false;
+        }
+        // A match was set while we were fetching (the user via the TMDb
+        // picker, or another pass): theirs wins.
+        if snap.tmdb_id.is_some() && snap.tmdb_id != before.tmdb_id {
+            crate::log!("library:enrich", "{identity_id} not written: TMDb match changed during the fetch");
+            return false;
+        }
+        // The title/year we searched with changed (hand edit, or re-parse
+        // after a rename): this result may be for the wrong movie.
+        if snap.movie_title != before.movie_title || snap.movie_year != before.movie_year {
+            crate::log!("library:enrich", "{identity_id} not written: title/year edited during the fetch");
+            return false;
+        }
+    }
 
-    // Honor manual overrides — if the user set a value by hand, leave the
-    // existing column untouched and only fill in fields they haven't
-    // claimed manually.
+    // Honor manual overrides (as of NOW, inside the transaction): if the
+    // user set a value by hand, leave the column untouched and only fill
+    // in fields they haven't claimed.
     let title = if snap.manual_title { None } else { Some(d.title.clone()) };
     let year = if snap.manual_year { None } else { d.release_year.map(|y| y as i64) };
     let director = if snap.manual_director { None } else { d.director.clone() };
@@ -333,8 +554,7 @@ fn apply_details(
         Some(serde_json::to_string(&d.genres).unwrap_or_else(|_| "[]".into()))
     };
 
-    let conn = db.lock();
-    let _ = conn.execute(
+    let res = tx.execute(
         "UPDATE library_identities SET
             tmdb_id = ?1,
             movie_title = COALESCE(?2, movie_title),
@@ -349,8 +569,8 @@ fn apply_details(
             poster_local_path = COALESCE(?11, poster_local_path),
             last_updated_at = ?12,
             -- We got here via the manual Refresh / Replace path (force=true)
-            -- or because no metadata existed at all. Either way the user
-            -- now wants this row to participate in enrichment again, so
+            -- or because no metadata existed at all (re-checked above).
+            -- Either way the row participates in enrichment again, so
             -- clear the wipe-was-deliberate flag.
             metadata_user_removed = 0
          WHERE id = ?13",
@@ -370,4 +590,18 @@ fn apply_details(
             identity_id,
         ],
     );
+    res.is_ok() && tx.commit().is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_schedule() {
+        assert_eq!(retry_backoff_secs(1), 3600);
+        assert_eq!(retry_backoff_secs(2), 6 * 3600);
+        assert_eq!(retry_backoff_secs(3), 24 * 3600);
+        assert_eq!(retry_backoff_secs(10), 24 * 3600);
+    }
 }

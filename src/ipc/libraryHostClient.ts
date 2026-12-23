@@ -19,6 +19,13 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import { useAppStore } from "../state/appStore";
+
+/** Shown when the Host refuses a call because this device uses its
+ *  read-only device key. */
+export const READ_ONLY_KEY_MESSAGE =
+  "This device has a read-only key — that action isn't allowed.";
+let lastReadOnlyToastAt = 0;
 
 interface Endpoint {
   url: string;
@@ -95,6 +102,16 @@ export function getHostHealth(): {
   };
 }
 
+/** Record a successful contact with the Host outside clientCall (e.g. the
+ *  banner's Retry health check): clears the failure marker and stamps
+ *  lastSuccessAt exactly like a successful Host call does. */
+export function markHostReachable() {
+  lastFailureAt = null;
+  lastFailureMessage = null;
+  lastSuccessAt = Date.now();
+  notify();
+}
+
 /** Reset success state — used by App.tsx boot wiring so we always
  *  re-establish a successful call on launch before counting as
  *  connected. */
@@ -120,6 +137,25 @@ function toSnakeCase(
   return out;
 }
 
+/** Per-call timeout so a hung Host (asleep NAS, dropped Wi-Fi) can't
+ *  leave the UI waiting forever. Known-heavy commands get longer. */
+const DEFAULT_TIMEOUT_MS = 15_000;
+const HEAVY_TIMEOUT_MS = 90_000;
+const HEAVY_COMMANDS = new Set([
+  "list_items",
+  "find_duplicates",
+  "find_probable_pairs",
+  "find_possible_duplicates",
+  "analytics",
+  "rescan_all",
+  "rescan_folder",
+  "remove_files",
+  "trash_files",
+  "remove_broken_links",
+  "transfer_curation",
+  "smart_tmdb_search",
+]);
+
 /**
  * Hit the Host's `POST /v1/ipc/<command>` endpoint. Returns the
  * parsed JSON response on success; throws on network failure,
@@ -137,6 +173,15 @@ export async function clientCall<T>(
   const { url, token } = cachedEndpoint;
   const trimmed = url.replace(/\/+$/, "");
   const target = `${trimmed}/v1/ipc/${command}`;
+  const timeoutMs = HEAVY_COMMANDS.has(command)
+    ? HEAVY_TIMEOUT_MS
+    : DEFAULT_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   try {
     const resp = await fetch(target, {
       method: "POST",
@@ -145,9 +190,26 @@ export async function clientCall<T>(
         "X-FVP-Auth": token,
       },
       body: JSON.stringify(toSnakeCase(args)),
+      signal: controller.signal,
     });
     if (!resp.ok) {
       const txt = await resp.text();
+      // Read-only device key refused this command. The Host is
+      // reachable, so don't mark the connection as failing — just tell
+      // the user (throttled, in case a bulk action fires many calls).
+      if (resp.status === 403 && txt.includes("read-only key")) {
+        const now = Date.now();
+        if (now - lastReadOnlyToastAt > 3000) {
+          lastReadOnlyToastAt = now;
+          useAppStore.getState().showToast(READ_ONLY_KEY_MESSAGE, "info", 4000);
+        }
+        throw new Error(`Host ${command}: ${READ_ONLY_KEY_MESSAGE}`);
+      }
+      // An older Host that doesn't know a (newer, additive) command
+      // answered, so it's reachable: don't flip the banner to "offline".
+      if (resp.status === 404 && txt.includes("is not exposed by this Host")) {
+        throw new Error(`Host ${command}: not supported by this Host`);
+      }
       const msg = `Host ${command}: ${resp.status} ${txt}`;
       lastFailureAt = Date.now();
       lastFailureMessage = msg;
@@ -162,6 +224,15 @@ export async function clientCall<T>(
     notify();
     return (await resp.json()) as T;
   } catch (e) {
+    if (timedOut) {
+      // Treat a timeout like any network failure so the stale/lockout
+      // banner logic kicks in.
+      const msg = `Host didn't answer in ${Math.round(timeoutMs / 1000)} s (${command})`;
+      lastFailureAt = Date.now();
+      lastFailureMessage = msg;
+      notify();
+      throw new Error(msg);
+    }
     if (!(e instanceof Error) || !e.message.startsWith("Host ")) {
       const msg = `Host unreachable (${command}): ${e}`;
       lastFailureAt = Date.now();
@@ -170,6 +241,8 @@ export async function clientCall<T>(
       throw new Error(msg);
     }
     throw e;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

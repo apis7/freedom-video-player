@@ -1,5 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useAppStore } from "../../state/appStore";
 import { getHostEndpoint, getLibraryMode } from "../../ipc/library";
 
@@ -53,7 +53,9 @@ export function LibraryPoster({
   cacheKey = null,
 }: Props) {
   const source = customThumbnailPath || posterLocalPath || null;
-  const [loadError, setLoadError] = useState(false);
+  // The URL that failed to load. Keyed by URL so a new source / cache
+  // key (new thumbnail, TMDb re-match) automatically gets a fresh try.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   // Subscribe to the global thumbnail-refresh epoch. Bumped after bulk
   // thumbnail writes so EVERY grid poster picks up the new cacheKey,
   // not just the cell whose details panel is currently mounted. Solves
@@ -74,6 +76,7 @@ export function LibraryPoster({
 
   const heightPx = Math.round(widthPx * 1.5);
   const style = { width: widthPx, height: heightPx };
+  const loadError = url !== null && failedUrl === url;
   const showImage = !!url && !loadError;
 
   const inner = showImage ? (
@@ -88,20 +91,18 @@ export function LibraryPoster({
       alt={alt}
       draggable={false}
       loading="lazy"
-      // Also reset loadError when the underlying URL changes so a
-      // previously-failed image gets a chance to retry.
-      onLoad={() => {
-        if (loadError) setLoadError(false);
-      }}
+      // loadError is keyed by URL, so a changed URL retries by itself.
       className={
         "rounded shadow object-cover bg-fvp-bg select-none w-full h-full" +
         (isMissing ? " opacity-50 grayscale" : "")
       }
-      onError={() => setLoadError(true)}
+      onError={() => setFailedUrl(url)}
     />
   ) : isMissing ? (
-    // Missing placeholder: red-circle-X in a muted card.
-    <div className="rounded bg-fvp-surface2 border border-fvp-border flex items-center justify-center select-none w-full h-full">
+    // Missing placeholder: red-circle-X in a muted card. Clickable (same
+    // re-find action as the badge) when the caller supports it — there's
+    // no poster for the badge to sit on in this case.
+    <MissingPlaceholderShell onMissingClick={onMissingClick}>
       <svg
         viewBox="0 0 64 64"
         width={Math.max(44, widthPx * 0.7)}
@@ -113,7 +114,7 @@ export function LibraryPoster({
         <circle cx="32" cy="32" r="26" stroke="currentColor" strokeWidth="4" />
         <path d="M22 22 L42 42 M42 22 L22 42" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
       </svg>
-    </div>
+    </MissingPlaceholderShell>
   ) : (
     // Default placeholder: vintage cinema-camera silhouette.
     <div className="rounded bg-fvp-surface2 border border-fvp-border flex items-center justify-center select-none w-full h-full">
@@ -160,6 +161,28 @@ export function LibraryPoster({
         )
       )}
     </div>
+  );
+}
+
+function MissingPlaceholderShell({
+  onMissingClick,
+  children,
+}: {
+  onMissingClick?: (e: ReactMouseEvent) => void;
+  children: ReactNode;
+}) {
+  const cls =
+    "rounded bg-fvp-surface2 border border-fvp-border flex items-center justify-center select-none w-full h-full";
+  if (!onMissingClick) return <div className={cls}>{children}</div>;
+  return (
+    <button
+      type="button"
+      onClick={onMissingClick}
+      className={cls + " cursor-pointer hover:border-fvp-err"}
+      title="File location is broken — click to try to find it again, or right-click → Search for broken filepath"
+    >
+      {children}
+    </button>
   );
 }
 

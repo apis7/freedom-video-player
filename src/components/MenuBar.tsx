@@ -12,6 +12,7 @@ import { queueNext, queuePrev } from "../utils/queue";
 import { ASPECT_RATIO_PRESETS } from "../ipc/types";
 import { getRecentFiles, clearRecentFiles } from "../utils/recentFiles";
 import { openVideoPath } from "../utils/openFileFlow";
+import { guardUnsavedBeforeOpen } from "../utils/unsavedWork";
 import {
   STEREO_LAYOUTS,
   STEREO_MODES,
@@ -125,7 +126,10 @@ function buildItemsFor(menu: string): MenuItem[] {
             kind: "item",
             label: `↻ ${label}`,
             title: path,
-            onClick: () => void openVideoPath(path),
+            onClick: () =>
+              void guardUnsavedBeforeOpen(path).then((ok) => {
+                if (ok) void openVideoPath(path);
+              }),
           });
         }
         items.push({

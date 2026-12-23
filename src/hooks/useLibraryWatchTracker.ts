@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../state/appStore";
 import { libraryIpc, type LibraryRow } from "../ipc/library";
 import { isInResumeRange } from "../components/library/libraryFormat";
+import { isFileChangePending, isPositionValid } from "./useMpvEventBridge";
 
 const PROGRESS_WRITE_INTERVAL_MS = 5_000;
 
@@ -39,6 +40,34 @@ export function useLibraryWatchTracker(): {
   const fileIdRef = useRef<number | null>(null);
   const lastWrittenMsRef = useRef<number>(0);
   const promptShownForRef = useRef<string | null>(null);
+  /** Last real playhead (ms) of the tracked file. Opening a new file zeroes
+   *  `state.position` before `currentFile` changes, so the old file's final
+   *  progress is taken from here, not from the store. */
+  const lastPosMsRef = useRef<number | null>(null);
+
+  useEffect(
+    () =>
+      useAppStore.subscribe((s, p) => {
+        if (s.currentFile !== p.currentFile) {
+          // File changed: flush the previous file's progress BEFORE
+          // forgetting its id (synchronously, so no position of the new
+          // file can be mistaken for the old one's). A file change used to
+          // drop everything since the last 5 s write.
+          const prevId = fileIdRef.current;
+          const prevPos = lastPosMsRef.current;
+          if (prevId != null && prevPos != null && prevPos !== lastWrittenMsRef.current) {
+            void libraryIpc.setWatchProgress(prevId, prevPos).catch(() => {});
+          }
+          fileIdRef.current = null;
+          lastPosMsRef.current = null;
+          return;
+        }
+        if (s.position === p.position || !isPositionValid() || isFileChangePending()) return;
+        if (s.agendaPlaying) return; // Agenda music plays from elsewhere in the film
+        lastPosMsRef.current = Math.round(s.position * 1000);
+      }),
+    [],
+  );
 
   // 1. On every file change, look up the library row. If found AND
   //    there's saved progress in the resume range, schedule the prompt.
@@ -117,9 +146,8 @@ export function useLibraryWatchTracker(): {
   useEffect(() => {
     return () => {
       const id = fileIdRef.current;
-      if (id == null) return;
-      if (useAppStore.getState().agendaPlaying) return;
-      const posMs = Math.round(useAppStore.getState().position * 1000);
+      const posMs = lastPosMsRef.current;
+      if (id == null || posMs == null) return;
       void libraryIpc.setWatchProgress(id, posMs).catch(() => {});
     };
   }, []);

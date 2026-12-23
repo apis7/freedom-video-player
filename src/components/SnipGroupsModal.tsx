@@ -110,9 +110,14 @@ export function SnipGroupsModal({ onClose }: Props) {
                     {count} snip{count === 1 ? "" : "s"}
                   </span>
                   <button
-                    onClick={() => removeGroup(g.id)}
+                    onClick={() => {
+                      // Undoable (Ctrl+Z after closing restores the group
+                      // and its snips' membership).
+                      useAppStore.getState().commitToHistory();
+                      removeGroup(g.id);
+                    }}
                     className="text-[11px] text-fvp-muted hover:text-fvp-err px-1"
-                    title="Delete group (snips in it are kept but unassigned)"
+                    title="Delete group (snips in it are kept but unassigned; Ctrl+Z to undo)"
                   >
                     ✕
                   </button>

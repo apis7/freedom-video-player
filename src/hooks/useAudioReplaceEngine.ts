@@ -2,6 +2,7 @@ import { useEffect, useMemo } from "react";
 import { useAppStore } from "../state/appStore";
 import { audioReplaceEngine } from "../utils/audioReplaceEngine";
 import type { Snip } from "../ipc/types";
+import { isPositionValid } from "./useMpvEventBridge";
 
 /** Snips in play right now: Creator → the working draft; Player → every
  *  active detected profile. Mirrors useProfileApplication. */
@@ -63,7 +64,11 @@ export function useAudioReplaceEngine() {
   useEffect(() => {
     let raf = 0;
     let sleeping = false;
-    const loop = () => {
+    let disposed = false;
+    let lastPassAt = performance.now();
+    /** One engine pass. True = keep ticking (audio-replace snips + playing). */
+    const pass = (): boolean => {
+      lastPassAt = performance.now();
       const s = useAppStore.getState();
       const all = s.currentFile && s.abToggleOn ? activeSnips() : [];
       const ar = all.filter((x) => x.action.type === "audio_replace");
@@ -71,21 +76,61 @@ export function useAudioReplaceEngine() {
       const suppressed = all.some(
         (x) => OVERRIDES.has(x.action.type) && posMs >= x.start_ms && posMs < x.end_ms,
       );
+      // New file loading: the stored position is the previous file's —
+      // treat as not playing until its first time-pos arrives.
+      const valid = isPositionValid();
       audioReplaceEngine.tick({
         snips: ar,
         posS: s.position,
-        playing: s.playing,
+        playing: s.playing && valid,
         speed: s.playbackSpeed,
         volume: s.volume,
         muted: s.muted,
         suppressed,
       });
-      if (ar.length === 0 || !s.playing) {
-        sleeping = true;
+      return ar.length > 0 && s.playing;
+    };
+    const sleep = () => {
+      sleeping = true;
+      watchdog?.postMessage(false);
+    };
+    const loop = () => {
+      if (disposed) return;
+      if (!pass()) {
+        sleep();
         return;
       }
       raf = requestAnimationFrame(loop);
     };
+    const wake = () => {
+      sleeping = false;
+      watchdog?.postMessage(true);
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(loop);
+    };
+    // Background fallback, same as the Apply Engine's: rAF stops while the
+    // window is minimized but the movie keeps playing, so a worker timer
+    // (not throttled in the background) runs a pass whenever rAF hasn't
+    // for 60 ms. It ticks only while the loop is awake.
+    let watchdog: Worker | null = null;
+    let watchdogUrl: string | null = null;
+    try {
+      watchdogUrl = URL.createObjectURL(
+        new Blob(
+          [
+            "let t = null; onmessage = (e) => { if (e.data && t === null) t = setInterval(() => postMessage(0), 50); else if (!e.data && t !== null) { clearInterval(t); t = null; } };",
+          ],
+          { type: "text/javascript" },
+        ),
+      );
+      watchdog = new Worker(watchdogUrl);
+      watchdog.onmessage = () => {
+        if (sleeping || disposed) return;
+        if (performance.now() - lastPassAt > 60 && !pass()) sleep();
+      };
+    } catch (err) {
+      console.warn("[fvp:audio-replace] background watchdog unavailable:", err);
+    }
     const unsubscribe = useAppStore.subscribe((s, p) => {
       if (!sleeping) return;
       if (
@@ -96,14 +141,16 @@ export function useAudioReplaceEngine() {
         s.snips !== p.snips ||
         s.detectedProfiles !== p.detectedProfiles
       ) {
-        sleeping = false;
-        raf = requestAnimationFrame(loop);
+        wake();
       }
     });
-    raf = requestAnimationFrame(loop);
+    wake();
     return () => {
+      disposed = true;
       unsubscribe();
       cancelAnimationFrame(raf);
+      watchdog?.terminate();
+      if (watchdogUrl) URL.revokeObjectURL(watchdogUrl);
       audioReplaceEngine.reset();
     };
   }, []);

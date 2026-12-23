@@ -57,7 +57,7 @@ pub async fn parse_subtitle_file(path: String) -> Result<Vec<SubtitleEntry>, Str
     tauri::async_runtime::spawn_blocking(move || {
         let content = autosnip::srt::read_text_file(std::path::Path::new(&path))
             .map_err(|e| format!("Couldn't read subtitle file {path}: {e}"))?;
-        autosnip::srt::parse(&content).map_err(|e| format!("Couldn't parse subtitle file: {e}"))
+        autosnip::srt::parse_any(&content).map_err(|e| format!("Couldn't parse subtitle file: {e}"))
     })
     .await
     .map_err(|e| format!("join: {e}"))?
@@ -155,11 +155,41 @@ fn sub_cache_path_for(video_path: &str, track_id: i64) -> Result<PathBuf, String
     Ok(parent.join(name))
 }
 
+/// Schema 2 adds the video's size + mtime: a cache made for an older copy
+/// of the file (replaced / re-muxed) is ignored. Schema-1 caches carry no
+/// such key and may hold a truncated extraction, so they're re-done once.
+const SUB_CACHE_SCHEMA: u32 = 2;
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SubCacheFile {
     schema: u32,
     track_id: i64,
+    #[serde(default)]
+    video_size: u64,
+    #[serde(default)]
+    video_mtime: u64,
     entries: Vec<SubtitleEntry>,
+}
+
+/// (size, mtime secs) identifying the exact video file a cache belongs to.
+fn video_key(video_path: &str) -> Option<(u64, u64)> {
+    let md = std::fs::metadata(video_path).ok()?;
+    let mtime = md
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some((md.len(), mtime))
+}
+
+/// Result of one extraction run.
+struct Extracted {
+    entries: Vec<SubtitleEntry>,
+    /// False when the scan stopped early (time budget, or the subtitle
+    /// position stopped advancing well before the end of the file). Such a
+    /// result is returned but never cached.
+    complete: bool,
 }
 
 /// Extract embedded subtitle entries with caching. First time: spawns a
@@ -171,11 +201,16 @@ pub async fn extract_embedded_subtitle(
     track_id: i64,
 ) -> Result<Vec<SubtitleEntry>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        // Cache hit?
-        if let Ok(cache_path) = sub_cache_path_for(&video_path, track_id) {
+        let key = video_key(&video_path);
+        // Cache hit? Only for this exact file (size + mtime).
+        if let (Ok(cache_path), Some((size, mtime))) = (sub_cache_path_for(&video_path, track_id), key) {
             if let Ok(text) = std::fs::read_to_string(&cache_path) {
                 if let Ok(parsed) = serde_json::from_str::<SubCacheFile>(&text) {
-                    if parsed.schema == 1 && parsed.track_id == track_id {
+                    if parsed.schema == SUB_CACHE_SCHEMA
+                        && parsed.track_id == track_id
+                        && parsed.video_size == size
+                        && parsed.video_mtime == mtime
+                    {
                         crate::log!(
                             "subs",
                             "sub cache hit: {} ({} entries)",
@@ -187,12 +222,22 @@ pub async fn extract_embedded_subtitle(
                 }
             }
         }
-        let entries = extract_subs_blocking(&video_path, track_id)?;
+        let Extracted { entries, complete } = extract_subs_blocking(&video_path, track_id)?;
+        if !complete {
+            crate::log!(
+                "subs",
+                "embedded subs t{track_id}: extraction stopped early ({} entries) — not cached",
+                entries.len()
+            );
+            return Ok(entries);
+        }
         // Best-effort write to cache; don't fail extraction if disk is read-only.
-        if let Ok(cache_path) = sub_cache_path_for(&video_path, track_id) {
+        if let (Ok(cache_path), Some((video_size, video_mtime))) = (sub_cache_path_for(&video_path, track_id), key) {
             let cache = SubCacheFile {
-                schema: 1,
+                schema: SUB_CACHE_SCHEMA,
                 track_id,
+                video_size,
+                video_mtime,
                 entries: entries.clone(),
             };
             if let Ok(text) = serde_json::to_string(&cache) {
@@ -205,7 +250,18 @@ pub async fn extract_embedded_subtitle(
     .map_err(|e| format!("extract spawn: {e}"))?
 }
 
-fn extract_subs_blocking(video_path: &str, track_id: i64) -> Result<Vec<SubtitleEntry>, String> {
+/// Whole-extraction time budget. A sub-seek is normally a few ms; a slow
+/// share or odd file must not tie up a worker thread for minutes.
+const EXTRACT_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+/// How long to wait for `sub-start` to move after a `sub-seek` before
+/// treating the track as finished.
+const ADVANCE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+/// A scan that stops advancing at or past this share of the duration is
+/// taken as complete (the last line of a film is usually before the
+/// credits); earlier than that it's treated as possibly truncated.
+const COMPLETE_FRACTION: f64 = 0.8;
+
+fn extract_subs_blocking(video_path: &str, track_id: i64) -> Result<Extracted, String> {
     if !std::path::Path::new(video_path).exists() {
         return Err(format!("video file does not exist: {video_path}"));
     }
@@ -256,27 +312,50 @@ fn extract_subs_blocking(video_path: &str, track_id: i64) -> Result<Vec<Subtitle
     cmd_array(handle, &["seek", "0", "absolute"])
         .map_err(|e| format!("seek to 0 failed: {e}"))?;
 
+    let duration_s: f64 = mpv.get_property("duration").unwrap_or(0.0);
+    let started = std::time::Instant::now();
     let mut entries: Vec<SubtitleEntry> = Vec::new();
     let mut last_start_ms: i64 = -1;
     let max_entries = 100_000usize; // hard cap to avoid runaway
+    let mut complete = false;
 
     for _ in 0..max_entries {
-        // sub-seek 1 advances to the next subtitle event.
+        if started.elapsed() > EXTRACT_BUDGET {
+            crate::log!("subs:extract", "time budget ({EXTRACT_BUDGET:?}) used up after {} entries", entries.len());
+            break;
+        }
+        // sub-seek 1 advances to the next subtitle event; it fails when
+        // there is none.
         if cmd_array(handle, &["sub-seek", "1"]).is_err() {
+            complete = true;
             break;
         }
 
-        // Give libmpv a moment to update sub-start / sub-text properties.
-        // (sub-seek is async-ish; properties update after a frame.)
-        std::thread::sleep(std::time::Duration::from_millis(2));
-
-        let start_s: f64 = mpv.get_property("sub-start").unwrap_or(-1.0);
+        // sub-seek is asynchronous: sub-start updates once the seek has
+        // run. Read it until it moves past the previous line (usually the
+        // first read, a few ms) — a single fixed 2 ms wait read stale
+        // values on slow files and ended the scan early.
+        let wait_from = std::time::Instant::now();
+        let mut start_s: f64;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            start_s = mpv.get_property("sub-start").unwrap_or(-1.0);
+            let advanced = start_s >= 0.0 && ((start_s * 1000.0) as i64) > last_start_ms;
+            if advanced || wait_from.elapsed() > ADVANCE_WAIT {
+                break;
+            }
+        }
         let end_s: f64 = mpv.get_property("sub-end").unwrap_or(-1.0);
         let text: String = mpv.get_property("sub-text").unwrap_or_default();
 
         let start_ms = (start_s * 1000.0) as i64;
         if start_s < 0.0 || start_ms <= last_start_ms {
-            break; // wrapped, or no progress — done
+            // Wrapped or stopped advancing: the end of the track — unless
+            // that happened far from the end of the file, in which case the
+            // result may be truncated (returned, but not cached).
+            let last_s = last_start_ms.max(0) as f64 / 1000.0;
+            complete = duration_s <= 0.0 || last_s >= duration_s * COMPLETE_FRACTION;
+            break;
         }
         if !text.trim().is_empty() {
             entries.push(SubtitleEntry {
@@ -288,7 +367,7 @@ fn extract_subs_blocking(video_path: &str, track_id: i64) -> Result<Vec<Subtitle
         last_start_ms = start_ms;
     }
 
-    Ok(entries)
+    Ok(Extracted { entries, complete })
 }
 
 fn cmd_array(handle: *mut libmpv2_sys::mpv_handle, args: &[&str]) -> Result<(), String> {
@@ -365,10 +444,21 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err("only http(s) URLs are allowed".to_string());
     }
+    // Refuse characters that a shell or URL handler could interpret
+    // (whitespace splits args; quotes / metacharacters break out of them).
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '^' | '|' | '`'))
+    {
+        return Err("URL contains characters that aren't allowed".to_string());
+    }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/c", "start", "", &url])
+        // NOT `cmd /c start`: cmd would treat `&` in the URL as a command
+        // separator. rundll32 hands the URL straight to the protocol handler.
+        std::process::Command::new("rundll32")
+            .arg("url.dll,FileProtocolHandler")
+            .arg(&url)
             .spawn()
             .map_err(|e| format!("open url failed: {e}"))?;
     }

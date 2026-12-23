@@ -81,7 +81,10 @@ export function DeleteConfirmModal({
     return () => dec();
   }, [inc, dec]);
 
-  // Esc closes; Enter confirms.
+  // Esc closes. Enter = the friendly action (spec: General dialog
+  // principles): a focused button handles Enter itself (native click);
+  // anywhere else Enter cancels. Confirming a delete needs a click or
+  // Enter/Space on the focused confirm button.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (busy) return;
@@ -89,24 +92,47 @@ export function DeleteConfirmModal({
         e.preventDefault();
         onResolved();
       } else if (e.key === "Enter") {
+        const t = e.target as HTMLElement | null;
+        if (t && t.tagName === "BUTTON") return;
         e.preventDefault();
-        void confirm();
+        onResolved();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [busy, choice]);
+  }, [busy, onResolved]);
 
   const fileIds = rows.map((r) => r.file.id);
 
-  // Files on UNC / network shares can't be sent to the Recycle Bin —
-  // Windows requires a per-volume $RECYCLE.BIN that doesn't exist on
-  // SMB. For those, the "recycle" choice falls back to permanent
-  // deletion; warn the user up-front so they know "recycle bin" isn't
-  // an undo path here.
-  const networkRows = rows.filter(
-    (r) => r.file.path.startsWith("\\\\") || r.file.path.startsWith("//"),
+  // Files on a network share (UNC path or mapped network drive) can't
+  // be sent to the Recycle Bin — there's no $RECYCLE.BIN on SMB — so
+  // "recycle" deletes them permanently. Ask the backend (it knows
+  // mapped drive letters; in Client mode the Host checks its own
+  // paths). Until it answers, or if an older Host doesn't know the
+  // command, fall back to spotting UNC paths here.
+  const fileIdsKey = rows.map((r) => r.file.id).join(",");
+  const [permanentPaths, setPermanentPaths] = useState<Set<string> | null>(
+    null,
+  );
+  useEffect(() => {
+    let alive = true;
+    setPermanentPaths(null);
+    libraryIpc
+      .trashPreview(rows.map((r) => r.file.id))
+      .then((p) => {
+        if (alive) setPermanentPaths(new Set(p.permanent_paths));
+      })
+      .catch(() => {
+        /* keep the UNC fallback */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [fileIdsKey]);
+  const networkRows = rows.filter((r) =>
+    permanentPaths
+      ? permanentPaths.has(r.file.path)
+      : r.file.path.startsWith("\\\\") || r.file.path.startsWith("//"),
   );
   const hasNetworkFiles = networkRows.length > 0;
   const allNetworkFiles = networkRows.length === rows.length;
@@ -210,11 +236,14 @@ export function DeleteConfirmModal({
       onClick={() => !busy && onResolved()}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="delete-confirm-title"
         className="bg-fvp-surface border border-fvp-border rounded-lg shadow-2xl flex flex-col max-w-[520px] w-full"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="px-5 py-3 border-b border-fvp-border">
-          <div className="text-sm font-semibold text-fvp-text">
+          <div id="delete-confirm-title" className="text-sm font-semibold text-fvp-text">
             Delete {rows.length} movie{rows.length === 1 ? "" : "s"}?
           </div>
         </header>
@@ -336,7 +365,7 @@ export function DeleteConfirmModal({
                   ? "Network shares (SMB) don't have a Recycle Bin — the file will be permanently deleted from the server with no undo. Make sure you've got a backup if you need one."
                   : "Moves the video file to the OS Recycle Bin and drops the library record. Recoverable from Recycle Bin until you empty it."}
               </div>
-              {hasNetworkFiles && !allNetworkFiles && (
+              {hasNetworkFiles && !allNetworkFiles && choice !== "recycle" && (
                 <div className="text-[10px] text-fvp-warn mt-1">
                   ⚠ {networkRows.length} of {rows.length} are on a network
                   share and will be permanently deleted with no recycle-bin
@@ -345,6 +374,18 @@ export function DeleteConfirmModal({
               )}
             </div>
           </label>
+          {choice === "recycle" && hasNetworkFiles && (
+            <div
+              role="alert"
+              className="px-3 py-2 bg-fvp-err/10 border border-fvp-err text-fvp-err text-[11px] rounded"
+            >
+              ⚠ {networkRows.length} file{networkRows.length === 1 ? " is" : "s are"} on a
+              network share — the Recycle Bin can't hold{" "}
+              {networkRows.length === 1 ? "it" : "them"}, so{" "}
+              {networkRows.length === 1 ? "it'll" : "they'll"} be deleted
+              permanently.
+            </div>
+          )}
         </div>
 
         <footer className="px-5 py-3 border-t border-fvp-border flex items-center justify-between text-xs">
@@ -372,18 +413,21 @@ export function DeleteConfirmModal({
             <button
               onClick={onResolved}
               disabled={busy}
-              className="px-3 py-1 text-fvp-text hover:bg-fvp-surface2 rounded disabled:opacity-50"
+              autoFocus
+              className="px-4 py-1 bg-fvp-accent text-white rounded hover:opacity-90 disabled:opacity-50"
             >
               Cancel
             </button>
+            {/* Destructive action is visually deprioritised (spec):
+                outlined, never the filled primary button. */}
             <button
               onClick={() => void confirm()}
               disabled={busy}
               className={
-                "px-4 py-1 rounded text-white " +
+                "px-3 py-1 rounded border bg-transparent disabled:opacity-50 " +
                 (choice === "recycle"
-                  ? "bg-fvp-err hover:opacity-90"
-                  : "bg-fvp-accent hover:opacity-90")
+                  ? "border-fvp-err/60 text-fvp-err hover:bg-fvp-err/10"
+                  : "border-fvp-border text-fvp-text hover:bg-fvp-surface2")
               }
             >
               {busy

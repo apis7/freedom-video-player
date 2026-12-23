@@ -5,7 +5,15 @@ import { DEFAULT_CATEGORIES } from "../state/categories";
 import { playback, profileIpc } from "../ipc";
 import { libraryIpc } from "../ipc/library";
 import { flagsFromDto } from "../ipc/types";
-import { loadDraftForFile, resumeAutosave, suspendAutosave } from "../hooks/useAutosaveDraft";
+import {
+  blockAutosaveFor,
+  loadDraftForFile,
+  noteDraftOnDisk,
+  releaseAutosaveHold,
+  resumeAutosave,
+  suspendAutosave,
+} from "../hooks/useAutosaveDraft";
+import { beginFileChange, cancelFileChange, commitFileChange } from "../hooks/useMpvEventBridge";
 import { hasUnsavedWork, confirmDiscardUnsaved } from "./unsavedWork";
 import { autoLoadSubtitles } from "./addSubtitleFlow";
 import { pushRecentFile } from "./recentFiles";
@@ -57,6 +65,17 @@ const VIDEO_EXTENSIONS = [
 const AUDIO_EXTENSIONS = ["mp3", "flac", "wav", "ogg", "opus", "m4a", "aac"];
 const LOADING_FALLBACK_MS = 4000;
 const LOADING_TIMEOUT_MS = 10_000;
+
+// Open generations. Each openVideoPath takes a new, increasing one and
+// passes it to the backend (which skips a load that a newer open has
+// overtaken); only the newest open's completion touches the store.
+// Time-based so it keeps increasing across a webview reload (the backend
+// remembers the highest it has seen).
+let lastOpenGen = 0;
+function nextOpenGen(): number {
+  lastOpenGen = Math.max(Date.now() * 1000, lastOpenGen + 1);
+  return lastOpenGen;
+}
 
 // Module-level gate so rapid double-clicks of "Open file" don't fire two
 // dialogs / two concurrent libmpv opens.
@@ -214,80 +233,28 @@ export async function openVideoPath(
   console.log(
     `[fvp:open] openVideoPath: ${selected} targetMode=${targetMode} autoPlay=${autoPlay}`,
   );
-  // Hold autosave across the state reset below — see useAutosaveDraft.
-  suspendAutosave();
-  // Reset fingerprint cache — we'll recompute for the new file below.
-  useAppStore.setState({ currentFileFingerprint: null });
+  // Hold autosave from here until the new file's draft is loaded — see
+  // useAutosaveDraft. On a failed open the old file stays loaded and its
+  // autosave resumes as it was.
+  const prevDraftKnown = suspendAutosave();
+  const gen = nextOpenGen();
+  const isLatest = () => gen === lastOpenGen;
+  const prevState = useAppStore.getState();
+  const prevFile = prevState.currentFile;
+  const prevPosition = prevState.position;
+  const prevDuration = prevState.duration;
+  // The old file's position / duration must not leak into the new file:
+  // the Apply Engine waits for the new file's first real time-pos.
+  beginFileChange();
+  // Only the loading flags + playhead change before the open succeeds; the
+  // old file's snips / markers / history stay intact until then.
   useAppStore.setState({
     loading: true,
     videoReady: false,
     loadingTimedOut: false,
-    autosaveErrorShown: false,
-    detectedProfiles: [],
-    profileScanPending: true,
-    snips: [],
-    selectedSnipId: null,
-    selectedSnipIds: [],
-    activeSnipEdge: null,
-    snipLanes: {},
-    markers: [],
-    flags: [],
-    workStopMs: null,
-    completedAt: null,
-    past: [],
-    future: [],
-    skipThatPendingStartMs: null,
-    skipThatTrayActiveAt: null,
-    freezeFrameSrc: null,
-    subtitleTracks: [],
-    subtitleEntries: [],
-    audioTracks: [],
-    videoTracks: [],
-    deinterlaceOn: false,
-    // Player adjustments reset per file (night mode persists across files).
-    subDelayMs: 0,
-    audioDelayMs: 0,
-    videoRotate: 0,
-    colorEq: { brightness: 0, contrast: 0, gamma: 0, saturation: 0 },
-    chapters: [],
-    bookmarks: [],
-    imdbUrl: null,
-    groups: [],
-    authorshipHistory: [],
-    aspectRatio: "",
-    movieTitle: null,
-    movieYear: null,
-    mapsFiltered: null,
-    mapsUnfiltered: null,
-    movieDirector: null,
-    movieStars: [],
-    moviePlot: null,
-    imdbRating: null,
-    imdbId: null,
-    agendaNotice: null,
-    profileAuthor: null,
-    subtitleAllows: [],
-    cleanSubsMasked: 0,
-    cleanSubsFlags: [],
-    agendaPlaying: false,
-    // Reset save tracking for the new file. Tracker will recompute on the
-    // first state change after this clear; empty + no saved-snapshot = clean.
-    lastSavedSnapshot: null,
-    unsavedSinceExport: false,
-    lastSavedPath: null,
+    position: 0,
+    duration: 0,
   });
-  // Clear any aspect override from a previous file before the new file
-  // gets a chance to set its own (or fall back to native).
-  void playback.setAspectRatio("").catch(() => {});
-  // Reset per-file playback adjustments in libmpv. Night mode + subtitle
-  // scale/pos are session preferences and get re-applied after the new
-  // file loads (below).
-  void playback.setSubDelay(0).catch(() => {});
-  void playback.setAudioDelay(0).catch(() => {});
-  void playback.setVideoRotate(0).catch(() => {});
-  (["brightness", "contrast", "gamma", "saturation"] as const).forEach((k) =>
-    void playback.setVideoEq(k, 0).catch(() => {}),
-  );
 
   // Load timeout: if `loading` is still true after LOADING_TIMEOUT_MS, ask
   // the user whether to keep waiting or cancel. Fires once per open.
@@ -299,8 +266,24 @@ export async function openVideoPath(
   }, LOADING_TIMEOUT_MS);
 
   try {
-    await playback.openFile(selected);
+    try {
+      await playback.openFile(selected, gen);
+    } catch (err) {
+      if (!isLatest()) {
+        // Overtaken by a newer open: its outcome is the one that counts.
+        releaseAutosaveHold();
+        return;
+      }
+      throw err;
+    }
+    if (!isLatest()) {
+      // A newer open started while this one was loading; it owns the store.
+      releaseAutosaveHold();
+      return;
+    }
+    resetPerFileState(prevFile !== selected);
     useAppStore.setState({ currentFile: selected, playing: autoPlay });
+    commitFileChange();
     // Switch to the requested mode. Covers BOTH:
     //   - "player" (default) for cli-open-file, drag-drop, recent-files,
     //     BrokenFileModal recovery, etc.
@@ -369,15 +352,32 @@ export async function openVideoPath(
     }, 1500);
 
     // Restore saved draft (precedence over auto-loading a detected .free).
-    void loadDraftForFile(selected)
-      .then((draft) => {
-        if (draft && useAppStore.getState().currentFile === selected) {
-          applyDraft(draft, selected);
+    // The mtime is read BEFORE the draft so a write by another device in
+    // between is caught (and merged) at the next autosave. An autosave that
+    // exists but can't be read keeps autosave off for this file.
+    void (async () => {
+      let found = false;
+      try {
+        const mtime = await profileIpc.draftMtime(selected).catch(() => null);
+        const draft = await loadDraftForFile(selected);
+        found = draft != null;
+        if (useAppStore.getState().currentFile === selected) {
+          if (draft) applyDraft(draft, selected);
+          // With the applied FreeFile, so opening doesn't rewrite the
+          // autosave (or reset its name / notes / created).
+          noteDraftOnDisk(
+            selected,
+            mtime,
+            draft ? draft.snips.map((sn) => sn.id) : [],
+            draft?.freeFile ?? null,
+          );
         }
-        return draft != null;
-      })
-      .catch(() => false)
-      .then((found) => resumeAutosave(found));
+      } catch (err) {
+        blockAutosaveFor(selected, err);
+      } finally {
+        resumeAutosave(found);
+      }
+    })();
 
     // Quick profile pass, no delay (benchmark finding 6): a `.free` right
     // beside the video that is certainly its own (autosave pairing, or the
@@ -474,13 +474,95 @@ export async function openVideoPath(
       }
     })();
   } catch (err) {
-    resumeAutosave(false);
-    useAppStore.setState({ loading: false, loadingTimedOut: false, videoReady: true });
+    // The old file (if any) is still loaded with its state intact.
+    resumeAutosave(prevDraftKnown);
+    cancelFileChange();
+    useAppStore.setState({
+      loading: false,
+      loadingTimedOut: false,
+      videoReady: true,
+      position: prevPosition,
+      duration: prevDuration,
+    });
     console.error("openFile failed:", err);
     alert(`Failed to open file:\n${err}`);
   } finally {
     clearTimeout(timeoutTimer);
   }
+}
+
+/** Replace the old file's per-file state. Runs only once the new file
+ *  has opened, so a failed open leaves the old file's work untouched. */
+function resetPerFileState(differentFile: boolean): void {
+  useAppStore.setState({
+    currentFileFingerprint: null,
+    autosaveErrorShown: false,
+    detectedProfiles: [],
+    profileScanPending: true,
+    snips: [],
+    selectedSnipId: null,
+    selectedSnipIds: [],
+    activeSnipEdge: null,
+    snipLanes: {},
+    markers: [],
+    flags: [],
+    workStopMs: null,
+    completedAt: null,
+    past: [],
+    future: [],
+    skipThatPendingStartMs: null,
+    skipThatTrayActiveAt: null,
+    freezeFrameSrc: null,
+    subtitleTracks: [],
+    subtitleEntries: [],
+    audioTracks: [],
+    videoTracks: [],
+    deinterlaceOn: false,
+    // Player adjustments reset per file (night mode persists across files).
+    subDelayMs: 0,
+    audioDelayMs: 0,
+    videoRotate: 0,
+    colorEq: { brightness: 0, contrast: 0, gamma: 0, saturation: 0 },
+    chapters: [],
+    bookmarks: [],
+    imdbUrl: null,
+    groups: [],
+    authorshipHistory: [],
+    aspectRatio: "",
+    movieTitle: null,
+    movieYear: null,
+    mapsFiltered: null,
+    mapsUnfiltered: null,
+    movieDirector: null,
+    movieStars: [],
+    moviePlot: null,
+    imdbRating: null,
+    imdbId: null,
+    agendaNotice: null,
+    profileAuthor: null,
+    subtitleAllows: [],
+    cleanSubsMasked: 0,
+    cleanSubsFlags: [],
+    agendaPlaying: false,
+    // Reset save tracking for the new file. Tracker will recompute on the
+    // first state change after this clear; empty + no saved-snapshot = clean.
+    lastSavedSnapshot: null,
+    unsavedSinceExport: false,
+    lastSavedPath: null,
+    ...(differentFile ? { snipFilterCategory: null } : {}),
+  });
+  // Clear any aspect override from a previous file before the new file
+  // gets a chance to set its own (or fall back to native).
+  void playback.setAspectRatio("").catch(() => {});
+  // Reset per-file playback adjustments in libmpv. Night mode + subtitle
+  // scale/pos are session preferences and get re-applied after the new
+  // file loads (below).
+  void playback.setSubDelay(0).catch(() => {});
+  void playback.setAudioDelay(0).catch(() => {});
+  void playback.setVideoRotate(0).catch(() => {});
+  (["brightness", "contrast", "gamma", "saturation"] as const).forEach((k) =>
+    void playback.setVideoEq(k, 0).catch(() => {}),
+  );
 }
 
 function mergeCustomCategories(

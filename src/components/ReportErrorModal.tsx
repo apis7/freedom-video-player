@@ -118,6 +118,8 @@ export function ReportErrorModal() {
       onClick={close}
     >
       <div
+        role="dialog"
+        aria-modal="true"
         className="bg-fvp-surface border border-fvp-border rounded-lg shadow-2xl p-5 w-full max-w-2xl max-h-[90vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >

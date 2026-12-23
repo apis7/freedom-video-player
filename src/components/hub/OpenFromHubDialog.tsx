@@ -86,19 +86,29 @@ export function OpenFromHubDialog({ id }: { id: number }) {
     }
     setBusy(true);
     setError(null);
+    let path: string;
     try {
-      const path = await hubIpc.download(profile.id, video, profile.name);
-      close();
-      await applyDownloadedProfile(video, path);
-      const name = path.split(/[\\/]/).pop() ?? path;
-      useAppStore.getState().showToast(`Downloaded “${profile.name}” as ${name}. It’s turned on.`, "info", 7000);
+      path = await hubIpc.download(profile.id, video, profile.name);
     } catch (e) {
       const err = asHubError(e);
       if (err.code === "unauthorized" || err.code === "not_signed_in") await refreshAccount();
       setError(err.message);
-    } finally {
       setBusy(false);
+      return;
     }
+    // Apply first; close only once it worked, so a failure shows here
+    // instead of vanishing with the dialog.
+    try {
+      await applyDownloadedProfile(video, path);
+    } catch (e) {
+      const name = path.split(/[\\/]/).pop() ?? path;
+      setError(`Downloaded as ${name}, but opening it failed: ${e instanceof Error ? e.message : String(e)}`);
+      setBusy(false);
+      return;
+    }
+    close();
+    const name = path.split(/[\\/]/).pop() ?? path;
+    useAppStore.getState().showToast(`Downloaded “${profile.name}” as ${name}. It’s turned on.`, "info", 7000);
   };
 
   const film = profile ? `${profile.movie.title}${profile.movie.year ? ` (${profile.movie.year})` : ""}` : "";

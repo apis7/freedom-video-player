@@ -7,13 +7,19 @@ import { audioReplaceEngine } from "../utils/audioReplaceEngine";
 import { skipXfadeEngine } from "../utils/skipXfadeEngine";
 import { skipChainEnd } from "../utils/skipChain";
 import { MAX_BEEP_DURATION_MS } from "../ipc/types";
+import { isPositionValid } from "./useMpvEventBridge";
 import type { Snip, SnipAction } from "../ipc/types";
 
 // With event-driven position updates (useMpvEventBridge), state.position is
 // now fresh at libmpv's frame cadence (~16ms). The remaining latency we need
-// to compensate for is just the IPC round-trip on the action itself.
+// to compensate for is just the IPC round-trip on the action itself. These
+// are WALL-CLOCK budgets: at 2× speed the movie covers twice as much media
+// time in them, so they're scaled by the playback speed (see tickBody).
 const LATENCY_BUDGET_MS = 20;
 const FREEZE_LATENCY_MS = 80;
+/** While minimized rAF stops; the watchdog worker runs a pass whenever the
+ *  engine hasn't run for this long (one per 50 ms worker tick). */
+const WATCHDOG_IDLE_MS = 60;
 
 function actionPriority(a: SnipAction): number {
   switch (a.type) {
@@ -60,6 +66,9 @@ export function useProfileApplication() {
     /** Volume-gain (dB) currently applied for a Skip audio fade; null
      *  when the gain is untouched. */
     fadeDb: number | null;
+    /** Freeze-frame snip whose screenshot failed. Not retried until the
+     *  playhead leaves that snip (otherwise every frame retries, ~60/s). */
+    freezeFailedId: string | null;
   }>({
     mutedByUs: false,
     lastSkipFromMs: null,
@@ -68,6 +77,7 @@ export function useProfileApplication() {
     activeSnipId: null,
     beepSnipId: null,
     fadeDb: null,
+    freezeFailedId: null,
   });
 
   useEffect(() => {
@@ -139,8 +149,9 @@ export function useProfileApplication() {
     // Watchdog. requestAnimationFrame stops firing while the window is
     // minimized or fully covered — but the movie's audio keeps playing,
     // so silence / skip snips would stop being applied. A worker timer
-    // is not throttled in the background: whenever the engine hasn't run
-    // for 200 ms it runs a pass (~20 per second while hidden). The worker
+    // is not throttled in the background: on every 50 ms tick, if rAF
+    // hasn't run a pass for WATCHDOG_IDLE_MS, it runs one (~20 per second
+    // while hidden; ≤ ~50 ms late instead of the old ~250 ms). The worker
     // ticks only while the engine is awake (postMessage(true/false)).
     let watchdog: Worker | null = null;
     let watchdogUrl: string | null = null;
@@ -160,7 +171,7 @@ export function useProfileApplication() {
         // A pass stuck on an IPC call for 5 s is abandoned so the engine
         // can never stall for good.
         if (running && idle > 5000) running = false;
-        if (idle > 200) step();
+        if (idle > WATCHDOG_IDLE_MS) step();
       };
     } catch (err) {
       console.warn("[fvp:engine] background watchdog unavailable:", err);
@@ -206,13 +217,34 @@ export function useProfileApplication() {
       skipXfadeEngine.cancel();
     };
 
+    // A throw inside a pass must not kill the engine: the pass ends without
+    // reaching schedule() and only the slow watchdog would run it again.
+    // Each distinct error is logged once, not every frame.
+    const loggedErrors = new Set<string>();
     const tick = async () => {
+      try {
+        await tickBody();
+      } catch (err) {
+        const msg = err instanceof Error ? `${err.message}
+${err.stack ?? ""}` : String(err);
+        if (!loggedErrors.has(msg) && loggedErrors.size < 50) {
+          loggedErrors.add(msg);
+          console.error("[fvp:engine] pass failed (engine keeps running):", err);
+        }
+        schedule();
+      }
+    };
+
+    const tickBody = async () => {
       const state = useAppStore.getState();
       // state.position is push-fresh; no rAF projection / speed compensation
       // needed — what we read here is what libmpv reported on its last frame.
       const currentMs = state.position * 1000;
-      const probeMs = currentMs + (state.playing ? LATENCY_BUDGET_MS : 0);
-      const freezeProbeMs = currentMs + (state.playing ? FREEZE_LATENCY_MS : 0);
+      // Lookahead in MEDIA time: the wall-clock budget × playback speed.
+      const speed =
+        Number.isFinite(state.playbackSpeed) && state.playbackSpeed > 0 ? state.playbackSpeed : 1;
+      const probeMs = currentMs + (state.playing ? LATENCY_BUDGET_MS * speed : 0);
+      const freezeProbeMs = currentMs + (state.playing ? FREEZE_LATENCY_MS * speed : 0);
 
       const playingJustStarted = !ownership.current.prevPlaying && state.playing;
       const playingJustStopped = ownership.current.prevPlaying && !state.playing;
@@ -240,6 +272,14 @@ export function useProfileApplication() {
         return;
       }
 
+      // A new file is loading (or just started): state.position may still be
+      // the previous file's. Hold everything until libmpv reports the new
+      // file's first time-pos (the store change wakes the engine).
+      if (!isPositionValid()) {
+        schedule();
+        return;
+      }
+
       let activeSnips: Snip[] = [];
       if (state.mode === "creator") {
         activeSnips = state.snips;
@@ -247,6 +287,16 @@ export function useProfileApplication() {
         for (const p of state.detectedProfiles) {
           if (p.active) activeSnips = activeSnips.concat(p.profile.payload.snips);
         }
+      }
+
+      // A failed freeze screenshot is retried only after the playhead has
+      // left that snip.
+      if (ownership.current.freezeFailedId) {
+        const failedId = ownership.current.freezeFailedId;
+        const stillIn = activeSnips.some(
+          (s) => s.id === failedId && freezeProbeMs >= s.start_ms && currentMs < s.end_ms,
+        );
+        if (!stillIn) ownership.current.freezeFailedId = null;
       }
 
       // ── Skip audio fade ──
@@ -307,7 +357,8 @@ export function useProfileApplication() {
         if (
           upcomingFreeze &&
           !skipOverrides &&
-          ownership.current.freezeSnipId !== upcomingFreeze.id
+          ownership.current.freezeSnipId !== upcomingFreeze.id &&
+          ownership.current.freezeFailedId !== upcomingFreeze.id
         ) {
           if (ownership.current.freezeSnipId) {
             useAppStore.setState({ freezeFrameSrc: null });
@@ -321,7 +372,9 @@ export function useProfileApplication() {
                 useAppStore.setState({ freezeFrameSrc: src });
               }
             })
-            .catch(() => {
+            .catch((err) => {
+              console.warn(`[fvp:engine] 🖼 FREEZE pre-capture failed for snip ${targetId}:`, err);
+              ownership.current.freezeFailedId = targetId;
               if (ownership.current.freezeSnipId === targetId) {
                 ownership.current.freezeSnipId = null;
               }
@@ -340,8 +393,10 @@ export function useProfileApplication() {
         return;
       }
 
+      // The lookahead applies to snip STARTS only. Using it for the end
+      // too released a Silence ~20 ms (× speed) early — audible leaks.
       const containing = activeSnips.filter(
-        (s) => probeMs >= s.start_ms && probeMs < s.end_ms,
+        (s) => probeMs >= s.start_ms && currentMs < s.end_ms,
       );
 
       if (containing.length === 0) {
@@ -482,7 +537,10 @@ export function useProfileApplication() {
 
       // ── Freeze-frame (winner) ──
       if (winner.action.type === "freeze_frame") {
-        if (ownership.current.freezeSnipId !== winner.id) {
+        if (
+          ownership.current.freezeSnipId !== winner.id &&
+          ownership.current.freezeFailedId !== winner.id
+        ) {
           if (ownership.current.freezeSnipId) {
             useAppStore.setState({ freezeFrameSrc: null });
           }
@@ -499,10 +557,23 @@ export function useProfileApplication() {
             }
           } catch (err) {
             console.warn(`[fvp:engine] 🖼 FREEZE screenshot failed:`, err);
-            ownership.current.freezeSnipId = null;
+            ownership.current.freezeFailedId = targetId;
+            if (ownership.current.freezeSnipId === targetId) {
+              ownership.current.freezeSnipId = null;
+            }
           }
         }
-        if (ownership.current.mutedByUs) {
+        // A Silence snip overlapping the freeze still mutes: the freeze
+        // only wins the PICTURE.
+        const silenceToo = containing.some((s) => s.action.type === "silence");
+        if (silenceToo) {
+          if (!state.muted && !ownership.current.mutedByUs) {
+            try {
+              await playback.setMuted(true);
+              ownership.current.mutedByUs = true;
+            } catch {}
+          }
+        } else if (ownership.current.mutedByUs) {
           try { await playback.setMuted(false); } catch {}
           ownership.current.mutedByUs = false;
         }

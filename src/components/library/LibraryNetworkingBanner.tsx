@@ -5,8 +5,10 @@ import {
   getHostStateVersion,
   getLibraryMode,
   libraryIpc,
+  markHostReachable,
   subscribeHostState,
 } from "../../ipc/library";
+import { useAppStore } from "../../state/appStore";
 
 /**
  * Top-of-Library banner that surfaces Library Networking state when
@@ -89,10 +91,27 @@ export function LibraryNetworkingBanner() {
         </span>
         <button
           onClick={() => {
-            // testHostConnection's success bumps the stateVersion via
-            // clientCall's notify(), which re-renders this component
-            // through useSyncExternalStore. No manual force needed.
-            void libraryIpc.testHostConnection(endpoint.url, endpoint.token);
+            // testHostConnection is a local Tauri command, not a
+            // clientCall, so a good answer must clear the stale state
+            // itself (markHostReachable → notify → re-render).
+            void libraryIpc
+              .testHostConnection(endpoint.url, endpoint.token)
+              .then((r) => {
+                if (r.reachable && r.authenticated !== false) {
+                  markHostReachable();
+                } else if (r.reachable) {
+                  useAppStore
+                    .getState()
+                    .showToast("The Host answered but refused this device's key. Check Settings → Library Networking.", "error");
+                } else {
+                  useAppStore
+                    .getState()
+                    .showToast(`Still can't reach the Host${r.error ? `: ${r.error}` : "."}`, "error");
+                }
+              })
+              .catch((err) =>
+                useAppStore.getState().showToast(`Retry failed: ${err}`, "error"),
+              );
           }}
           className="ml-auto px-2 py-0.5 bg-fvp-bg border border-fvp-err rounded hover:bg-fvp-err/20"
         >

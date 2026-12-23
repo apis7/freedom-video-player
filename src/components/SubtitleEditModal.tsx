@@ -80,7 +80,7 @@ export function SubtitleEditModal({ startIndex, onClose }: Props) {
   }, [inc, dec]);
 
   const close = async () => {
-    if (dirty && !(await askConfirm("Discard your subtitle edits?", { title: "Unsaved edits", okLabel: "Discard" }))) return;
+    if (dirty && !(await askConfirm("Discard your subtitle edits?", { title: "Unsaved edits", okLabel: "Discard", destructive: true }))) return;
     onClose();
   };
 

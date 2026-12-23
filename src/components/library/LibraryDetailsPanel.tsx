@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { LibraryRow } from "../../ipc/library";
 import { libraryIpc } from "../../ipc/library";
 import { useAppStore } from "../../state/appStore";
@@ -121,11 +121,61 @@ function SingleRowPanel({
     null,
   );
 
+  // Notes editing state, kept in refs so the switch/unmount flush and
+  // the resync below see the latest values.
+  //   notesRef.identityId — whose notes the draft belongs to
+  //   notesRef.baseline   — last value known to be saved
+  //   notesRef.draft      — what's in the textarea
+  const notesRef = useRef<{ identityId: number | null; baseline: string; draft: string }>({
+    identityId: null,
+    baseline: "",
+    draft: "",
+  });
+  const notesFocusedRef = useRef(false);
+  const flushNotes = (): Promise<void> | null => {
+    const n = notesRef.current;
+    if (n.identityId === null || n.draft === n.baseline) return null;
+    const { identityId, draft } = n;
+    n.baseline = draft;
+    return libraryIpc.setNotes(identityId, draft).then(
+      () => onRefreshList(),
+      (err) => {
+        useAppStore.getState().showToast(`Notes save failed: ${err}`, "error");
+      },
+    );
+  };
+  const flushNotesRef = useRef(flushNotes);
+  flushNotesRef.current = flushNotes;
+
   useEffect(() => {
-    setNotesDraft(row?.identity.notes ?? "");
+    // Switching rows: save anything typed for the previous movie first
+    // (keyboard row changes don't always blur the textarea).
+    void flushNotesRef.current();
+    const notes = row?.identity.notes ?? "";
+    notesRef.current = { identityId: row?.identity.id ?? null, baseline: notes, draft: notes };
+    setNotesDraft(notes);
     setTagInput("");
     setPosterMenu(null);
   }, [row?.file.id]);
+
+  // Same row, notes changed elsewhere (bulk edit, sync, another device):
+  // take the new value unless the user is mid-edit.
+  useEffect(() => {
+    const n = notesRef.current;
+    const incoming = row?.identity.notes ?? "";
+    if (n.identityId !== (row?.identity.id ?? null)) return;
+    if (notesFocusedRef.current || n.draft !== n.baseline) return;
+    if (incoming === n.baseline) return;
+    notesRef.current = { ...n, baseline: incoming, draft: incoming };
+    setNotesDraft(incoming);
+  }, [row?.identity.notes, row?.identity.id]);
+
+  // Unmount: save pending notes.
+  useEffect(() => {
+    return () => {
+      void flushNotesRef.current();
+    };
+  }, []);
 
   if (!row) {
     return (
@@ -170,13 +220,9 @@ function SingleRowPanel({
       showToast(`Tag save failed: ${err}`, "error");
     }
   };
+  // Blur: save only when the text actually changed.
   const saveNotes = async () => {
-    try {
-      await libraryIpc.setNotes(id.id, notesDraft);
-      onRefreshList();
-    } catch (err) {
-      showToast(`Notes save failed: ${err}`, "error");
-    }
+    await flushNotes();
   };
   const setFlag = async (
     key:
@@ -457,8 +503,17 @@ function SingleRowPanel({
           </div>
           <textarea
             value={notesDraft}
-            onChange={(e) => setNotesDraft(e.target.value)}
-            onBlur={() => void saveNotes()}
+            onChange={(e) => {
+              notesRef.current.draft = e.target.value;
+              setNotesDraft(e.target.value);
+            }}
+            onFocus={() => {
+              notesFocusedRef.current = true;
+            }}
+            onBlur={() => {
+              notesFocusedRef.current = false;
+              void saveNotes();
+            }}
             rows={3}
             placeholder="freeform notes…"
             className="w-full bg-fvp-bg border border-fvp-border focus:border-fvp-accent rounded px-2 py-1 text-xs outline-none resize-y"
@@ -514,9 +569,12 @@ function SingleRowPanel({
       <div className="p-3 space-y-1 text-[11px]">
         <button
           onClick={() => {
-            void libraryIpc.refreshMetadata(id.id).then(() => {
-              showToast("Metadata refresh queued.", "info", 2500);
-            });
+            void libraryIpc
+              .refreshMetadata(id.id)
+              .then(() => {
+                showToast("Metadata refresh queued.", "info", 2500);
+              })
+              .catch((err) => showToast(`Metadata refresh failed: ${err}`, "error"));
           }}
           className="w-full px-2 py-1 bg-fvp-bg border border-fvp-border hover:border-fvp-muted rounded text-left"
         >
@@ -782,6 +840,7 @@ function BulkEditPanel({
     if (
       !await askConfirm(
         `Clear the custom thumbnail on ${identityIds.length} movies? Their TMDb poster (if any) will be used instead.`,
+        { okLabel: "Clear", destructive: true },
       )
     )
       return;

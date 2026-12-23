@@ -281,6 +281,15 @@ pub fn index_file(
                 params![file_id],
             )
             .map_err(|e| format!("touch unchanged file: {e}"))?;
+            // Re-home a row kept by "Remove folder, keep items" (its
+            // folder id no longer exists) once its folder is re-added.
+            // Matches nothing in the normal case.
+            let _ = conn.execute(
+                "UPDATE library_files SET watched_folder_id = ?2
+                 WHERE id = ?1 AND watched_folder_id != ?2
+                   AND watched_folder_id NOT IN (SELECT id FROM watched_folders)",
+                params![file_id, folder_id],
+            );
             return Ok((file_id, identity_id, false));
         }
     }
@@ -500,24 +509,68 @@ fn has_free_next_to(video: &Path) -> bool {
     let Some(stem) = video.file_stem().and_then(|s| s.to_str()) else {
         return false;
     };
-    let stem_lower = stem.to_lowercase();
+    let stem_lower = stem.trim().to_lowercase();
     let Ok(entries) = std::fs::read_dir(parent) else { return false };
+    let mut free_stems: std::collections::BTreeMap<String, std::path::PathBuf> =
+        std::collections::BTreeMap::new();
+    let mut video_stems: Vec<String> = Vec::new();
     for e in entries.flatten() {
         let p = e.path();
         let Some(ext) = p.extension().and_then(|s| s.to_str()) else { continue };
-        if !ext.eq_ignore_ascii_case("free") {
-            continue;
-        }
         let Some(name_stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
-        let lower = name_stem.to_lowercase();
-        if lower.ends_with(".fvp-autosave") {
-            continue;
-        }
-        if lower.starts_with(&stem_lower) {
-            return true;
+        let lower = name_stem.trim().to_lowercase();
+        if ext.eq_ignore_ascii_case("free") {
+            if !lower.ends_with(".fvp-autosave") {
+                free_stems.insert(lower, p.clone());
+            }
+        } else if is_video_extension(ext) {
+            video_stems.push(lower);
         }
     }
-    false
+    match_free_for_stem(&stem_lower, &free_stems, &video_stems).is_some()
+}
+
+/// Pick the `.free` that belongs to a video with (trimmed, lowercased)
+/// stem `stem`. `free_stems` maps lowercased `.free` stems (autosave
+/// sidecars already excluded) to paths; `video_stems` are the other videos
+/// in the same directory.
+///
+/// 1. An exact stem match wins ("Alien.mkv" ↔ "Alien.free").
+/// 2. Otherwise a named variant: the stem followed by a separator
+///    ("Alien Family.free", "Alien.Strict.free") — but never another
+///    word ("Alien.mkv" does NOT take "Aliens.free"), and never a `.free`
+///    that a longer sibling video stem claims ("Alien Resurrection.free"
+///    belongs to "Alien Resurrection.mkv", not "Alien.mkv").
+///
+/// Deterministic: BTreeMap order, first qualifying variant.
+fn match_free_for_stem(
+    stem: &str,
+    free_stems: &std::collections::BTreeMap<String, std::path::PathBuf>,
+    video_stems: &[String],
+) -> Option<std::path::PathBuf> {
+    if stem.is_empty() {
+        return None;
+    }
+    if let Some(p) = free_stems.get(stem) {
+        return Some(p.clone());
+    }
+    let is_variant_of = |free: &str, base: &str| -> bool {
+        free.len() > base.len()
+            && free.starts_with(base)
+            && free[base.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_alphanumeric())
+    };
+    free_stems
+        .iter()
+        .find(|(f, _)| {
+            is_variant_of(f, stem)
+                && !video_stems.iter().any(|o| {
+                    o.len() > stem.len() && (f.as_str() == o.as_str() || is_variant_of(f, o))
+                })
+        })
+        .map(|(_, p)| p.clone())
 }
 
 /// Read MAPS metadata from a `.free` file's payload, if any. Returns
@@ -638,10 +691,11 @@ pub fn refresh_free_siblings_in(
     for (dir, members) in by_dir {
         // One dir-scan picks up .free names AND sub names AND maps a
         // free name → full path so MAPS ingestion doesn't re-walk.
-        let mut free_stems: std::collections::HashMap<String, std::path::PathBuf> =
-            std::collections::HashMap::new();
+        let mut free_stems: std::collections::BTreeMap<String, std::path::PathBuf> =
+            std::collections::BTreeMap::new();
         let mut sub_stems: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        let video_stems: Vec<String> = members.iter().map(|(_, s, _)| s.clone()).collect();
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for e in entries.flatten() {
                 let p = e.path();
@@ -671,10 +725,7 @@ pub fn refresh_free_siblings_in(
         let resolved: Vec<_> = members
             .into_iter()
             .map(|(file_id, stem_lower, full_path)| {
-                let free_path = free_stems
-                    .iter()
-                    .find(|(f, _)| f.starts_with(&stem_lower))
-                    .map(|(_, p)| p.clone());
+                let free_path = match_free_for_stem(&stem_lower, &free_stems, &video_stems);
                 let complete = free_path.as_deref().map(free_is_complete).unwrap_or(false);
                 let maps = free_path.as_deref().map(read_maps_from_free);
                 (file_id, stem_lower, full_path, free_path, complete, maps)
@@ -755,8 +806,8 @@ pub fn refresh_free_siblings_in(
 pub fn refresh_free_siblings_for_path(db: &LibraryDb, video_path: &str) -> Result<(), String> {
     let path = Path::new(video_path);
     let Some(parent) = path.parent() else { return Ok(()) };
-    let mut free_stems: std::collections::HashMap<String, std::path::PathBuf> =
-        std::collections::HashMap::new();
+    let mut free_stems: std::collections::BTreeMap<String, std::path::PathBuf> =
+        std::collections::BTreeMap::new();
     if let Ok(entries) = std::fs::read_dir(parent) {
         for e in entries.flatten() {
             let p = e.path();
@@ -798,17 +849,18 @@ pub fn refresh_free_siblings_for_path(db: &LibraryDb, video_path: &str) -> Resul
         })
         .collect();
     drop(stmt);
-    for (file_id, p) in candidates {
-        let stem_lower = Path::new(&p)
+    let stem_of = |p: &str| {
+        Path::new(p)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .trim()
-            .to_lowercase();
-        let free_path = free_stems
-            .iter()
-            .find(|(f, _)| f.starts_with(&stem_lower))
-            .map(|(_, p)| p.clone());
+            .to_lowercase()
+    };
+    let video_stems: Vec<String> = candidates.iter().map(|(_, p)| stem_of(p)).collect();
+    for (file_id, p) in candidates {
+        let stem_lower = stem_of(&p);
+        let free_path = match_free_for_stem(&stem_lower, &free_stems, &video_stems);
         let new_val: i64 = if free_path.is_some() { 1 } else { 0 };
         let _ = conn.execute(
             "UPDATE library_files SET has_free_sibling = ?1
@@ -976,7 +1028,7 @@ pub fn list_files_with_identity(db: &LibraryDb) -> Result<Vec<(LibraryFile, Libr
                 imdb_id: r.get(26)?,
                 imdb_rating: r.get(27)?,
                 poster_url: r.get(28)?,
-                poster_local_path: r.get(29)?,
+                poster_local_path: crate::library::poster_cache::resolve_for_device(r.get(29)?),
                 custom_thumbnail_path: r.get(30)?,
                 notes: r.get(31)?,
                 family_rating: r.get(32)?,
@@ -1088,5 +1140,173 @@ mod non_media_tests {
             .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, vec!["movie.mkv".to_string()]);
+    }
+}
+
+/// Fold file row `from` into file row `into` (same movie, `from` is the
+/// stale/missing copy), then delete `from`. Watch history MERGES
+/// (directive): `from`'s watch-log rows move to `into`; the newer watch
+/// progress / last-watched wins; watched stays set if either had it.
+/// One transaction — all or nothing.
+pub fn merge_file_row_into(
+    conn: &rusqlite::Connection,
+    from: i64,
+    into: i64,
+) -> Result<(), String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("merge {from}→{into}: begin: {e}"))?;
+    tx.execute(
+        "UPDATE library_watch_log SET file_id = ?2 WHERE file_id = ?1",
+        params![from, into],
+    )
+    .map_err(|e| format!("merge {from}→{into}: move watch log: {e}"))?;
+    tx.execute(
+        "UPDATE library_files AS t
+            SET watch_progress_ms = CASE
+                    WHEN COALESCE(f.last_watched_at, 0) > COALESCE(t.last_watched_at, 0)
+                    THEN f.watch_progress_ms ELSE t.watch_progress_ms END,
+                last_watched_at = CASE
+                    WHEN COALESCE(f.last_watched_at, 0) > COALESCE(t.last_watched_at, 0)
+                    THEN f.last_watched_at ELSE t.last_watched_at END,
+                watched = MAX(t.watched, f.watched)
+           FROM (SELECT watch_progress_ms, last_watched_at, watched
+                   FROM library_files WHERE id = ?1) AS f
+          WHERE t.id = ?2",
+        params![from, into],
+    )
+    .map_err(|e| format!("merge {from}→{into}: progress: {e}"))?;
+    tx.execute("DELETE FROM library_files WHERE id = ?1", params![from])
+        .map_err(|e| format!("merge {from}→{into}: delete: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("merge {from}→{into}: commit: {e}"))
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    fn setup() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE library_files (
+                id INTEGER PRIMARY KEY, watch_progress_ms INTEGER NOT NULL DEFAULT 0,
+                last_watched_at INTEGER, watched INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE library_watch_log (
+                id INTEGER PRIMARY KEY,
+                file_id INTEGER NOT NULL REFERENCES library_files(id) ON DELETE CASCADE,
+                started_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn merge_keeps_history_and_newer_progress() {
+        let conn = setup();
+        conn.execute_batch(
+            "INSERT INTO library_files VALUES (1, 5000, 200, 1);
+             INSERT INTO library_files VALUES (2, 100, 100, 0);
+             INSERT INTO library_watch_log (file_id, started_at) VALUES (1, 150), (1, 200), (2, 100);",
+        )
+        .unwrap();
+        merge_file_row_into(&conn, 1, 2).unwrap();
+        let (p, at, w): (i64, i64, i64) = conn
+            .query_row(
+                "SELECT watch_progress_ms, last_watched_at, watched FROM library_files WHERE id = 2",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((p, at, w), (5000, 200, 1));
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM library_watch_log WHERE file_id = 2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 3);
+        let gone: i64 = conn
+            .query_row("SELECT COUNT(*) FROM library_files WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(gone, 0);
+    }
+
+    #[test]
+    fn merge_keeps_target_progress_when_newer() {
+        let conn = setup();
+        conn.execute_batch(
+            "INSERT INTO library_files VALUES (1, 5000, 100, 0);
+             INSERT INTO library_files VALUES (2, 700, 300, 0);",
+        )
+        .unwrap();
+        merge_file_row_into(&conn, 1, 2).unwrap();
+        let (p, at): (i64, i64) = conn
+            .query_row(
+                "SELECT watch_progress_ms, last_watched_at FROM library_files WHERE id = 2",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((p, at), (700, 300));
+    }
+}
+
+#[cfg(test)]
+mod free_match_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    fn frees(names: &[&str]) -> BTreeMap<String, PathBuf> {
+        names
+            .iter()
+            .map(|n| (n.to_lowercase(), PathBuf::from(format!("{n}.free"))))
+            .collect()
+    }
+    fn vids(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_lowercase()).collect()
+    }
+
+    #[test]
+    fn alien_does_not_take_aliens() {
+        let f = frees(&["Aliens"]);
+        assert_eq!(match_free_for_stem("alien", &f, &vids(&["alien", "aliens"])), None);
+        assert_eq!(
+            match_free_for_stem("aliens", &f, &vids(&["alien", "aliens"])),
+            Some(PathBuf::from("Aliens.free"))
+        );
+    }
+
+    #[test]
+    fn exact_wins_over_variant() {
+        let f = frees(&["Movie Family", "Movie"]);
+        assert_eq!(match_free_for_stem("movie", &f, &vids(&["movie"])), Some(PathBuf::from("Movie.free")));
+    }
+
+    #[test]
+    fn named_variant_matches_deterministically() {
+        let f = frees(&["Movie.Strict", "Movie Family"]);
+        // BTreeMap order: "movie family" < "movie.strict".
+        assert_eq!(
+            match_free_for_stem("movie", &f, &vids(&["movie"])),
+            Some(PathBuf::from("Movie Family.free"))
+        );
+    }
+
+    #[test]
+    fn longer_sibling_video_claims_its_free() {
+        let f = frees(&["Alien Resurrection"]);
+        let v = vids(&["alien", "alien resurrection"]);
+        assert_eq!(match_free_for_stem("alien", &f, &v), None);
+        assert_eq!(
+            match_free_for_stem("alien resurrection", &f, &v),
+            Some(PathBuf::from("Alien Resurrection.free"))
+        );
+        // Without the sibling video the variant rule applies.
+        assert!(match_free_for_stem("alien", &f, &vids(&["alien"])).is_some());
+    }
+
+    #[test]
+    fn empty_stem_matches_nothing() {
+        assert_eq!(match_free_for_stem("", &frees(&["x"]), &[]), None);
     }
 }

@@ -51,23 +51,31 @@ fn parse_stem(stem: &str) -> ParsedFilename {
         })
         .collect();
 
-    // Walk tokens, find the FIRST 4-digit year between 1900 and 2099 that's
-    // a standalone token. Title is everything before; trailing junk
-    // (resolution, codec, group, etc.) is discarded.
+    // Pick the release year among standalone 4-digit tokens 1900-2099 that
+    // appear before the first tech-spec token ("1080p", "x264", ...):
+    //   1. a year in parentheses/brackets wins ("Blade Runner 2049 (1982)");
+    //   2. otherwise the LAST candidate that isn't the first token
+    //      ("2012.2009" → "2012", 2009);
+    //   3. a year-like first token alone is part of the title ("1917",
+    //      "2001 A Space Odyssey").
+    // Title is everything before the chosen year; trailing junk is dropped.
     let tokens: Vec<&str> = normalized.split_whitespace().collect();
-    let mut year_idx: Option<usize> = None;
-    for (i, t) in tokens.iter().enumerate() {
-        // Allow trailing punctuation glued to the year (rare but happens).
-        let cleaned: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
-        if cleaned.len() == 4 {
-            if let Ok(y) = cleaned.parse::<i64>() {
-                if (1900..=2099).contains(&y) {
-                    year_idx = Some(i);
-                    break;
-                }
-            }
-        }
-    }
+    let techspec_cut = tokens
+        .iter()
+        .position(|t| is_techspec_token(&t.to_lowercase()))
+        .unwrap_or(tokens.len());
+    let candidates: Vec<usize> = tokens[..techspec_cut]
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| year_of_token(t).is_some())
+        .map(|(i, _)| i)
+        .collect();
+    let bracketed = candidates.iter().copied().find(|&i| {
+        let t = tokens[i];
+        i > 0 && (t.starts_with('(') || t.starts_with('['))
+    });
+    let year_idx: Option<usize> =
+        bracketed.or_else(|| candidates.iter().copied().filter(|&i| i > 0).last());
     let (title_tokens, year) = match year_idx {
         Some(i) => (
             tokens[..i].to_vec(),
@@ -105,7 +113,36 @@ fn parse_stem(stem: &str) -> ParsedFilename {
         .trim()
         .to_string();
 
+    // Never return an empty title: a bare "(2016)" stem names the file
+    // after the number rather than leaving the title blank.
+    if title.is_empty() {
+        if let Some(y) = year {
+            return ParsedFilename { title: y.to_string(), year: None };
+        }
+        let fallback = s.trim().to_string();
+        let title = if fallback.is_empty() {
+            stem.trim()
+                .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']'))
+                .trim()
+                .to_string()
+        } else {
+            fallback
+        };
+        return ParsedFilename { title, year: None };
+    }
+
     ParsedFilename { title, year }
+}
+
+/// A standalone year-like token (1900-2099), allowing wrapping punctuation
+/// such as "(2016)" or "2016,". Tokens like "2023-08-14" don't qualify.
+fn year_of_token(t: &str) -> Option<i64> {
+    let cleaned: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
+    if cleaned.len() != 4 {
+        return None;
+    }
+    let y = cleaned.parse::<i64>().ok()?;
+    (1900..=2099).contains(&y).then_some(y)
 }
 
 fn is_techspec_token(lower: &str) -> bool {
@@ -199,5 +236,60 @@ mod tests {
         let r = p("Family Reunion 2023-08-14");
         assert_eq!(r.title, "Family Reunion 2023-08-14");
         assert_eq!(r.year, None);
+    }
+
+    #[test]
+    fn year_only_title() {
+        let r = p("1917");
+        assert_eq!(r.title, "1917");
+        assert_eq!(r.year, None);
+    }
+
+    #[test]
+    fn year_title_with_year() {
+        let r = p("2012.2009");
+        assert_eq!(r.title, "2012");
+        assert_eq!(r.year, Some(2009));
+        let r = p("1917 (2019) 1080p");
+        assert_eq!(r.title, "1917");
+        assert_eq!(r.year, Some(2019));
+        let r = p("1917.2019.1080p.BluRay.x264-GROUP");
+        assert_eq!(r.title, "1917");
+        assert_eq!(r.year, Some(2019));
+    }
+
+    #[test]
+    fn leading_year_is_part_of_title() {
+        let r = p("2001 A Space Odyssey");
+        assert_eq!(r.title, "2001 A Space Odyssey");
+        assert_eq!(r.year, None);
+        let r = p("2001.A.Space.Odyssey.1968.1080p");
+        assert_eq!(r.title, "2001 A Space Odyssey");
+        assert_eq!(r.year, Some(1968));
+    }
+
+    #[test]
+    fn bracketed_year_wins() {
+        let r = p("Blade Runner 2049 (1982)");
+        assert_eq!(r.title, "Blade Runner 2049");
+        assert_eq!(r.year, Some(1982));
+        let r = p("Blade Runner 2049 (2017) [1080p]");
+        assert_eq!(r.title, "Blade Runner 2049");
+        assert_eq!(r.year, Some(2017));
+    }
+
+    #[test]
+    fn year_after_techspec_ignored() {
+        let r = p("Movie.Title.2020.1080p.WEB-DL.1999-GROUP");
+        assert_eq!(r.title, "Movie Title");
+        assert_eq!(r.year, Some(2020));
+    }
+
+    #[test]
+    fn never_empty_title() {
+        let r = p("(2016)");
+        assert!(!r.title.is_empty());
+        let r = p("[GROUP] 2016");
+        assert_eq!(r.title, "2016");
     }
 }

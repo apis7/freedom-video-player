@@ -283,27 +283,38 @@ pub fn run() {
                             // AND an is_missing row, the is_missing row is
                             // a leftover and the present row already owns
                             // the user's watch_progress / tags / etc.
+                            // Watch history MERGES into the present row
+                            // (log rows move, newer progress wins) rather
+                            // than being deleted with the stale row.
                             library::boot::phase("move_duplicate_purge", || {
                                 let conn = db.lock();
-                                match conn.execute(
-                                    "DELETE FROM library_files
-                                      WHERE is_missing = 1
-                                        AND identity_id IN (
-                                          SELECT identity_id FROM library_files
-                                            WHERE is_missing = 0
-                                            GROUP BY identity_id
-                                        )",
-                                    [],
-                                ) {
-                                    Ok(n) if n > 0 => log!(
+                                let pairs: Vec<(i64, i64)> = conn
+                                    .prepare(
+                                        "SELECT m.id,
+                                                (SELECT MIN(p.id) FROM library_files p
+                                                  WHERE p.identity_id = m.identity_id AND p.is_missing = 0)
+                                           FROM library_files m
+                                          WHERE m.is_missing = 1
+                                            AND EXISTS (SELECT 1 FROM library_files p
+                                                         WHERE p.identity_id = m.identity_id AND p.is_missing = 0)",
+                                    )
+                                    .and_then(|mut s| {
+                                        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                                            .and_then(|it| it.collect())
+                                    })
+                                    .unwrap_or_default();
+                                let mut merged = 0usize;
+                                for (stale, present) in pairs {
+                                    match library::index::merge_file_row_into(&conn, stale, present) {
+                                        Ok(()) => merged += 1,
+                                        Err(e) => log!("library", "move-duplicate purge: {e}"),
+                                    }
+                                }
+                                if merged > 0 {
+                                    log!(
                                         "library",
-                                        "move-duplicate purge: removed {n} stale is_missing row(s) whose identity already has a present row (legacy MOVE-LIKELY leftovers)"
-                                    ),
-                                    Ok(_) => {}
-                                    Err(e) => log!(
-                                        "library",
-                                        "move-duplicate purge: DELETE failed: {e}"
-                                    ),
+                                        "move-duplicate purge: merged {merged} stale is_missing row(s) into their identity's present row (watch history kept)"
+                                    );
                                 }
                             });
                             // Spin up the scan orchestrator. The synchronous
@@ -364,7 +375,7 @@ pub fn run() {
                             });
                             // Sync mode tick — just a thread spawn.
                             library::boot::phase("sync_init", || {
-                                library::sync::init(db.clone());
+                                library::sync::init(app.app_handle().clone(), db.clone());
                             });
                             app.manage(db);
                         }
@@ -556,6 +567,9 @@ pub fn run() {
             commands::library::library_scan_share_for_watchable_dirs,
             commands::library::library_set_host_address,
             commands::library::library_rotate_auth_token,
+            commands::library::library_set_readonly_key_enabled,
+            commands::library::library_regenerate_readonly_key,
+            commands::library::library_set_client_device_key,
             commands::library::library_host_server_status,
             commands::library::library_test_host_connection,
             commands::library::library_read_home_discovery,
@@ -571,6 +585,7 @@ pub fn run() {
             commands::library::library_first_run_complete,
             commands::library::library_sync_status,
             commands::library::library_sync_push_now,
+            commands::library::library_sync_conflict,
             commands::library::library_sync_pull_now,
             commands::library::library_sync_set_cadence,
             commands::library::library_set_poster_cache_cap,
@@ -586,6 +601,7 @@ pub fn run() {
             commands::library::library_smart_tmdb_search,
             commands::library::library_remove_files,
             commands::library::library_trash_files,
+            commands::library::library_trash_preview,
             commands::library::library_log_open,
             commands::library::library_reorder_collection,
             commands::library::library_reorder_series,
@@ -620,6 +636,7 @@ pub fn run() {
             commands::profile::verify_profile,
             commands::profile::save_draft,
             commands::profile::load_draft,
+            commands::profile::draft_mtime,
             commands::profile::delete_draft,
             commands::profile::file_exists,
             commands::profile::is_directory,

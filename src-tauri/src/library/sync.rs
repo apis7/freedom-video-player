@@ -24,12 +24,19 @@
 //! SQLite handle, so it leaves a marker and the change takes effect
 //! on next launch. Push is hot — VACUUM INTO works on a live DB.
 //!
-//! On a launch where the sync file is newer than the local DB, we
-//! consume the marker BEFORE opening the DB (mirrors snapshot's
-//! consume_restore_marker behavior).
+//! "Newer" = the share file's (mtime, size) differs from what this
+//! device recorded right after its own last push / last adoption
+//! (`library-sync-stamp.txt` next to library.db). Then this device
+//! does NOT push (it would overwrite another desktop's or the Pi
+//! gateway's changes); it schedules a pull instead. The marker is
+//! consumed BEFORE opening the DB on the next launch (mirrors
+//! snapshot's consume_restore_marker behavior).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::OnceLock;
+
+use tauri::Emitter;
 
 use crate::library::LibraryDb;
 
@@ -41,15 +48,51 @@ pub const DEFAULT_CADENCE_MINUTES: i64 = 5;
 pub const SYNC_FILE_NAME: &str = "library-sync.db";
 
 static TICK_STARTED: OnceLock<()> = OnceLock::new();
+static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+/// `SELECT total_changes()` on the (single, shared) DB connection as of
+/// this device's last successful push — or as of launch, before any
+/// push. Every write in FVP goes through that one connection, so a
+/// higher count now = local changes the share copy doesn't have.
+/// -1 = not known yet (treated as "has changes").
+static CHANGES_AT_LAST_PUSH: AtomicI64 = AtomicI64::new(-1);
+/// The "another device updated the shared library" notice went out.
+static CONFLICT_NOTIFIED: AtomicBool = AtomicBool::new(false);
+
+/// Event emitted (once per session) when the share copy was changed by
+/// another device AND this device has local changes that won't sync.
+pub const CONFLICT_EVENT: &str = "library-sync-conflict";
+
+fn total_changes(conn: &rusqlite::Connection) -> i64 {
+    conn.query_row("SELECT total_changes()", [], |r| r.get(0))
+        .unwrap_or(i64::MAX)
+}
+
+/// Local changes since the last successful push (or since launch)?
+fn has_unpushed_changes(db: &LibraryDb) -> bool {
+    let base = CHANGES_AT_LAST_PUSH.load(Ordering::SeqCst);
+    base < 0 || total_changes(&db.lock()) > base
+}
+
+/// For the frontend: true once the conflict notice has gone out, so a
+/// listener mounted after the event (window reload) still shows it.
+pub fn conflict_notified() -> bool {
+    CONFLICT_NOTIFIED.load(Ordering::SeqCst)
+}
 
 /// Start the once-per-minute tick. Idempotent. Called from setup()
 /// after the DB is opened. The tick respects the current mode — it's
 /// a no-op when mode != "sync".
-pub fn init(db: LibraryDb) {
+pub fn init(app: tauri::AppHandle, db: LibraryDb) {
     if TICK_STARTED.set(()).is_err() {
         return;
     }
+    let _ = APP.set(app);
     std::thread::spawn(move || {
+        // Baseline for "local changes since the last push": whatever
+        // the previous session left unpushed is not counted (a failed
+        // close-push is retried by this session's first tick).
+        CHANGES_AT_LAST_PUSH.store(total_changes(&db.lock()), Ordering::SeqCst);
         // First check soon after launch so a fresh install pushes
         // its baseline DB to the sync file quickly.
         std::thread::sleep(std::time::Duration::from_secs(45));
@@ -102,7 +145,6 @@ fn maybe_tick(db: &LibraryDb) -> Result<bool, String> {
     let last_push = read_setting_i64(db, SYNC_LAST_PUSH_AT_KEY);
     let next_push_due = last_push + (cadence_min * 60);
     let sync_path = home.join(SYNC_FILE_NAME);
-    let mut did_something = false;
 
     // FRESH-DEVICE GUARD. On Device #2 joining an existing library
     // (picked the share's home folder for the first time), the
@@ -143,59 +185,219 @@ fn maybe_tick(db: &LibraryDb) -> Result<bool, String> {
         }
     }
 
-    // Push FIRST when due. This protects the user's local edits BEFORE
-    // we schedule any pull. Earlier code returned out of this function
-    // as soon as a pull-needed condition was detected, which meant
-    // that once sync_mtime drifted past local_mtime (very easy with
-    // SQLite WAL mode - writes go to .db-wal, leaving the .db mtime
-    // stale), the push branch below was never reached AGAIN. Series
-    // creations, custom thumbnails, and other DB mutations stayed in
-    // the local file and were lost on next launch when the scheduled
-    // pull restored the share's stale state.
+    // Did someone else (another desktop, or the GeniusOS gateway on the
+    // Pi, which writes library-sync.db while every desktop is closed)
+    // write the share copy since this device last pushed or adopted it?
+    // If so, pushing would overwrite their changes: adopt theirs instead
+    // (restore marker, effective next launch) and push nothing. Checked
+    // every tick, push due or not, so a change is noticed within a
+    // minute. Compares the share file against the (mtime, size) this
+    // device read back from the share file right after its own last
+    // push — the same file's own metadata both times, so PC/NAS clock
+    // skew doesn't matter.
+    let decision = push_decision(db.path(), &sync_path, last_push);
+    if let PushDecision::Pull(reason) = decision {
+        // Checked BEFORE our own bookkeeping write below.
+        let dirty = has_unpushed_changes(db);
+        if schedule_pull_once(db.path(), &sync_path)? {
+            crate::log!(
+                "library:sync",
+                "push SUPPRESSED, pull scheduled for next launch: {reason}"
+            );
+            set_setting_i64(db, SYNC_LAST_PULL_AT_KEY, now);
+            if !dirty {
+                // That write was ours, not a user change: re-baseline.
+                CHANGES_AT_LAST_PUSH.store(total_changes(&db.lock()), Ordering::SeqCst);
+            }
+        }
+        // Nothing local to lose → stay quiet; the pull just happens on
+        // next launch. Local changes (now, or made later this session —
+        // this runs every tick) → tell the user once.
+        if dirty && !CONFLICT_NOTIFIED.swap(true, Ordering::SeqCst) {
+            crate::log!(
+                "library:sync",
+                "CONFLICT: share copy changed by another device and this device has unpushed changes — notifying the user"
+            );
+            if let Some(app) = APP.get() {
+                let _ = app.emit(CONFLICT_EVENT, ());
+            }
+        }
+        return Ok(true);
+    }
     if now >= next_push_due {
-        // Touch the local DB file BEFORE the VACUUM INTO push so its
-        // mtime advances to "now". Without this, WAL-mode writes keep
-        // the .db file's mtime frozen at whenever the last full
-        // checkpoint was, which trips the pull-needed comparison
-        // below forever. Touch is a no-op if the path doesn't exist.
-        let _ = touch_file(db.path());
         push_now(db, &sync_path)?;
-        set_setting_i64(db, SYNC_LAST_PUSH_AT_KEY, now);
         crate::log!(
             "library:sync",
             "push: mode={mode} → mirror written (cadence={cadence_min}min)"
         );
-        did_something = true;
+        return Ok(true);
     }
-    // Pull check is sync-mode-only and runs INDEPENDENT of the push
-    // above. Both can fire in the same tick.
-    if mode == "sync" && sync_path.is_file() {
-        let local_mtime = mtime_unix(db.path());
-        let sync_mtime = mtime_unix(&sync_path);
-        // 5-second slop to absorb clock skew on SMB.
-        if sync_mtime > local_mtime + 5 {
-            crate::log!(
-                "library:sync",
-                "pull-needed: sync_mtime={sync_mtime} > local_mtime={local_mtime} — scheduling restore on next launch"
-            );
-            schedule_pull(db.path(), &sync_path)?;
-            set_setting_i64(db, SYNC_LAST_PULL_AT_KEY, now);
-            did_something = true;
-        }
-    }
-    Ok(did_something)
+    Ok(false)
 }
 
-/// Set a file's mtime to "now" without modifying its contents. Used
-/// after a sync push to suppress the SQLite-WAL-mode pull-needed loop
-/// (writes go to .db-wal, leaving .db's mtime frozen, so the share
-/// always looks newer than local even though their content is in sync).
-fn touch_file(p: &Path) -> std::io::Result<()> {
-    let _ = std::fs::OpenOptions::new()
-        .write(true)
-        .open(p)
-        .and_then(|f| f.set_modified(std::time::SystemTime::now()));
-    Ok(())
+// ── Share-copy ownership stamp ──────────────────────────────────────
+//
+// After every push (and after adopting the share copy on launch) this
+// device records the share file's (mtime, size) as seen right then, in
+// a small file next to library.db. It is per-device state, so it lives
+// OUTSIDE the DB (the DB travels between devices with every pull).
+// Before any push the share file is stat'ed again: a different stamp
+// means another writer replaced it, and this device must not push over
+// it. No marker inside the DB is needed, so a writer that knows nothing
+// about it (the Pi gateway) is still detected.
+
+/// (mtime, size) of the share copy as stat'ed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShareStamp {
+    pub mtime_ns: i128,
+    pub size: u64,
+}
+
+/// SMB servers may round timestamps; our own push is recognised within
+/// this window (another writer would also need the identical size).
+const STAMP_MTIME_TOLERANCE_NS: i128 = 2_000_000_000;
+/// Before stamps existed (first run after upgrade): the share copy is
+/// "someone else's" when its mtime is this much later than this device's
+/// recorded last push time (PC clock; generous for PC/NAS skew).
+const LEGACY_PUSH_SLOP_SECS: i64 = 120;
+/// Roughly the smallest library-sync.db FVP writes for an empty library.
+const SCAFFOLD_MAX_BYTES: u64 = 64 * 1024;
+
+impl ShareStamp {
+    fn matches(&self, other: &ShareStamp) -> bool {
+        self.size == other.size
+            && (self.mtime_ns - other.mtime_ns).abs() <= STAMP_MTIME_TOLERANCE_NS
+    }
+}
+
+pub fn stat_share(p: &Path) -> Option<ShareStamp> {
+    let m = std::fs::metadata(p).ok()?;
+    if !m.is_file() {
+        return None;
+    }
+    let mt = m.modified().ok()?;
+    let mtime_ns = match mt.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_nanos() as i128,
+        Err(e) => -(e.duration().as_nanos() as i128),
+    };
+    Some(ShareStamp { mtime_ns, size: m.len() })
+}
+
+fn stamp_file(db_path: &Path) -> PathBuf {
+    db_path.with_file_name("library-sync-stamp.txt")
+}
+
+/// The stamp recorded for `sync_path`, if any (a stamp for a different
+/// home folder doesn't count).
+pub fn read_stamp(db_path: &Path, sync_path: &Path) -> Option<ShareStamp> {
+    let text = std::fs::read_to_string(stamp_file(db_path)).ok()?;
+    let mut lines = text.lines();
+    let path = lines.next()?;
+    if !path.eq_ignore_ascii_case(&sync_path.to_string_lossy()) {
+        return None;
+    }
+    let mtime_ns = lines.next()?.trim().parse().ok()?;
+    let size = lines.next()?.trim().parse().ok()?;
+    Some(ShareStamp { mtime_ns, size })
+}
+
+pub fn write_stamp(db_path: &Path, sync_path: &Path, stamp: ShareStamp) {
+    let file = stamp_file(db_path);
+    let tmp = file.with_extension("txt.tmp");
+    let body = format!(
+        "{}\n{}\n{}\n",
+        sync_path.to_string_lossy(),
+        stamp.mtime_ns,
+        stamp.size
+    );
+    let res = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &file));
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        crate::log!("library:sync", "write share stamp FAILED: {e}");
+    }
+}
+
+/// Record the share copy as "in step with this device" right now.
+fn record_share_stamp(db_path: &Path, sync_path: &Path) {
+    match stat_share(sync_path) {
+        Some(s) => write_stamp(db_path, sync_path, s),
+        None => crate::log!("library:sync", "stamp: could not stat {} after push", sync_path.display()),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PushDecision {
+    Push,
+    Pull(String),
+}
+
+/// May this device push over the share copy? Pure, for tests.
+pub fn decide_push(
+    recorded: Option<ShareStamp>,
+    share: Option<ShareStamp>,
+    last_push_at: i64,
+) -> PushDecision {
+    let Some(share) = share else {
+        return PushDecision::Push; // nothing there to overwrite
+    };
+    match recorded {
+        Some(rec) if rec.matches(&share) => PushDecision::Push,
+        Some(rec) => PushDecision::Pull(format!(
+            "share copy changed since this device last pushed/adopted it (recorded size={} mtime_ns={}, now size={} mtime_ns={})",
+            rec.size, rec.mtime_ns, share.size, share.mtime_ns
+        )),
+        None if last_push_at <= 0 => {
+            if share.size <= SCAFFOLD_MAX_BYTES {
+                // Only an empty scaffold from another fresh device.
+                PushDecision::Push
+            } else {
+                PushDecision::Pull(format!(
+                    "this device has never pushed and a share copy exists ({} bytes) — adopting it first",
+                    share.size
+                ))
+            }
+        }
+        None => {
+            // First run after the stamp was introduced.
+            let share_secs = (share.mtime_ns / 1_000_000_000) as i64;
+            if share_secs > last_push_at + LEGACY_PUSH_SLOP_SECS {
+                PushDecision::Pull(format!(
+                    "no stamp yet; share copy (mtime {share_secs}) is newer than this device's last push ({last_push_at})"
+                ))
+            } else {
+                PushDecision::Push
+            }
+        }
+    }
+}
+
+fn push_decision(db_path: &Path, sync_path: &Path, last_push_at: i64) -> PushDecision {
+    if force_push_file(db_path).exists() {
+        // The user restored a snapshot: their choice wins over the share copy.
+        return PushDecision::Push;
+    }
+    decide_push(read_stamp(db_path, sync_path), stat_share(sync_path), last_push_at)
+}
+
+fn force_push_file(db_path: &Path) -> PathBuf {
+    db_path.with_file_name("library-sync-force-push")
+}
+
+/// Called after the user restored a SNAPSHOT (not the share copy): the
+/// next push may overwrite the share copy even though it isn't ours,
+/// otherwise the next tick would see "share changed" and pull the share
+/// copy back over the restore. Cleared by the next successful push.
+pub fn note_local_restore(db_path: &Path) {
+    if let Err(e) = std::fs::write(force_push_file(db_path), b"1") {
+        crate::log!("library:sync", "write force-push marker FAILED: {e}");
+    }
+}
+
+/// Called by the restore path after the share copy has been adopted as
+/// the local DB: from now on that copy counts as "ours".
+pub fn note_adopted_share_copy(db_path: &Path, sync_path: &Path, stamp: ShareStamp) {
+    write_stamp(db_path, sync_path, stamp);
+    let _ = std::fs::remove_file(force_push_file(db_path));
 }
 
 /// Write a fresh copy of the local DB to the sync file. Uses
@@ -214,8 +416,16 @@ pub fn push_now(db: &LibraryDb, sync_path: &Path) -> Result<(), String> {
     let local = std::env::temp_dir().join(format!("fvp_sync_push_{}.db", std::process::id()));
     // VACUUM INTO refuses to write over an existing file.
     let _ = std::fs::remove_file(&local);
-    {
+    let changes_in_copy = {
         let conn = db.lock();
+        // Recorded inside the pushed copy, and before the change count is
+        // taken, so this bookkeeping write doesn't read as a user edit.
+        let _ = crate::library::db::set_setting(
+            &conn,
+            SYNC_LAST_PUSH_AT_KEY,
+            &now_unix().to_string(),
+        );
+        let n = total_changes(&conn);
         conn.execute(
             &format!(
                 "VACUUM INTO '{}'",
@@ -224,7 +434,8 @@ pub fn push_now(db: &LibraryDb, sync_path: &Path) -> Result<(), String> {
             [],
         )
         .map_err(|e| format!("VACUUM INTO {}: {e}", local.display()))?;
-    }
+        n
+    };
     // Copy to the share under a temp name, then rename over the real
     // file. A leftover `.tmp` from an interrupted push (crash, SMB drop)
     // used to make every later push fail with "output file already
@@ -244,6 +455,11 @@ pub fn push_now(db: &LibraryDb, sync_path: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("rename {} → {}: {e}", tmp.display(), sync_path.display()));
     }
+    // What the share copy looks like right after OUR write — the next
+    // push checks it is still exactly this before overwriting.
+    record_share_stamp(db.path(), sync_path);
+    CHANGES_AT_LAST_PUSH.store(changes_in_copy, Ordering::SeqCst);
+    let _ = std::fs::remove_file(force_push_file(db.path()));
     crate::log!(
         "library:sync",
         "push: wrote {} in {:?} ({} bytes)",
@@ -291,11 +507,20 @@ pub fn force_pull(db: &LibraryDb) -> Result<PathBuf, String> {
     Ok(sync_path)
 }
 
-/// Force a sync push regardless of cadence. UI-triggered.
+/// Force a sync push regardless of cadence. UI-triggered, and the
+/// close-time push. Never pushes in Client mode (the local DB is only a
+/// cache of the Host's) or over a share copy someone else wrote since
+/// this device last pushed it (a pull is scheduled instead).
 pub fn force_push(db: &LibraryDb) -> Result<PathBuf, String> {
     let t0 = std::time::Instant::now();
-    let home = home_folder_or_busy(db)?;
-    crate::log!("library:sync", "force_push: home folder read in {:?}", t0.elapsed());
+    let (mode, home, last_push) = status_or_busy(db)?;
+    crate::log!("library:sync", "force_push: settings read in {:?}", t0.elapsed());
+    if mode == "client" {
+        return Err(
+            "Client mode: this install's library is a cache of the Host's, so it is never pushed to the home folder."
+                .to_string(),
+        );
+    }
     let home = home.ok_or_else(|| {
         "No home folder set. Pick one in Settings → Library before syncing.".to_string()
     })?;
@@ -310,8 +535,14 @@ pub fn force_push(db: &LibraryDb) -> Result<PathBuf, String> {
         ));
     }
     let sync_path = home.join(SYNC_FILE_NAME);
+    if let PushDecision::Pull(reason) = push_decision(db.path(), &sync_path, last_push) {
+        let _ = schedule_pull_once(db.path(), &sync_path);
+        crate::log!("library:sync", "force_push: SUPPRESSED, pull scheduled: {reason}");
+        return Err(format!(
+            "Not pushed: the library copy in the home folder was changed by another device. It will be adopted on the next launch (your current library is backed up first). ({reason})"
+        ));
+    }
     push_now(db, &sync_path)?;
-    set_setting_i64(db, SYNC_LAST_PUSH_AT_KEY, now_unix());
     Ok(sync_path)
 }
 
@@ -330,6 +561,24 @@ fn schedule_pull(db_path: &Path, sync_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `schedule_pull` unless the same pull is already pending. Ok(true)
+/// when the marker was newly written.
+fn schedule_pull_once(db_path: &Path, sync_path: &Path) -> Result<bool, String> {
+    let marker = db_path.with_file_name("library-restore-from");
+    if let Ok(existing) = std::fs::read_to_string(&marker) {
+        if existing.trim() == sync_path.to_string_lossy() {
+            return Ok(false);
+        }
+        // A snapshot restore the user asked for is pending — don't
+        // replace it with a pull.
+        if !existing.trim().is_empty() {
+            return Ok(false);
+        }
+    }
+    schedule_pull(db_path, sync_path)?;
+    Ok(true)
+}
+
 fn home_folder(db: &LibraryDb) -> Option<PathBuf> {
     let conn = db.lock();
     crate::library::db::get_setting(&conn, "home_folder_path")
@@ -338,18 +587,22 @@ fn home_folder(db: &LibraryDb) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// `home_folder` for the close path: gives up (and names the lock
-/// holder in the log) rather than wait on a thread stuck on the NAS.
-fn home_folder_or_busy(db: &LibraryDb) -> Result<Option<PathBuf>, String> {
+/// (mode, home folder, last push time) for the close path: gives up
+/// (and names the lock holder in the log) rather than wait on a thread
+/// stuck on the NAS.
+fn status_or_busy(db: &LibraryDb) -> Result<(String, Option<PathBuf>, i64), String> {
     let Some(conn) = db.try_lock_for(std::time::Duration::from_millis(1500)) else {
         let holder = crate::library::db::last_lock_holder();
         crate::log!("library:sync", "force_push: DB busy, held by {holder}");
         return Err(format!("Library database busy (held by {holder})"));
     };
-    Ok(crate::library::db::get_setting(&conn, "home_folder_path")
-        .ok()
-        .flatten()
-        .map(PathBuf::from))
+    let get = |k: &str| crate::library::db::get_setting(&conn, k).ok().flatten();
+    let mode = get("library_mode").unwrap_or_else(|| "standalone".to_string());
+    let home = get("home_folder_path").map(PathBuf::from);
+    let last_push = get(SYNC_LAST_PUSH_AT_KEY)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    Ok((mode, home, last_push))
 }
 
 fn read_status(db: &LibraryDb) -> (String, Option<String>, i64) {
@@ -443,5 +696,77 @@ pub fn read_full_status(db: &LibraryDb) -> SyncStatus {
         last_push_at: read_setting_i64(db, SYNC_LAST_PUSH_AT_KEY),
         last_pull_at: read_setting_i64(db, SYNC_LAST_PULL_AT_KEY),
         cadence_minutes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn st(secs: i64, size: u64) -> ShareStamp {
+        ShareStamp { mtime_ns: secs as i128 * 1_000_000_000, size }
+    }
+
+    #[test]
+    fn push_when_share_matches_own_last_push() {
+        let s = st(1_000, 500_000);
+        assert_eq!(decide_push(Some(s), Some(s), 990), PushDecision::Push);
+        // SMB timestamp rounding within tolerance still counts as ours.
+        assert_eq!(decide_push(Some(s), Some(st(1_001, 500_000)), 990), PushDecision::Push);
+    }
+
+    #[test]
+    fn pull_when_someone_else_wrote_share() {
+        let ours = st(1_000, 500_000);
+        // Pi rewrote it 9 minutes later, same page count (same size).
+        assert!(matches!(
+            decide_push(Some(ours), Some(st(1_540, 500_000)), 990),
+            PushDecision::Pull(_)
+        ));
+        // Another desktop pushed a different size at the same second.
+        assert!(matches!(
+            decide_push(Some(ours), Some(st(1_000, 512_000)), 990),
+            PushDecision::Pull(_)
+        ));
+    }
+
+    #[test]
+    fn push_when_no_share_copy() {
+        assert_eq!(decide_push(None, None, 0), PushDecision::Push);
+        assert_eq!(decide_push(Some(st(1, 1)), None, 5), PushDecision::Push);
+    }
+
+    #[test]
+    fn joining_device_pulls_first() {
+        assert!(matches!(
+            decide_push(None, Some(st(1_000, 900_000)), 0),
+            PushDecision::Pull(_)
+        ));
+        // An empty scaffold from another fresh device is not worth adopting.
+        assert_eq!(decide_push(None, Some(st(1_000, 40_000)), 0), PushDecision::Push);
+    }
+
+    #[test]
+    fn upgrade_without_stamp_uses_last_push_time() {
+        // Share written by us at close (mtime just before last_push_at).
+        assert_eq!(decide_push(None, Some(st(995, 900_000)), 1_000), PushDecision::Push);
+        // Share written by the Pi long after our last push.
+        assert!(matches!(
+            decide_push(None, Some(st(1_000 + 600, 900_000)), 1_000),
+            PushDecision::Pull(_)
+        ));
+    }
+
+    #[test]
+    fn stamp_roundtrip_is_keyed_by_share_path() {
+        let dir = std::env::temp_dir().join(format!("fvp_stamp_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("library.db");
+        let share = PathBuf::from(r"\NAS\Jay_Movies\library-sync.db");
+        let s = ShareStamp { mtime_ns: 1_234_567_890_123, size: 77 };
+        write_stamp(&db, &share, s);
+        assert_eq!(read_stamp(&db, &share), Some(s));
+        assert_eq!(read_stamp(&db, Path::new(r"\NAS\Other\library-sync.db")), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

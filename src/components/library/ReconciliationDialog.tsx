@@ -639,6 +639,7 @@ function ComparisonCard({
             if (
               !await askConfirm(
                 `Send "${fileName}" to the Recycle Bin AND remove it from the library?\n\nThe other side of this pair will remain.`,
+                { title: "Delete file?", okLabel: "Delete", destructive: true },
               )
             )
               return;

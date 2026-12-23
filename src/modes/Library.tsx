@@ -52,6 +52,7 @@ import { AnalyticsDashboard } from "../components/library/AnalyticsDashboard";
 import { FreeformNotesModal } from "../components/library/FreeformNotesModal";
 import { WishlistModal } from "../components/library/WishlistModal";
 import { AutoDetectSeriesModal } from "../components/library/AutoDetectSeriesModal";
+import { FamilyModeExplainerModal } from "../components/library/FamilyModeExplainerModal";
 import { BrokenFileModal } from "../components/library/BrokenFileModal";
 import { AutoDetectSeasonsModal } from "../components/library/AutoDetectSeasonsModal";
 import { RwbSpinner } from "../components/LoadingOverlay";
@@ -211,7 +212,7 @@ export function LibraryMode() {
     useState<LibrarySettingsSnapshot | null>(null);
   const [pinPrompt, setPinPrompt] = useState<{
     reason: string;
-    onSuccess: () => void;
+    onSuccess: (pin: string) => void;
   } | null>(null);
   const [probablePairs, setProbablePairs] = useState<ProbablePair[]>([]);
   const [activePairIdx, setActivePairIdx] = useState<number | null>(null);
@@ -247,13 +248,24 @@ export function LibraryMode() {
   const [refreshingIdentityIds, setRefreshingIdentityIds] = useState<
     Set<number>
   >(() => new Set());
+  // Safety-timeout handles for markRefreshing, cleared on unmount so no
+  // setState lands on an unmounted Library.
+  const refreshTimersRef = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    const timers = refreshTimersRef.current;
+    return () => {
+      for (const t of timers) window.clearTimeout(t);
+      timers.clear();
+    };
+  }, []);
   const markRefreshing = (identityId: number) => {
     setRefreshingIdentityIds((prev) => {
       const next = new Set(prev);
       next.add(identityId);
       return next;
     });
-    window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
+      refreshTimersRef.current.delete(timer);
       setRefreshingIdentityIds((prev) => {
         if (!prev.has(identityId)) return prev;
         const next = new Set(prev);
@@ -261,6 +273,7 @@ export function LibraryMode() {
         return next;
       });
     }, 30_000);
+    refreshTimersRef.current.add(timer);
   };
   // Filters & Search section in the sidebar — collapsed by default so
   // the eye lands on All Movies / Collections / Series first. The user
@@ -340,7 +353,13 @@ export function LibraryMode() {
   // Tools → "Look for upgrades" when they want to review pairs.
 
   const familyViewOn = librarySettings?.family_view_enabled ?? false;
-  void (librarySettings?.family_view_allowed ?? false); // kept for now — may re-introduce
+  // Directive: the header toggle exists only when a PIN is set AND
+  // Settings → "Enable Family View capability" is on. While Family View
+  // is ON it always shows, so it can be turned off with the PIN.
+  const familyToggleVisible =
+    familyViewOn ||
+    ((librarySettings?.has_pin ?? false) &&
+      (librarySettings?.family_view_allowed ?? false));
 
   const refreshFolders = useCallback(async () => {
     try {
@@ -350,14 +369,28 @@ export function LibraryMode() {
     }
   }, [showToast]);
 
+  // Overlapping refreshes (scan-done + list-changed + a user action) can
+  // resolve out of order; only the newest request may apply its rows.
+  const refreshSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const refreshItems = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     try {
-      setRows(await libraryIpc.listItems());
+      const fresh = await libraryIpc.listItems();
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return;
+      setRows(fresh);
       setListRefreshToken((n) => n + 1);
     } catch (err) {
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return;
       showToast(`List items failed: ${err}`, "error");
     } finally {
-      setInitialLoadComplete(true);
+      if (mountedRef.current) setInitialLoadComplete(true);
     }
   }, [showToast]);
 
@@ -379,6 +412,13 @@ export function LibraryMode() {
   // batched several state updates together. The clock UI lives in a
   // tiny isolated <ClockReadout/> component near the bottom of this
   // file so only that component re-renders on tick.
+
+  // Latest committed rows, for async handlers that must not read state
+  // through a setState updater.
+  const rowsRef = useRef(rows);
+  useEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
 
   // Backend event subscriptions.
   useEffect(() => {
@@ -441,22 +481,20 @@ export function LibraryMode() {
     const flush = async () => {
       flushTimer = null;
       if (pendingIds.size === 0) return;
-      const ids = Array.from(pendingIds);
+      const ids = new Set(pendingIds);
       pendingIds.clear();
-      // Snapshot CURRENT rows via the setter to get the latest values.
-      const fileIds: number[] = [];
-      setRows((prev) => {
-        for (const r of prev) {
-          if (ids.includes(r.identity.id)) fileIds.push(r.file.id);
-        }
-        return prev;
-      });
+      // Read the latest committed rows from a ref — computing ids inside
+      // a setRows updater isn't safe (React may run it later).
+      const fileIds = rowsRef.current
+        .filter((r) => ids.has(r.identity.id))
+        .map((r) => r.file.id);
       if (fileIds.length === 0) return;
       const fresh = await Promise.all(
         fileIds.map((id) =>
           libraryIpc.getRow(id).catch(() => null as LibraryRow | null),
         ),
       );
+      if (cancelled) return;
       const byFileId = new Map<number, LibraryRow>();
       for (const r of fresh) {
         if (r) byFileId.set(r.file.id, r);
@@ -503,6 +541,14 @@ export function LibraryMode() {
           target.tagName === "TEXTAREA" ||
           target.isContentEditable);
       if (inField) return;
+      // Never act behind an open dialog (Delete here would open a second
+      // delete prompt over e.g. the Duplicate Catcher).
+      if (
+        useAppStore.getState().openModalCount > 0 ||
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A")) {
         e.preventDefault();
         setSelectedFileIds(new Set(filteredRows.map((r) => r.file.id)));
@@ -514,7 +560,21 @@ export function LibraryMode() {
         selectedFileIds.size > 0
       ) {
         e.preventDefault();
-        const targets = rows.filter((r) => selectedFileIds.has(r.file.id));
+        // Only rows the user can SEE (current filter/scope). Synthetic
+        // series tiles aren't files — skip them and say so, rather than
+        // deleting every episode behind a tile.
+        const visibleSelected = filteredRows.filter((r) =>
+          selectedFileIds.has(r.file.id),
+        );
+        const targets = visibleSelected.filter((r) => !r.__synthetic_series);
+        const skippedSeries = visibleSelected.length - targets.length;
+        if (skippedSeries > 0) {
+          showToast(
+            `Skipped ${skippedSeries} series tile${skippedSeries === 1 ? "" : "s"} — open a series to delete its episodes.`,
+            "info",
+            4000,
+          );
+        }
         if (targets.length > 0) {
           actlog(
             "menu",
@@ -527,7 +587,8 @@ export function LibraryMode() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, filters, selectedFileIds]);
+    // (filteredRows is declared below; these are its inputs.)
+  }, [rows, deferredFilters, familyViewOn, activeScope, selectedFileIds, showToast]);
 
   // Derived: filtered & ordered rows the views render.
   // Active scope (collection / series) narrows the pool BEFORE the
@@ -1152,6 +1213,7 @@ export function LibraryMode() {
               if (
                 !await askConfirm(
                   `Delete series "${s.series_name}"? Movies stay in the library; they'll just be ungrouped.`,
+                  { title: "Delete series?", okLabel: "Delete", destructive: true },
                 )
               )
                 return;
@@ -1823,9 +1885,11 @@ export function LibraryMode() {
             <path d="M3 17v-4h4" />
           </svg>
         </button>
-        {/* Family Mode toggle. Always visible. PIN required to flip
-            OFF once enabled — PIN setup is in Settings. Clicking when
-            no PIN configured surfaces the explainer modal. */}
+        {/* Family Mode toggle. Per directive it appears only when a PIN
+            is set AND Settings → "Enable Family View capability" is on
+            (or while Family View is ON, so it can be turned off). PIN
+            required to flip OFF — the backend checks it too. */}
+        {familyToggleVisible && (
         <button
           onClick={() => {
             if (!librarySettings?.has_pin) {
@@ -1840,9 +1904,9 @@ export function LibraryMode() {
             } else {
               setPinPrompt({
                 reason: "Family Mode is on. Enter the PIN to turn it off.",
-                onSuccess: () => {
+                onSuccess: (pin) => {
                   void libraryIpc
-                    .setFamilyViewEnabled(false)
+                    .setFamilyViewEnabled(false, pin)
                     .then(reloadSettings)
                     .catch((err) => showToast(`${err}`, "error"));
                 },
@@ -1866,6 +1930,7 @@ export function LibraryMode() {
         >
           {familyViewOn ? "🛡 Family Mode" : "🛡"}
         </button>
+        )}
         <button
           onClick={() => {
             actlog("header", "open Roulette");
@@ -1892,7 +1957,14 @@ export function LibraryMode() {
                   "tools",
                   `duplicates result: ${clusters.length} cluster${clusters.length === 1 ? "" : "s"}`,
                 );
-                setDuplicateClusters(clusters);
+                // Family View: tools must not surface hidden titles.
+                setDuplicateClusters(
+                  familyViewOn
+                    ? clusters.filter(
+                        (c) => !c.files.some((f) => f.identity.non_family_friendly),
+                      )
+                    : clusters,
+                );
               } catch (err) {
                 showToast(`Duplicate scan failed: ${err}`, "error");
               }
@@ -1902,7 +1974,14 @@ export function LibraryMode() {
             actlog("tools", "run upgrades scan");
             void (async () => {
               try {
-                const pairs = await libraryIpc.findProbablePairs();
+                const allPairs = await libraryIpc.findProbablePairs();
+                const pairs = familyViewOn
+                  ? allPairs.filter(
+                      (p) =>
+                        !p.left.identity.non_family_friendly &&
+                        !p.right.identity.non_family_friendly,
+                    )
+                  : allPairs;
                 actlog(
                   "tools",
                   `upgrades result: ${pairs.length} pair${pairs.length === 1 ? "" : "s"}`,
@@ -1943,7 +2022,15 @@ export function LibraryMode() {
                   "tools",
                   `possible-duplicates result: ${pairs.length} pair${pairs.length === 1 ? "" : "s"}`,
                 );
-                setPossibleDupPairs(pairs);
+                setPossibleDupPairs(
+                  familyViewOn
+                    ? pairs.filter(
+                        (p) =>
+                          !p.a.row.identity.non_family_friendly &&
+                          !p.b.row.identity.non_family_friendly,
+                      )
+                    : pairs,
+                );
               } catch (err) {
                 showToast(`Possible-duplicate scan failed: ${err}`, "error");
               }
@@ -2111,6 +2198,7 @@ export function LibraryMode() {
               if (
                 !await askConfirm(
                   `Remove ${brokenCount} broken library entr${brokenCount === 1 ? "y" : "ies"} (files that no longer exist on disk)?\n\nNothing is deleted from disk — this only drops the library rows.`,
+                  { okLabel: "Remove", destructive: true },
                 )
               )
                 return;
@@ -2556,10 +2644,10 @@ export function LibraryMode() {
       {pinPrompt && (
         <PinPromptModal
           reason={pinPrompt.reason}
-          onSuccess={() => {
+          onSuccess={(pin) => {
             const cb = pinPrompt.onSuccess;
             setPinPrompt(null);
-            cb();
+            cb(pin);
           }}
           onCancel={() => setPinPrompt(null)}
         />
@@ -2642,6 +2730,7 @@ export function LibraryMode() {
       {analyticsOpen && (
         <AnalyticsDashboard
           rows={rows}
+          familyViewOn={familyViewOn}
           onClose={() => setAnalyticsOpen(false)}
           onJumpToSeries={(seriesId, name) => {
             actlog("tools", `analytics → jump to series ${seriesId} "${name}"`);
@@ -2651,7 +2740,13 @@ export function LibraryMode() {
       )}
       {autoSeriesOpen && (
         <AutoDetectSeriesModal
-          rows={rows}
+          /* Family View: never propose non-family-friendly titles
+             (spec: "All tools should respect this"). */
+          rows={
+            familyViewOn
+              ? rows.filter((r) => !r.identity.non_family_friendly)
+              : rows
+          }
           existingSeries={(() => {
             const seen = new Map<number, string>();
             for (const r of rows) {
@@ -2688,6 +2783,7 @@ export function LibraryMode() {
             const parent = segs.slice(0, -1).join("\\");
             const grandparent = segs.slice(0, -2).join("\\");
             return rows.filter((r) => {
+              if (familyViewOn && r.identity.non_family_friendly) return false;
               const p = r.file.path.split(/[\\/]/).slice(0, -1).join("\\");
               const gp = r.file.path
                 .split(/[\\/]/)
@@ -3173,7 +3269,10 @@ function ScanProgressBadge({
           const next = !throttled;
           actlog("scan", `throttle → ${next}`);
           setThrottled(next);
-          void libraryIpc.scanThrottle(next);
+          void libraryIpc.scanThrottle(next).catch((err) => {
+            setThrottled(!next);
+            useAppStore.getState().showToast(`Throttle failed: ${err}`, "error");
+          });
         }}
         className={
           "text-[10px] px-1.5 py-0.5 rounded border " +
@@ -3192,84 +3291,17 @@ function ScanProgressBadge({
       <button
         onClick={() => {
           actlog("scan", "cancel requested");
-          void libraryIpc.scanCancel();
+          void libraryIpc
+            .scanCancel()
+            .catch((err) =>
+              useAppStore.getState().showToast(`Cancel scan failed: ${err}`, "error"),
+            );
         }}
         className="text-[10px] px-1.5 py-0.5 rounded border border-fvp-err/40 text-fvp-err hover:bg-fvp-err/10"
         title="Stop the current scan immediately"
       >
         ✕ Cancel
       </button>
-    </div>
-  );
-}
-
-/** Themed popup shown when the user clicks the Family Mode icon but
- *  hasn't set up a PIN yet. Explains what Family Mode does and routes
- *  them to Settings to configure one. Brand-consistent with the other
- *  modals (BrokenFileModal, GooglePosterModal, etc.). */
-function FamilyModeExplainerModal({
-  onClose,
-  onGoToSettings,
-}: {
-  onClose: () => void;
-  onGoToSettings: () => void;
-}) {
-  const inc = useAppStore((s) => s.incrementOpenModalCount);
-  const dec = useAppStore((s) => s.decrementOpenModalCount);
-  useEffect(() => {
-    inc();
-    return () => dec();
-  }, [inc, dec]);
-  return (
-    <div
-      className="fixed inset-0 bg-black/70 z-[70] flex items-center justify-center"
-      onClick={onClose}
-    >
-      <div
-        className="bg-fvp-surface border border-fvp-border rounded-lg shadow-2xl max-w-md w-full"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <header className="px-5 py-3 border-b border-fvp-border flex items-center gap-3">
-          <div className="w-9 h-9 rounded-full bg-fvp-ok/20 border border-fvp-ok/60 flex items-center justify-center text-fvp-ok text-xl">
-            🛡
-          </div>
-          <div className="text-sm font-semibold text-fvp-text">
-            Family Mode — set up a PIN first
-          </div>
-        </header>
-        <div className="px-5 py-4 text-xs text-fvp-text space-y-2">
-          <p>
-            <strong>Family Mode</strong> hides every movie, collection,
-            and series flagged "Non-family-friendly" — kids browsing the
-            library only see what's appropriate. Filters, search,
-            Roulette, Suggestions, and the per-scope views (All Movies,
-            Collections, Series) all respect it.
-          </p>
-          <p>
-            Once turned on, a PIN is required to turn it off. That's the
-            only way to make sure Family Mode actually sticks.
-          </p>
-          <p className="text-fvp-muted">
-            You haven't set a PIN yet — without one Family Mode would be
-            trivially defeated. Set a 4-digit PIN in Settings → Library
-            → Family Mode, then come back here to enable it.
-          </p>
-        </div>
-        <footer className="px-5 py-3 border-t border-fvp-border flex gap-2 justify-end">
-          <button
-            onClick={onClose}
-            className="px-3 py-1.5 text-xs text-fvp-text hover:bg-fvp-surface2 rounded"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={onGoToSettings}
-            className="px-4 py-1.5 text-xs bg-fvp-accent text-white rounded hover:opacity-90"
-          >
-            Open Settings
-          </button>
-        </footer>
-      </div>
     </div>
   );
 }

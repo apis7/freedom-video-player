@@ -191,7 +191,7 @@ function CompareSide({
   }, [row.file.id]);
 
   const removeFromLibrary = async () => {
-    if (!await askConfirm(`Remove "${displayTitle(row)}" from library?\nFile stays on disk.`))
+    if (!await askConfirm(`Remove "${displayTitle(row)}" from library?\nFile stays on disk.`, { okLabel: "Remove", destructive: true }))
       return;
     setBusy(true);
     try {
@@ -209,6 +209,7 @@ function CompareSide({
     if (
       !await askConfirm(
         `Delete "${displayTitle(row)}" from disk?\nThis sends the file to the Recycle Bin (or permanently deletes if it's on a network share).`,
+        { title: "Delete file?", okLabel: "Delete", destructive: true },
       )
     )
       return;

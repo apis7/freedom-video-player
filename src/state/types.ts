@@ -384,6 +384,11 @@ export interface HistorySnapshot {
   snipLanes: Record<string, number>;
   /** Optional: older in-session snapshots predate it. */
   workStopMs?: number | null;
+  /** Optional. Undo merges these back in (never removes), so deleting a
+   *  group / custom category is undoable without later additions (which
+   *  don't record history) disappearing on an unrelated undo. */
+  groups?: import("../ipc/types").SnipGroup[];
+  customCategories?: string[];
 }
 
 export interface AppActions {

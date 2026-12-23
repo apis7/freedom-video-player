@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(8);
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
-const SEEK_SETTLE: Duration = Duration::from_millis(120);
+/// Upper bound on waiting for one sample seek to finish (PLAYBACK_RESTART).
+const SEEK_TIMEOUT: Duration = Duration::from_secs(3);
 const SAMPLE_POSITIONS: &[f64] = &[0.05, 0.25, 0.50, 0.75, 0.95];
 
 pub fn compute_for_file(path: &Path) -> Result<Fingerprint, String> {
@@ -30,7 +31,7 @@ pub fn compute_for_file(path: &Path) -> Result<Fingerprint, String> {
     let path_str = path.to_str().ok_or_else(|| "path is not valid utf-8".to_string())?;
 
     // Transient libmpv just for property extraction. Audio + video disabled.
-    let mpv = Mpv::with_initializer(|init| {
+    let mut mpv = Mpv::with_initializer(|init| {
         init.set_option("vo", "null")?;
         init.set_option("ao", "null")?;
         init.set_option("pause", true)?;
@@ -100,10 +101,18 @@ pub fn compute_for_file(path: &Path) -> Result<Fingerprint, String> {
         let temp_str = temp.to_string_lossy().to_string();
         for &pct in SAMPLE_POSITIONS {
             let pos_s = duration_s * pct;
+            // Drop events queued so far (the load's own PLAYBACK_RESTART,
+            // an earlier seek's) so the wait below sees this seek's.
+            while mpv.event_context_mut().wait_event(0.0).is_some() {}
             if cmd_array(handle, &["seek", &pos_s.to_string(), "absolute"]).is_err() {
                 continue;
             }
-            thread::sleep(SEEK_SETTLE);
+            // Wait for the seek to complete instead of a fixed 120 ms: on a
+            // slow file / share the screenshot was taken before the new
+            // frame was decoded (hashing the previous position's frame).
+            if !wait_for_seek(&mut mpv, SEEK_TIMEOUT) {
+                continue;
+            }
             if cmd_array(handle, &["screenshot-to-file", &temp_str, "video"]).is_err() {
                 continue;
             }
@@ -126,6 +135,24 @@ pub fn compute_for_file(path: &Path) -> Result<Fingerprint, String> {
         duration_ms,
         phash_samples,
     })
+}
+
+/// Wait for PLAYBACK_RESTART (the seek finished and the new frame is
+/// decoded). False on timeout or when the file ended.
+fn wait_for_seek(mpv: &mut Mpv, timeout: Duration) -> bool {
+    use libmpv2::events::Event;
+    let deadline = Instant::now() + timeout;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        match mpv.event_context_mut().wait_event(left.as_secs_f64().min(0.25)) {
+            Some(Ok(Event::PlaybackRestart)) => return true,
+            Some(Ok(Event::EndFile(_))) | Some(Ok(Event::Shutdown)) | Some(Err(_)) => return false,
+            _ => {}
+        }
+    }
 }
 
 /// Call `mpv_command` directly with the array-of-args form so paths with

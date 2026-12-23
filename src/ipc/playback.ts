@@ -19,7 +19,9 @@ export interface Chapter {
 }
 
 export const playback = {
-  openFile: (path: string) => invoke<void>("open_file", { path }),
+  /** `gen`: increasing open generation — the backend skips a load a newer
+   *  open has overtaken (see openVideoPath). */
+  openFile: (path: string, gen?: number) => invoke<void>("open_file", { path, gen }),
   play: () => invoke<void>("play"),
   pause: () => invoke<void>("pause"),
   togglePause: () => invoke<boolean>("toggle_pause"),

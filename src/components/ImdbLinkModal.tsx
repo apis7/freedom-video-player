@@ -3,6 +3,7 @@ import { useAppStore } from "../state/appStore";
 import { invoke } from "@tauri-apps/api/core";
 import { guessImdbId } from "../utils/parentsGuide";
 import { askConfirm } from "../utils/confirmDialog";
+import { openImdbUrl } from "../utils/openExternalUrl";
 
 interface ImdbLinkModalProps {
   initial: string | null;
@@ -118,9 +119,8 @@ export function ImdbLinkModal({ initial, onClose }: ImdbLinkModalProps) {
   const openInBrowser = () => {
     const trimmed = value.trim();
     if (!trimmed) return;
-    void invoke("open_external_url", { url: trimmed }).catch((err) =>
-      useAppStore.getState().showToast(`Couldn't open URL: ${err}`, "error"),
-    );
+    // Same host allow-list + confirm as every other profile-sourced link.
+    void openImdbUrl(trimmed);
   };
 
   return (

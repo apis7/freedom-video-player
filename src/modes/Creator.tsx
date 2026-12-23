@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import clsx from "clsx";
 import { listen } from "@tauri-apps/api/event";
 import { useAppStore } from "../state/appStore";
+import { isEditableTarget, releaseButtonFocus } from "../utils/domTargets";
 import { TransportBar } from "../components/TransportBar";
 import { HotkeyTicker } from "../components/HotkeyTicker";
 import { CropOverlay } from "../components/CropOverlay";
@@ -34,7 +35,6 @@ import { LoadingOverlay } from "../components/LoadingOverlay";
 import { WaveformBackground } from "../components/WaveformBackground";
 import { PeaksBuildingBadge } from "../components/PeaksBuildingBadge";
 import { useAudioPeaks } from "../hooks/useAudioPeaks";
-import { useSavedStatusTracker } from "../hooks/useSavedStatusTracker";
 import {
   AutoSnipRunningModal,
   AutoSnipNoSubsModal,
@@ -93,6 +93,8 @@ export function CreatorMode() {
   const [subEdit, setSubEdit] = useState<{ index: number | null } | null>(null);
   const [renamingMarker, setRenamingMarker] = useState<Marker | null>(null);
   const [exporting, setExporting] = useState(false);
+  /** Pending `onResult` of a save that opened the Save dialog. */
+  const saveResultRef = useRef<((ok: boolean) => void) | null>(null);
   const [saveAsMode, setSaveAsMode] = useState(false);
   const [showUncategorizedModal, setShowUncategorizedModal] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
@@ -130,9 +132,8 @@ export function CreatorMode() {
   // by WaveformBackground inside the snip lane.
   useAudioPeaks();
 
-  // Track whether the current editing state has been exported to a `.free`
-  // file since the last edit. Drives the green/orange pill next to Autosave.
-  useSavedStatusTracker();
+  // The saved-status tracker (green/orange pill next to Autosave) is
+  // mounted once in App so Player-mode edits are tracked too.
 
   // Toolbar's Clear All button bubbles up via a window event so the modal
   // (owned at this level) can render — keeps toolbar component simple.
@@ -171,22 +172,24 @@ export function CreatorMode() {
   // open the Save modal with the video stem as the default filename.
   // Ctrl+Shift+S — Save As. Always opens the Save modal regardless.
   // Uncategorized snips block both paths with the UncategorizedSnipsModal.
+  // `fvp:request-export` may carry `detail.onResult(ok)` (Mark complete uses
+  // it to roll back when the save is cancelled or fails).
   useEffect(() => {
     const openSaveModal = (saveAs: boolean) => {
       setSaveAsMode(saveAs);
       setExporting(true);
     };
-    const handleSave = async () => {
+    const handleSave = async (onResult?: (ok: boolean) => void) => {
       const s = useAppStore.getState();
-      if (!s.currentFile) return;
+      if (!s.currentFile) return onResult?.(false);
       if (s.snips.length === 0) {
         s.showToast("No snips to save.", "info");
-        return;
+        return onResult?.(false);
       }
       const uncategorized = s.snips.filter((sn) => sn.categories.length === 0).length;
       if (uncategorized > 0) {
         setShowUncategorizedModal(true);
-        return;
+        return onResult?.(false);
       }
       // Silent overwrite when we know where to write: saved earlier this
       // session, or the user ticked "remember my choice" for this video.
@@ -197,11 +200,16 @@ export function CreatorMode() {
         if (result.ok && result.path) {
           const name = result.path.split(/[\\/]/).pop() ?? result.path;
           s.showToast(`Saved → ${name}`, "info", 2500);
+          onResult?.(true);
         } else {
           s.showToast(`Save failed: ${result.error ?? "unknown"}`, "error");
+          onResult?.(false);
         }
         return;
       }
+      // A previous pending caller (modal already open) counts as cancelled.
+      saveResultRef.current?.(false);
+      saveResultRef.current = onResult ?? null;
       openSaveModal(false);
     };
     const handleSaveAs = () => {
@@ -214,7 +222,8 @@ export function CreatorMode() {
       }
       openSaveModal(true);
     };
-    const saveListener = () => void handleSave();
+    const saveListener = (e: Event) =>
+      void handleSave((e as CustomEvent<{ onResult?: (ok: boolean) => void } | null>).detail?.onResult);
     window.addEventListener("fvp:request-export", saveListener);
     window.addEventListener("fvp:request-export-as", handleSaveAs);
     return () => {
@@ -333,6 +342,8 @@ export function CreatorMode() {
   // when a modal is open so the menu doesn't appear under the modal backdrop.
   useEffect(() => {
     const handler = (e: MouseEvent) => {
+      // Text fields keep the native menu so copy / paste work.
+      if (isEditableTarget(e.target)) return;
       e.preventDefault();
       if (useAppStore.getState().openModalCount > 0) return;
       setCtx({ x: e.clientX, y: e.clientY });
@@ -468,6 +479,7 @@ export function CreatorMode() {
             if (
               !await askConfirm(
                 `Delete ${ids.length} selected snips?\n\nYou can undo with Ctrl+Z.`,
+                { title: `Delete ${ids.length} snips?`, okLabel: "Delete", destructive: true },
               )
             ) {
               return;
@@ -805,10 +817,14 @@ export function CreatorMode() {
           onCancel={() => {
             setExporting(false);
             setSaveAsMode(false);
+            saveResultRef.current?.(false);
+            saveResultRef.current = null;
           }}
           onSuccess={(path) => {
             setExporting(false);
             setSaveAsMode(false);
+            saveResultRef.current?.(true);
+            saveResultRef.current = null;
             const name = path.split(/[\\/]/).pop() ?? path;
             useAppStore.getState().showToast(`Saved → ${name}`, "info", 3000);
           }}
@@ -1000,7 +1016,7 @@ function RenameMarkerModal({
   }, [inc, dec]);
   const dirty = name !== marker.name;
   const tryClose = async () => {
-    if (dirty && !await askConfirm("Discard unsaved marker name change?")) return;
+    if (dirty && !await askConfirm("Discard unsaved marker name change?", { title: "Discard change?", okLabel: "Discard", destructive: true })) return;
     onCancel();
   };
   return (
@@ -1727,13 +1743,34 @@ function TimeFields({
   endMs: number;
   onChange: (start_ms: number, end_ms: number) => void;
 }) {
+  const MIN_LEN = 100;
+  const durMs = useAppStore((s) => Math.round(s.duration * 1000));
+  // Keep 0 ≤ start < end ≤ duration (when known); only commit real changes
+  // (no undo step for an unchanged value).
+  const commit = (start: number, end: number) => {
+    if (start === startMs && end === endMs) return;
+    onChange(start, end);
+  };
+  const setStart = (v: number) => {
+    let s = Math.max(0, v);
+    if (durMs > 0) s = Math.min(s, Math.max(0, durMs - MIN_LEN));
+    let e = Math.max(s + MIN_LEN, endMs);
+    if (durMs > 0) e = Math.min(e, durMs);
+    commit(s, e);
+  };
+  const setEnd = (v: number) => {
+    let e = Math.max(MIN_LEN, v);
+    if (durMs > 0) e = Math.min(e, durMs);
+    const s = Math.max(0, Math.min(startMs, e - MIN_LEN));
+    commit(s, e);
+  };
   return (
     <div className="space-y-2">
       <Label>Time range</Label>
       <div className="flex items-center gap-2">
-        <TimeInput value={startMs} onChange={(v) => onChange(v, Math.max(v + 100, endMs))} />
+        <TimeInput value={startMs} onChange={setStart} />
         <span className="text-fvp-muted text-xs">→</span>
-        <TimeInput value={endMs} onChange={(v) => onChange(Math.min(startMs, v - 100), v)} />
+        <TimeInput value={endMs} onChange={setEnd} />
       </div>
       <div className="text-[10px] text-fvp-muted">Duration: {formatTime((endMs - startMs) / 1000)}</div>
     </div>
@@ -1743,23 +1780,33 @@ function TimeFields({
 function TimeInput({ value, onChange }: { value: number; onChange: (ms: number) => void }) {
   const [text, setText] = useState(formatTimeMs(value));
   const [editing, setEditing] = useState(false);
+  // Set by Esc so the blur that follows discards the typed text instead of
+  // committing it (the blur handler would otherwise see the stale text).
+  const cancelRef = useRef(false);
   if (!editing && text !== formatTimeMs(value)) setText(formatTimeMs(value));
   return (
     <input
       value={text}
-      onFocus={() => setEditing(true)}
+      onFocus={() => {
+        cancelRef.current = false;
+        setEditing(true);
+      }}
       onChange={(e) => setText(e.target.value)}
       onBlur={() => {
-        const ms = parseTimeMs(text);
-        if (ms !== null) onChange(ms);
+        const cancelled = cancelRef.current;
+        cancelRef.current = false;
+        const ms = cancelled ? null : parseTimeMs(text);
+        if (ms !== null && ms !== value) onChange(ms);
         else setText(formatTimeMs(value));
         setEditing(false);
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter") e.currentTarget.blur();
         else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelRef.current = true;
           setText(formatTimeMs(value));
-          setEditing(false);
           e.currentTarget.blur();
         }
       }}
@@ -2537,7 +2584,7 @@ function NoteField({
         onBlur={() => {
           sessionActive.current = false;
         }}
-        placeholder="Free-form notes for this snip (visible to you only — saved with the .free file)"
+        placeholder="Free-form notes for this snip (saved in the .free file: anyone who views this profile can read it)"
         rows={3}
         className="w-full bg-fvp-bg border border-fvp-border focus:border-fvp-accent rounded px-2 py-1.5 text-xs text-fvp-text outline-none resize-y min-h-[48px] max-h-[200px] leading-relaxed"
       />
@@ -2559,6 +2606,7 @@ function CategoryPicker({
   const customCategories = useAppStore((s) => s.customCategories);
   const addCustomCategory = useAppStore((s) => s.addCustomCategory);
   const removeCustomCategory = useAppStore((s) => s.removeCustomCategory);
+  const commitToHistory = useAppStore((s) => s.commitToHistory);
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
 
@@ -2601,10 +2649,12 @@ function CategoryPicker({
               {isCustom && (
                 <button
                   onClick={() => {
-                    onChange(value.filter((c) => c !== cat));
+                    // Removes it from EVERY snip too; one undo step (Ctrl+Z
+                    // brings the category and its snip tags back).
+                    commitToHistory();
                     removeCustomCategory(cat);
                   }}
-                  title={`Delete custom category "${cat}"`}
+                  title={`Delete custom category "${cat}" (removes it from all snips; Ctrl+Z to undo)`}
                   className="ml-px text-[10px] text-fvp-muted hover:text-fvp-err px-1"
                 >
                   ✕
@@ -2987,6 +3037,7 @@ function TimelinePanel() {
     }
 
     e.preventDefault();
+    releaseButtonFocus();
     const startMs = msFromX(e.clientX);
     const startClientX = e.clientX;
     setDrag({ startMs, endMs: startMs });
@@ -3037,12 +3088,18 @@ function TimelinePanel() {
       e.stopPropagation();
       if (e.button !== 0) return;
       e.preventDefault();
+      releaseButtonFocus();
 
+      // Edge press selects the snip. Ctrl / Shift here mean "slow drag",
+      // not selection, so: a snip already in a multi-selection keeps that
+      // selection (and becomes its primary); otherwise it single-selects.
+      // selectedSnipId and selectedSnipIds always move together.
+      const sel = useAppStore.getState().selectedSnipIds;
       useAppStore.setState({
         activeSnipEdge: { snipId: snip.id, edge },
         selectedSnipId: snip.id,
+        selectedSnipIds: sel.includes(snip.id) ? sel : [snip.id],
       });
-      useAppStore.getState().commitToHistory();
 
       const initialEdgeMs = edge === "start" ? snip.start_ms : snip.end_ms;
       void playback.seek(initialEdgeMs / 1000);
@@ -3054,6 +3111,9 @@ function TimelinePanel() {
 
       const onMove = (ev: MouseEvent) => {
         if (!dragged && Math.abs(ev.clientX - startX) < 3) return;
+        // Undo step only once the edge actually moves (a plain click that
+        // just activates the edge records nothing).
+        if (!dragged) useAppStore.getState().commitToHistory();
         dragged = true;
         const trackRect = trackRef.current?.getBoundingClientRect();
         if (!trackRect) return;
@@ -3774,6 +3834,7 @@ const SnipLayer = React.forwardRef<
     if ((e.target as HTMLElement).dataset.snipHandle === "true") return; // edge handle
     e.stopPropagation();
     e.preventDefault();
+    releaseButtonFocus();
 
     const state = useAppStore.getState();
 
@@ -3806,7 +3867,8 @@ const SnipLayer = React.forwardRef<
         : [snip.id];
       state.commitToHistory();
       const newIds = state.duplicateSnips(sourceIds);
-      startMoveDrag(newIds, e.clientX);
+      // Clone + drag = one undo step (history recorded just above).
+      startMoveDrag(newIds, e.clientX, true);
       return;
     }
 
@@ -3862,7 +3924,7 @@ const SnipLayer = React.forwardRef<
     window.addEventListener("mouseup", onUp);
   };
 
-  const startMoveDrag = (ids: string[], startClientX: number) => {
+  const startMoveDrag = (ids: string[], startClientX: number, historyAlreadyCommitted = false) => {
     if (ids.length === 0) return;
     // Snapshot original positions on drag start. We treat the group as a
     // single rigid unit: on each frame we compute desired dx, clamp it
@@ -3882,7 +3944,7 @@ const SnipLayer = React.forwardRef<
 
     const startMs = msFromX(startClientX);
     let dragged = false;
-    let committed = false;
+    let committed = historyAlreadyCommitted;
 
     const onMove = (ev: MouseEvent) => {
       if (!dragged && Math.abs(ev.clientX - startClientX) < 3) return;
@@ -3931,7 +3993,7 @@ const SnipLayer = React.forwardRef<
       <div
         className="shrink-0 flex flex-col items-center justify-center bg-fvp-surface border-r border-fvp-border h-full text-fvp-muted cursor-help"
         style={{ width: LABEL_COL_PX }}
-        title="Snips can overlap. Drag another snip onto the timeline and a new lane row will be created automatically (up to 10 lanes)."
+        title="Snips can overlap. Drag another snip onto the timeline and a new lane row will be created automatically."
       >
         <div className="text-[9px] leading-tight">Snips</div>
         <div className="text-[8px] leading-tight opacity-70">

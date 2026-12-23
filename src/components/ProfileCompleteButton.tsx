@@ -24,13 +24,15 @@ const clock = (ms: number) => {
 
 /** Mark the profile complete: needs every snip categorized; clears the
  *  work stop; saves (silently if FVP knows where, else the Save dialog).
- *  Returns true when the summary can be shown straight away. */
-function markComplete(): boolean {
+ *  If the save is cancelled or fails, completedAt and the work stop are
+ *  rolled back. `onSaved` runs after a successful save that needed no
+ *  dialog (the summary can be shown then). */
+function markComplete(onSaved: () => void): void {
   const s = useAppStore.getState();
-  if (!s.currentFile) return false;
+  if (!s.currentFile) return;
   if (s.snips.length === 0) {
     s.showToast("Add at least one snip before marking the profile complete.", "info");
-    return false;
+    return;
   }
   const uncategorized = s.snips.filter((sn) => sn.categories.length === 0).length;
   if (uncategorized > 0) {
@@ -41,17 +43,31 @@ function markComplete(): boolean {
     );
     // Same flow as Save → opens the "uncategorized snips" list.
     window.dispatchEvent(new CustomEvent("fvp:request-export"));
-    return false;
+    return;
   }
-  useAppStore.setState({ completedAt: Math.floor(Date.now() / 1000), workStopMs: null });
+  const prev = { completedAt: s.completedAt, workStopMs: s.workStopMs };
+  const stamp = Math.floor(Date.now() / 1000);
+  useAppStore.setState({ completedAt: stamp, workStopMs: null });
   const knownTarget = s.lastSavedPath ?? s.rememberedSaveTargets[s.currentFile] ?? null;
+  const file = s.currentFile;
+  const onResult = (ok: boolean) => {
+    const now = useAppStore.getState();
+    if (ok) {
+      if (knownTarget) onSaved();
+      return;
+    }
+    // Save cancelled / failed → not complete after all (only if nothing
+    // else changed these meanwhile, e.g. a different file got opened).
+    if (now.currentFile === file && now.completedAt === stamp) {
+      useAppStore.setState({ completedAt: prev.completedAt, workStopMs: prev.workStopMs });
+      now.showToast("Not marked complete — the profile wasn't saved.", "info", 3500);
+    }
+  };
   // Ctrl+S path: silent overwrite when the target is known, else Save dialog.
-  window.dispatchEvent(new CustomEvent("fvp:request-export"));
+  window.dispatchEvent(new CustomEvent("fvp:request-export", { detail: { onResult } }));
   if (!knownTarget) {
     s.showToast("Marked complete — choose where to save it.", "info", 4000);
-    return false;
   }
-  return true;
 }
 
 /**
@@ -67,9 +83,7 @@ export function ProfileCompleteButton({ hasFile }: { hasFile: boolean }) {
     return (
       <button
         disabled={!hasFile}
-        onClick={() => {
-          if (markComplete()) setShowSummary(true);
-        }}
+        onClick={() => markComplete(() => setShowSummary(true))}
         title={
           "Mark this profile 100% complete. All snips must be categorized. " +
           "Removes the work-stop marker and saves the profile. Click the green " +
@@ -99,9 +113,20 @@ export function ProfileCompleteButton({ hasFile }: { hasFile: boolean }) {
 }
 
 function CompletionSummary({ onClose }: { onClose: () => void }) {
-  const s = useAppStore();
-  const inc = s.incrementOpenModalCount;
-  const dec = s.decrementOpenModalCount;
+  // Narrow selectors: a bare useAppStore() re-rendered on every playback tick.
+  const currentFile = useAppStore((st) => st.currentFile);
+  const movieTitle = useAppStore((st) => st.movieTitle);
+  const movieYear = useAppStore((st) => st.movieYear);
+  const duration = useAppStore((st) => st.duration);
+  const snips = useAppStore((st) => st.snips);
+  const completedAt = useAppStore((st) => st.completedAt);
+  const authorHandle = useAppStore((st) => st.authorHandle);
+  const flagCount = useAppStore((st) => st.flags.length);
+  const markerCount = useAppStore((st) => st.markers.length);
+  const lastSavedPath = useAppStore((st) => st.lastSavedPath);
+  const s = { currentFile, movieTitle, movieYear, duration, snips, completedAt, authorHandle, lastSavedPath };
+  const inc = useAppStore((st) => st.incrementOpenModalCount);
+  const dec = useAppStore((st) => st.decrementOpenModalCount);
   useEffect(() => {
     inc();
     return () => dec();
@@ -190,8 +215,8 @@ function CompletionSummary({ onClose }: { onClose: () => void }) {
           </Section>
 
           <Section title="Also">
-            <Row left="Flags" right={String(s.flags.length)} />
-            <Row left="Markers" right={String(s.markers.length)} />
+            <Row left="Flags" right={String(flagCount)} />
+            <Row left="Markers" right={String(markerCount)} />
             {s.lastSavedPath && <Row left="Saved to" right={s.lastSavedPath.split(/[\\/]/).pop() ?? ""} />}
           </Section>
         </div>

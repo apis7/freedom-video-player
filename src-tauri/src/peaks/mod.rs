@@ -171,6 +171,18 @@ enum Outcome {
 /// `fvp:peaks-done`, `fvp:peaks-paused` { video_path, percent } or
 /// `fvp:peaks-failed` { video_path, error }.
 pub fn request_build(app: &AppHandle, video_path: String, duration_ms: Option<u64>) {
+    sweep_stale_temp_wavs_once();
+    // A file already found to have no audio track: answer at once instead
+    // of starting a worker process on every Creator open.
+    if let Some(key) = source_key(Path::new(&video_path)) {
+        if no_audio_set().lock().unwrap_or_else(|e| e.into_inner()).contains(&(video_path.clone(), key)) {
+            let _ = app.emit(
+                "fvp:peaks-failed",
+                serde_json::json!({ "video_path": video_path, "error": NO_AUDIO_MSG }),
+            );
+            return;
+        }
+    }
     let job = {
         let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(j) = cur.as_ref() {
@@ -212,6 +224,14 @@ pub fn request_build(app: &AppHandle, video_path: String, duration_ms: Option<u6
                     );
                 }
                 Err(e) => {
+                    if e == NO_AUDIO_MSG {
+                        if let Some(key) = source_key(Path::new(&path)) {
+                            no_audio_set()
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert((path.clone(), key));
+                        }
+                    }
                     crate::log!("peaks", "build FAILED for {path}: {e}");
                     let _ = app.emit(
                         "fvp:peaks-failed",
@@ -220,6 +240,59 @@ pub fn request_build(app: &AppHandle, video_path: String, duration_ms: Option<u6
                 }
             }
         });
+}
+
+/// Error for a file without an audio track (reported by the worker as the
+/// `noaudio` line). Remembered per file (path + size + mtime) for the session.
+const NO_AUDIO_MSG: &str = "this file has no audio track";
+
+type NoAudioKey = (String, (u64, u64));
+
+fn no_audio_set() -> &'static Mutex<std::collections::HashSet<NoAudioKey>> {
+    static SET: std::sync::OnceLock<Mutex<std::collections::HashSet<NoAudioKey>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Temp WAVs older than this are leftovers of a crashed / killed build.
+const STALE_WAV_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// Once per session: delete `fvp_peaks_*.wav` older than an hour from the
+/// temp folder (a crash mid-build leaves the worker's WAV behind; they can
+/// be hundreds of MB each). Runs on a background thread.
+fn sweep_stale_temp_wavs_once() {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        let _ = std::thread::Builder::new().name("peaks-sweep".into()).spawn(|| {
+            let removed = sweep_stale_temp_wavs(&std::env::temp_dir(), STALE_WAV_AGE);
+            if removed > 0 {
+                crate::log!("peaks", "removed {removed} stale temp WAV(s) from earlier sessions");
+            }
+        });
+    });
+}
+
+fn sweep_stale_temp_wavs(dir: &Path, older_than: Duration) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if !(name.starts_with("fvp_peaks_") && name.ends_with(".wav")) {
+            continue;
+        }
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > older_than);
+        if old && std::fs::remove_file(e.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// Pause the build for `video_path` if it is the running one. Its progress
@@ -400,8 +473,12 @@ fn run_job(app: &AppHandle, job: &JobCtl) -> Result<Outcome, String> {
                         part.duration_ms = ms;
                     }
                 }
+            } else if line.trim() == "noaudio" {
+                worker_err = Some(NO_AUDIO_MSG.to_string());
             } else if let Some(v) = line.strip_prefix("err ") {
-                worker_err = Some(v.to_string());
+                if worker_err.as_deref() != Some(NO_AUDIO_MSG) {
+                    worker_err = Some(v.to_string());
+                }
             }
         }
         harvester.harvest_into(&mut part.peaks);
@@ -435,8 +512,12 @@ fn run_job(app: &AppHandle, job: &JobCtl) -> Result<Outcome, String> {
                     part.duration_ms = ms;
                 }
             }
+        } else if line.trim() == "noaudio" {
+            worker_err = Some(NO_AUDIO_MSG.to_string());
         } else if let Some(v) = line.strip_prefix("err ") {
-            worker_err = Some(v.to_string());
+            if worker_err.as_deref() != Some(NO_AUDIO_MSG) {
+                worker_err = Some(v.to_string());
+            }
         }
     }
     harvester.harvest_into(&mut part.peaks);
@@ -661,6 +742,17 @@ fn run_encode(
             Some(Ok(libmpv2::events::Event::FileLoaded)) => loaded = true,
             Some(Ok(libmpv2::events::Event::EndFile(reason))) => ended = Some(reason as u32),
             Some(Ok(libmpv2::events::Event::Shutdown)) => ended = Some(0),
+            // libmpv2 hands an END_FILE that carries an error over as Err
+            // (not EndFile) — previously ignored, so a failed decode sat
+            // here until the 30-min timeout. -16 = NOTHING_TO_PLAY: with
+            // video disabled, a file without an audio track.
+            Some(Err(libmpv2::Error::Raw(-16))) => {
+                say("noaudio".to_string());
+                return Err(NO_AUDIO_MSG.into());
+            }
+            Some(Err(e)) => {
+                return Err(format!("libmpv could not decode the audio ({e:?})"));
+            }
             _ => {}
         }
         if loaded {
@@ -668,6 +760,16 @@ fn run_encode(
                 if dur > 0.0 {
                     say(format!("dur {}", (dur * 1000.0) as u64));
                 }
+            }
+            // No audio track at all: say so (the app remembers it for this
+            // file instead of retrying on every Creator open).
+            let n: i64 = mpv.get_property("track-list/count").unwrap_or(0);
+            let has_audio = (0..n).any(|i| {
+                mpv.get_property::<String>(&format!("track-list/{i}/type")).unwrap_or_default() == "audio"
+            });
+            if !has_audio {
+                say("noaudio".to_string());
+                return Err(NO_AUDIO_MSG.into());
             }
         }
         if let Some(reason) = ended {
@@ -760,6 +862,23 @@ mod tests {
         std::fs::write(&p, &bytes).unwrap();
         h.harvest_into(&mut peaks);
         assert_eq!(peaks, vec![255, 2]);
+    }
+
+    #[test]
+    fn sweep_removes_only_old_peaks_wavs() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("fvp_peaks_1_2.wav");
+        let other = dir.path().join("other.wav");
+        std::fs::write(&wav, b"x").unwrap();
+        std::fs::write(&other, b"x").unwrap();
+        // Fresh file: kept.
+        assert_eq!(sweep_stale_temp_wavs(dir.path(), Duration::from_secs(3600)), 0);
+        assert!(wav.exists());
+        // Everything counts as old with a zero age limit (after a moment).
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(sweep_stale_temp_wavs(dir.path(), Duration::from_millis(1)), 1);
+        assert!(!wav.exists());
+        assert!(other.exists());
     }
 
     #[test]

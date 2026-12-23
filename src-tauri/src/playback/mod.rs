@@ -207,12 +207,45 @@ impl LogDedupe {
     }
 }
 
+/// Generation of the latest `load_file`. Background work started for one
+/// load (first-frame watcher, dimensions probe) checks it before acting so
+/// a newer load always wins.
+static LOAD_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Re-read the playback properties the frontend mirrors and emit them once.
+/// Used after libmpv reports an event-queue overflow (property-change events
+/// may have been dropped). A one-off read, not polling.
+fn resync_properties(mpv: &Mpv, app: &AppHandle) {
+    let emit = |name: &str, value: serde_json::Value| {
+        let _ = app.emit("mpv-property", PropertyEvent { name: name.to_string(), value });
+    };
+    if let Ok(v) = mpv.get_property::<bool>("pause") {
+        emit("pause", serde_json::json!(v));
+    }
+    if let Ok(v) = mpv.get_property::<f64>("speed") {
+        emit("speed", serde_json::json!(v));
+    }
+    if let Ok(v) = mpv.get_property::<bool>("mute") {
+        emit("mute", serde_json::json!(v));
+    }
+    if let Ok(v) = mpv.get_property::<f64>("volume") {
+        emit("volume", serde_json::json!(v));
+    }
+    if let Ok(v) = mpv.get_property::<f64>("duration") {
+        emit("duration", serde_json::json!(v));
+    }
+    if let Ok(v) = mpv.get_property::<f64>("time-pos") {
+        emit("time-pos", serde_json::json!(v));
+    }
+}
+
 impl MpvPlayer {
     pub fn new(parent_hwnd: Option<i64>, app: AppHandle) -> Result<Self, String> {
         #[cfg(target_os = "windows")]
-        let wid: Option<i64> = parent_hwnd.map(|p| {
-            video_subclass::create_intermediate(p) as i64
-        });
+        let wid: Option<i64> = match parent_hwnd {
+            Some(p) => Some(video_subclass::create_intermediate(p)? as i64),
+            None => None,
+        };
         #[cfg(not(target_os = "windows"))]
         let wid: Option<i64> = parent_hwnd;
 
@@ -377,6 +410,28 @@ impl MpvPlayer {
                             Event::PlaybackRestart => load_events::on_playback_restart(),
                             _ => {}
                         }
+                        // libmpv2 turns "property unavailable" changes into
+                        // `None` (indistinguishable from a timeout), so the
+                        // frontend never hears that time-pos / duration went
+                        // away when a file ends. Tell it explicitly: the old
+                        // position is invalid until the next real time-pos.
+                        // (An END_FILE carrying an error comes back as Err;
+                        // the next file's START_FILE still resets.)
+                        match &ev {
+                            Event::StartFile => {
+                                let _ = app_for_thread
+                                    .emit("mpv-file-reset", serde_json::json!({ "reason": "start" }));
+                            }
+                            Event::EndFile(_) => {
+                                let _ = app_for_thread
+                                    .emit("mpv-file-reset", serde_json::json!({ "reason": "end" }));
+                            }
+                            Event::QueueOverflow => {
+                                crate::log!("mpv", "WARN: event queue overflowed — resyncing playback properties");
+                                resync_properties(&mpv_for_thread.lock(), &app_for_thread);
+                            }
+                            _ => {}
+                        }
                         if let Some(payload) = extract_property(&ev) {
                             let _ = app_for_thread.emit("mpv-property", payload);
                         }
@@ -453,9 +508,8 @@ impl MpvPlayer {
         // that hasn't presented yet shows the desktop through it (seen on
         // slow NAS opens, where the profile fingerprint read competes for
         // bandwidth). A newer load cancels an older watcher.
+        let gen = LOAD_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
         {
-            static LOAD_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let gen = LOAD_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
             let mpv_arc = self.mpv.clone();
             let app = self.app.clone();
             let path_for_ready = path.to_string();
@@ -544,6 +598,11 @@ impl MpvPlayer {
         let path_for_dims = path.to_string();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(1500));
+            // A newer load started during the sleep: these readings would
+            // belong to that file, not to `path_for_dims`. Drop them.
+            if LOAD_GEN.load(std::sync::atomic::Ordering::Acquire) != gen {
+                return;
+            }
             {
                 let mpv = mpv_arc.lock();
                 let w: i64 = mpv.get_property("dwidth").unwrap_or(-1);
@@ -568,7 +627,13 @@ impl MpvPlayer {
                 // to the real WxH. One-shot per file load; the IPC
                 // command is a no-op when the row already has the
                 // same value.
-                if w > 0 && h > 0 {
+                let same_file = mpv.get_property::<String>("path").ok().as_deref()
+                    == Some(path_for_dims.as_str());
+                if w > 0
+                    && h > 0
+                    && same_file
+                    && LOAD_GEN.load(std::sync::atomic::Ordering::Acquire) == gen
+                {
                     let _ = app_for_dims.emit(
                         "playback:dimensions-probed",
                         serde_json::json!({
@@ -1130,20 +1195,29 @@ impl MpvPlayer {
     /// return it as a `data:image/jpeg;base64,…` URL. Used by Freeze-frame.
     pub fn screenshot_data_url(&self) -> Result<String, String> {
         use base64::Engine;
+        // Unique per call: two overlapping captures (pre-trigger + winner)
+        // must never read each other's file.
+        static SHOT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SHOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let pid = std::process::id();
-        let temp = std::env::temp_dir().join(format!("fvp_freeze_{pid}.jpg"));
+        let temp = std::env::temp_dir().join(format!("fvp_freeze_{pid}_{seq}.jpg"));
         let temp_str = temp
             .to_str()
             .ok_or_else(|| "Screenshot temp path is not valid UTF-8".to_string())?
             .to_string();
         {
             let mpv = self.mpv.lock();
-            mpv_command_array(mpv.ctx.as_ptr(), &["screenshot-to-file", &temp_str, "video"])
-                .map_err(|e| format!("screenshot-to-file ({temp_str}) failed: {e}"))?;
+            if let Err(e) =
+                mpv_command_array(mpv.ctx.as_ptr(), &["screenshot-to-file", &temp_str, "video"])
+            {
+                let _ = std::fs::remove_file(&temp);
+                return Err(format!("screenshot-to-file ({temp_str}) failed: {e}"));
+            }
         }
-        let bytes = std::fs::read(&temp)
-            .map_err(|e| format!("Couldn't read screenshot at {}: {e}", temp.display()))?;
+        let read = std::fs::read(&temp);
         let _ = std::fs::remove_file(&temp);
+        let bytes =
+            read.map_err(|e| format!("Couldn't read screenshot at {}: {e}", temp.display()))?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         Ok(format!("data:image/jpeg;base64,{b64}"))
     }
@@ -1296,7 +1370,7 @@ pub(crate) mod video_subclass {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, EnumChildWindows, GetClientRect,
-        GetMessageTime, GetWindowLongW,
+        GetMessageTime, GetWindowLongPtrW, GetWindowLongW,
         GetWindowRect, IsWindowVisible, KillTimer, SetCursor, SetTimer, SetWindowLongPtrW,
         SetWindowPos, GWL_STYLE, GWLP_WNDPROC, HTCLIENT, SWP_NOACTIVATE, SWP_NOZORDER,
         WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER,
@@ -1342,7 +1416,7 @@ pub(crate) mod video_subclass {
         }
     }
 
-    pub fn create_intermediate(parent_raw: i64) -> usize {
+    pub fn create_intermediate(parent_raw: i64) -> Result<usize, String> {
         let parent = parent_raw as HWND;
 
         let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -1368,8 +1442,15 @@ pub(crate) mod video_subclass {
                 std::ptr::null(),
             )
         };
+        if intermediate.is_null() {
+            let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            return Err(format!(
+                "Couldn't create the video window (CreateWindowExW failed, error {err}); \
+                 the video can't be shown inside FVP."
+            ));
+        }
         INTERMEDIATE_HWND.store(intermediate as usize, Ordering::Release);
-        intermediate as usize
+        Ok(intermediate as usize)
     }
 
     /// Read back the intermediate HWND + the mpv-created grandchild HWND
@@ -1474,9 +1555,19 @@ pub(crate) mod video_subclass {
         }
 
         unsafe {
-            let orig = SetWindowLongPtrW(found, GWLP_WNDPROC, video_wndproc as isize);
-            if orig != 0 && orig != video_wndproc as isize {
+            // Store the original proc BEFORE installing ours: this window's
+            // messages run on libmpv's thread and can reach video_wndproc
+            // the moment SetWindowLongPtrW returns — with nothing stored yet
+            // they'd fall through to DefWindowProcW.
+            let orig = GetWindowLongPtrW(found, GWLP_WNDPROC);
+            if orig == 0 {
+                return false;
+            }
+            if orig != video_wndproc as isize {
                 ORIG_WNDPROC.store(orig as usize, Ordering::Release);
+                if SetWindowLongPtrW(found, GWLP_WNDPROC, video_wndproc as isize) == 0 {
+                    return false;
+                }
             }
             SUBCLASSED_HWND.store(found as usize, Ordering::Release);
         }

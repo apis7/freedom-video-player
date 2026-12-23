@@ -214,6 +214,7 @@ export function CollectionsSeriesPanel({
     if (
       !await askConfirm(
         `Delete collection "${c.name}"?\n\nMovies stay in the library — only the collection grouping is removed.`,
+        { title: "Delete collection?", okLabel: "Delete", destructive: true },
       )
     )
       return;
@@ -232,6 +233,7 @@ export function CollectionsSeriesPanel({
     if (
       !await askConfirm(
         `Delete series "${s.name}"?\n\nMovies stay in the library (they'll reappear in All Movies) — only the series grouping is removed.`,
+        { title: "Delete series?", okLabel: "Delete", destructive: true },
       )
     )
       return;

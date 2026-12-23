@@ -49,6 +49,84 @@ pub const DEFAULT_HOST_PORT: u16 = 42171;
 /// gets a clear 404 instead of subtle silent breakage.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// `library_settings` key for the optional read-only device key. Absent
+/// = the option is OFF and no read-only key is accepted. Host-only: never
+/// written to the home folder and never returned by the remote
+/// `get_settings`. See "Read-only key (optional)" in
+/// md_files/library-host-protocol-v1.md.
+pub const HOST_READONLY_TOKEN_KEY: &str = "host_readonly_token";
+
+/// Live copy of the read-only key the running server accepts. Seeded from
+/// the DB in `start()` and updated by the Settings commands, so turning
+/// the option on/off or regenerating takes effect without a server bounce.
+static READONLY_TOKEN: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Replace the read-only key the server accepts (`None` = option off).
+pub fn set_readonly_token(tok: Option<String>) {
+    let tok = tok.filter(|t| !t.is_empty());
+    if let Ok(mut g) = READONLY_TOKEN.write() {
+        *g = tok;
+    }
+}
+
+fn current_readonly_token() -> Option<String> {
+    READONLY_TOKEN.read().ok().and_then(|g| g.clone())
+}
+
+/// Which key authenticated a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Full,
+    ReadOnly,
+}
+
+/// Constant-time check of `provided` against the full token, then the
+/// read-only token (only when the option is on, i.e. `readonly` is Some).
+fn authenticate(provided: &str, full: &str, readonly: Option<&str>) -> Option<Access> {
+    if ct_eq(provided.as_bytes(), full.as_bytes()) {
+        return Some(Access::Full);
+    }
+    match readonly {
+        Some(ro) if !ro.is_empty() && ct_eq(provided.as_bytes(), ro.as_bytes()) => {
+            Some(Access::ReadOnly)
+        }
+        _ => None,
+    }
+}
+
+/// Commands a read-only key may call: every `read` command in the spec's
+/// allow-list plus the playback-tracking writes a player needs (watch
+/// progress, mark watched / unwatched, open log, and the `.free`-sibling
+/// refresh that runs on every file open). Everything else is 403.
+const READONLY_COMMANDS: &[&str] = &[
+    // reads
+    "list_items",
+    "list_folders",
+    "list_collections",
+    "list_series",
+    "get_settings",
+    "get_row",
+    "find_file_by_path",
+    "find_duplicates",
+    "find_probable_pairs",
+    "analytics",
+    "roulette_pick",
+    "suggest_next",
+    "profile_creator_suggest",
+    "smart_tmdb_search",
+    "trash_preview",
+    // playback tracking
+    "set_watch_progress",
+    "mark_watched",
+    "reset_progress",
+    "log_open",
+    "refresh_profile_status",
+];
+
+fn readonly_allows(command: &str) -> bool {
+    READONLY_COMMANDS.contains(&command)
+}
+
 #[derive(Clone)]
 struct HostState {
     db: LibraryDb,
@@ -110,6 +188,22 @@ pub fn start(
     let tokio_listener = tokio::net::TcpListener::from_std(std_listener)
         .map_err(|e| format!("convert to tokio listener: {e}"))?;
 
+    // Seed the read-only key from the DB (absent = option off).
+    match db.try_lock_for(std::time::Duration::from_secs(2)) {
+        Some(conn) => {
+            let ro = crate::library::db::get_setting(&conn, HOST_READONLY_TOKEN_KEY)
+                .ok()
+                .flatten();
+            drop(conn);
+            crate::log!(
+                "library:host",
+                "read-only device key: {}",
+                if ro.is_some() { "on" } else { "off" }
+            );
+            set_readonly_token(ro);
+        }
+        None => crate::log!("library:host", "start: DB busy, read-only key state unchanged"),
+    }
     let state = Arc::new(HostState { db, token, app });
     let app = Router::new()
         .route("/v1/health", get(health))
@@ -253,7 +347,8 @@ async fn serve_poster(
     AxumQuery(params): AxumQuery<HashMap<String, String>>,
 ) -> impl IntoResponse {
     let auth = params.get("auth").map(|s| s.as_str()).unwrap_or("");
-    if !ct_eq(auth.as_bytes(), state.token.as_bytes()) {
+    let ro = current_readonly_token();
+    if authenticate(auth, &state.token, ro.as_deref()).is_none() {
         crate::log!("library:host", "poster: 401 (bad token)");
         return (StatusCode::UNAUTHORIZED, "bad auth").into_response();
     }
@@ -266,16 +361,20 @@ async fn serve_poster(
     if path.contains("..") || path.is_empty() {
         return (StatusCode::FORBIDDEN, "bad path").into_response();
     }
-    // Whitelist:
-    //   1) Files under a poster-cache dir (Host's $LOCALAPPDATA or
-    //      home folder/poster-cache).
-    //   2) `.fvp-thumb.<ext>` sibling files next to a video that the
-    //      DB knows about (so we serve custom thumbnails on Clients
-    //      without exposing arbitrary disk).
-    let lower = path.to_lowercase().replace('\\', "/");
-    let is_poster_cache = lower.contains("/poster-cache/");
-    let is_fvp_thumb = lower.contains(".fvp-thumb.");
-    if !is_poster_cache && !is_fvp_thumb {
+    // Whitelist (see md_files/library-host-protocol-v1.md, "Path
+    // constraints"):
+    //   1) The FILE NAME is `<anything>.fvp-thumb.<image ext>`, or
+    //   2) the file's parent directory IS the Host's poster-cache dir
+    //      ($LOCALAPPDATA\com.fvp.desktop\poster-cache or
+    //      <home folder>\poster-cache).
+    //   3) A UNC path must be on the `\\server\share` of a watched
+    //      folder (or the home folder) — otherwise a Client could make
+    //      the Host authenticate (NTLM) to an attacker's SMB server.
+    let Some(allowed) = poster_allow_list(&state) else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "library busy").into_response();
+    };
+    if let Err(why) = check_poster_path(path, &allowed) {
+        crate::log!("library:host", "poster: 403 \"{path}\": {why}");
         return (StatusCode::FORBIDDEN, "outside cache").into_response();
     }
     // Read the file. Use std::fs::read since posters are small (≤200KB
@@ -317,6 +416,163 @@ async fn serve_poster(
         .into_response()
 }
 
+/// What `/v1/poster` may serve, gathered from the Host's settings + DB.
+struct PosterAllowList {
+    /// Normalised (lowercase, `\` separators, no trailing `\`) poster-cache dirs.
+    cache_dirs: Vec<String>,
+    /// Lowercase `(server, share)` pairs of watched folders + home folder.
+    unc_shares: Vec<(String, String)>,
+}
+
+const THUMB_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff"];
+
+fn normalise_dir(p: &str) -> String {
+    p.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// `\\server\share\...` (or `//server/share/...`, `\\?\UNC\server\share`)
+/// → lowercase `(server, share)`. `None` for non-UNC paths.
+/// `Some(Err)` for device paths (`\\?\C:\`, `\\.\pipe\...`) we never serve.
+fn unc_server_share(p: &str) -> Option<Result<(String, String), ()>> {
+    let s = p.replace('/', "\\");
+    let rest = s.strip_prefix("\\\\")?;
+    let rest = if let Some(r) = rest.strip_prefix("?\\") {
+        match r.get(..4) {
+            Some(u) if u.eq_ignore_ascii_case("unc\\") => &r[4..],
+            _ => return Some(Err(())),
+        }
+    } else if rest.starts_with('?') || rest == "." || rest.starts_with(".\\") {
+        return Some(Err(()));
+    } else {
+        rest
+    };
+    let mut parts = rest.split('\\').filter(|x| !x.is_empty());
+    match (parts.next(), parts.next()) {
+        (Some(server), Some(share)) => Some(Ok((server.to_lowercase(), share.to_lowercase()))),
+        _ => Some(Err(())),
+    }
+}
+
+fn poster_allow_list(state: &HostState) -> Option<PosterAllowList> {
+    use tauri::Manager;
+    let mut cache_dirs = Vec::new();
+    if let Ok(d) = state.app.path().app_local_data_dir() {
+        cache_dirs.push(normalise_dir(&d.join("poster-cache").to_string_lossy()));
+    }
+    if let Ok(la) = std::env::var("LOCALAPPDATA") {
+        let d = std::path::PathBuf::from(la).join("com.fvp.desktop").join("poster-cache");
+        cache_dirs.push(normalise_dir(&d.to_string_lossy()));
+    }
+    let conn = state.db.try_lock_for(std::time::Duration::from_secs(2))?;
+    let home: Option<String> = crate::library::db::get_setting(&conn, "home_folder_path")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+    let mut roots: Vec<String> = Vec::new();
+    if let Ok(mut st) = conn.prepare("SELECT path FROM watched_folders") {
+        if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
+            roots.extend(rows.filter_map(|r| r.ok()));
+        }
+    }
+    drop(conn);
+    if let Some(h) = home {
+        cache_dirs.push(normalise_dir(
+            &std::path::Path::new(&h).join("poster-cache").to_string_lossy(),
+        ));
+        roots.push(h);
+    }
+    let unc_shares = roots
+        .iter()
+        .filter_map(|r| unc_server_share(r).and_then(|x| x.ok()))
+        .collect();
+    Some(PosterAllowList { cache_dirs, unc_shares })
+}
+
+fn check_poster_path(path: &str, allowed: &PosterAllowList) -> Result<(), &'static str> {
+    if path.is_empty() || path.contains("..") {
+        return Err("traversal / empty");
+    }
+    let p = std::path::Path::new(path);
+    let name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("no file name")?
+        .to_lowercase();
+    let is_thumb_name = name
+        .rsplit_once(".fvp-thumb.")
+        .map(|(stem, ext)| !stem.is_empty() && THUMB_EXTS.contains(&ext))
+        .unwrap_or(false);
+    let in_cache_dir = p
+        .parent()
+        .map(|d| {
+            let d = normalise_dir(&d.to_string_lossy());
+            allowed.cache_dirs.iter().any(|c| *c == d)
+        })
+        .unwrap_or(false);
+    if !is_thumb_name && !in_cache_dir {
+        return Err("not a .fvp-thumb file or poster-cache entry");
+    }
+    match unc_server_share(path) {
+        None => Ok(()),
+        Some(Err(())) => Err("device / malformed UNC path"),
+        Some(Ok(ss)) => {
+            if allowed.unc_shares.iter().any(|a| *a == ss) {
+                Ok(())
+            } else {
+                Err("UNC share is not a watched folder")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod poster_path_tests {
+    use super::*;
+
+    fn allow() -> PosterAllowList {
+        PosterAllowList {
+            cache_dirs: vec![normalise_dir(
+                r"C:\Users\x\AppData\Local\com.fvp.desktop\poster-cache",
+            )],
+            unc_shares: vec![("nas".into(), "jay_movies".into())],
+        }
+    }
+
+    #[test]
+    fn accepts_legit_paths() {
+        let a = allow();
+        for p in [
+            r"\\NAS\Jay_Movies\A\b.fvp-thumb.jpg",
+            r"//nas/jay_movies/A/b.fvp-thumb.PNG",
+            r"\\?\UNC\NAS\Jay_Movies\A\b.fvp-thumb.webp",
+            r"D:\Movies\b.fvp-thumb.jpeg",
+            r"C:\Users\x\AppData\Local\com.fvp.desktop\poster-cache\0123abcd.jpg",
+        ] {
+            assert!(check_poster_path(p, &a).is_ok(), "should accept {p}");
+        }
+    }
+
+    #[test]
+    fn rejects_bad_paths() {
+        let a = allow();
+        for p in [
+            r"C:\Users\x\.ssh\id_rsa",
+            r"C:\Users\x\.fvp-thumb.\id_rsa",
+            r"C:\Users\x\id_rsa.fvp-thumb.txt",
+            r"C:\evil\poster-cache\x.jpg",
+            r"C:\Users\x\AppData\Local\com.fvp.desktop\poster-cache\sub\x.jpg",
+            r"C:\Users\x\AppData\Local\com.fvp.desktop\poster-cache\..\db.sqlite",
+            r"\\attacker\share\b.fvp-thumb.jpg",
+            r"\\NAS\other_share\b.fvp-thumb.jpg",
+            r"\\?\C:\Movies\b.fvp-thumb.jpg",
+            r"\\.\pipe\b.fvp-thumb.jpg",
+            "",
+        ] {
+            assert!(check_poster_path(p, &a).is_err(), "should reject {p}");
+        }
+    }
+}
+
 async fn ipc_dispatch(
     AxumState(state): AxumState<Arc<HostState>>,
     AxumPath(command): AxumPath<String>,
@@ -331,7 +587,8 @@ async fn ipc_dispatch(
         .get("x-fvp-auth")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if !ct_eq(provided.as_bytes(), state.token.as_bytes()) {
+    let ro = current_readonly_token();
+    let Some(access) = authenticate(provided, &state.token, ro.as_deref()) else {
         crate::log!(
             "library:host",
             "ipc {command}: unauthorized (token mismatch; provided_len={})",
@@ -340,6 +597,14 @@ async fn ipc_dispatch(
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({"error":"bad auth token"})),
+        )
+            .into_response();
+    };
+    if access == Access::ReadOnly && !readonly_allows(&command) {
+        crate::log!("library:host", "ipc {command}: 403 (read-only key)");
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": format!("read-only key: '{command}' not allowed")})),
         )
             .into_response();
     }
@@ -405,6 +670,7 @@ async fn ipc_dispatch(
         "apply_tmdb_id" => call_apply_tmdb_id(&state.db, args),
         "remove_files" => call_remove_files(&state.db, args),
         "trash_files" => call_trash_files(&state.db, args),
+        "trash_preview" => call_trash_preview(&state.db, args),
         "find_duplicates" => call_find_duplicates(&state.db, args),
         "find_probable_pairs" => call_find_probable_pairs(&state.db, args),
         "analytics" => call_analytics(&state.db, args),
@@ -1114,16 +1380,7 @@ fn call_add_folder(
 fn call_remove_folder(db: &LibraryDb, args: Value) -> Result<Value, String> {
     let folder_id = arg_i64(&args, "folder_id")?;
     let delete_items = arg_opt_bool(&args, "delete_items").unwrap_or(false);
-    crate::library::orchestrator::on_folder_removed(folder_id);
-    if delete_items {
-        crate::library::orchestrator::purge_folder_files(db, folder_id)?;
-    }
-    let conn = db.lock();
-    conn.execute(
-        "DELETE FROM watched_folders WHERE id = ?1",
-        rusqlite::params![folder_id],
-    )
-    .map_err(|e| format!("delete folder: {e}"))?;
+    crate::library::orchestrator::remove_watched_folder(db, folder_id, delete_items)?;
     Ok(json!({"ok": true}))
 }
 
@@ -1345,6 +1602,12 @@ fn call_trash_files(db: &LibraryDb, args: Value) -> Result<Value, String> {
     serde_json::to_value(summary).map_err(|e| format!("serialize: {e}"))
 }
 
+fn call_trash_preview(db: &LibraryDb, args: Value) -> Result<Value, String> {
+    let file_ids = arg_i64_array(&args, "file_ids")?;
+    let preview = crate::commands::library::trash_preview_core(db, file_ids)?;
+    serde_json::to_value(preview).map_err(|e| format!("serialize: {e}"))
+}
+
 fn call_find_duplicates(db: &LibraryDb, _args: Value) -> Result<Value, String> {
     let clusters = crate::commands::library::find_duplicates_core(db)?;
     serde_json::to_value(clusters).map_err(|e| format!("serialize: {e}"))
@@ -1363,7 +1626,10 @@ fn call_analytics(db: &LibraryDb, args: Value) -> Result<Value, String> {
     let tag = arg_opt_str(&args, "tag");
     let start_unix = arg_i64(&args, "start_unix").ok();
     let end_unix = arg_i64(&args, "end_unix").ok();
-    let snap = crate::commands::library::analytics_core(db, days, tag, start_unix, end_unix)?;
+    let family_view_on = arg_opt_bool(&args, "family_view_on").unwrap_or(false);
+    let snap = crate::commands::library::analytics_core(
+        db, days, tag, start_unix, end_unix, family_view_on,
+    )?;
     serde_json::to_value(snap).map_err(|e| format!("serialize: {e}"))
 }
 
@@ -1535,38 +1801,11 @@ fn call_set_custom_thumbnail(db: &LibraryDb, args: Value) -> Result<Value, Strin
 fn call_rename_file(db: &LibraryDb, args: Value) -> Result<Value, String> {
     let file_id = arg_i64(&args, "file_id")?;
     let new_basename = arg_str(&args, "new_basename")?;
-    let old_path: String = {
-        let conn = db.lock();
-        conn.query_row(
-            "SELECT path FROM library_files WHERE id = ?1",
-            rusqlite::params![file_id],
-            |r| r.get(0),
-        )
-        .map_err(|e| format!("lookup: {e}"))?
-    };
-    let p = std::path::Path::new(&old_path);
-    let parent = p
-        .parent()
-        .ok_or_else(|| "old path has no parent".to_string())?;
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| format!(".{s}"))
-        .unwrap_or_default();
-    let new_path = parent.join(format!("{new_basename}{ext}"));
-    if !p.exists() {
-        return Err(format!("File doesn't exist on Host: {old_path}"));
-    }
-    std::fs::rename(p, &new_path).map_err(|e| format!("rename: {e}"))?;
-    {
-        let conn = db.lock();
-        conn.execute(
-            "UPDATE library_files SET path = ?1 WHERE id = ?2",
-            rusqlite::params![new_path.to_string_lossy(), file_id],
-        )
-        .map_err(|e| format!("update db: {e}"))?;
-    }
-    Ok(json!(new_path.to_string_lossy().into_owned()))
+    // Same core as the local `library_rename_file`: `new_basename` is the
+    // whole file name (the modal pre-fills it with the extension), and an
+    // existing target is refused.
+    let new_path = crate::commands::library::rename_file_core(db, file_id, &new_basename)?;
+    Ok(json!(new_path))
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -1580,4 +1819,78 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+#[cfg(test)]
+mod host_readonly_tests {
+    use super::*;
+
+    const FULL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const RO: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn full_token_unchanged() {
+        assert_eq!(authenticate(FULL, FULL, None), Some(Access::Full));
+        assert_eq!(authenticate(FULL, FULL, Some(RO)), Some(Access::Full));
+        assert_eq!(authenticate("nope", FULL, Some(RO)), None);
+        assert_eq!(authenticate("", FULL, Some(RO)), None);
+    }
+
+    #[test]
+    fn readonly_token_only_when_enabled() {
+        assert_eq!(authenticate(RO, FULL, Some(RO)), Some(Access::ReadOnly));
+        // Option off: the old read-only key is not accepted at all.
+        assert_eq!(authenticate(RO, FULL, None), None);
+        // An empty read-only key never matches an empty header.
+        assert_eq!(authenticate("", FULL, Some("")), None);
+    }
+
+    #[test]
+    fn readonly_off_after_set_none() {
+        set_readonly_token(Some(RO.to_string()));
+        assert_eq!(current_readonly_token().as_deref(), Some(RO));
+        set_readonly_token(None);
+        assert_eq!(
+            authenticate(RO, FULL, current_readonly_token().as_deref()),
+            None
+        );
+        set_readonly_token(Some(String::new()));
+        assert_eq!(current_readonly_token(), None);
+    }
+
+    #[test]
+    fn readonly_allows_reads_and_playback_tracking() {
+        for c in [
+            "list_items", "list_folders", "list_collections", "list_series",
+            "get_settings", "get_row", "find_file_by_path", "find_duplicates",
+            "find_probable_pairs", "analytics", "roulette_pick", "suggest_next",
+            "profile_creator_suggest", "smart_tmdb_search", "trash_preview",
+            "set_watch_progress", "mark_watched", "reset_progress", "log_open",
+            "refresh_profile_status",
+        ] {
+            assert!(readonly_allows(c), "should allow {c}");
+        }
+    }
+
+    #[test]
+    fn readonly_denies_curation_and_fs() {
+        for c in [
+            "set_tags", "set_notes", "set_flags", "set_family_rating",
+            "set_manual_metadata", "refresh_metadata", "apply_tmdb_id",
+            "set_custom_thumbnail", "create_collection", "rename_collection",
+            "delete_collection", "add_to_collection", "remove_from_collection",
+            "reorder_collection", "reorder_collection_items", "create_series",
+            "rename_series", "delete_series", "add_to_series", "remove_from_series",
+            "reorder_series", "reorder_series_items", "set_series_has_seasons",
+            "set_series_item_season", "set_scope_nff", "set_clock_format",
+            "set_delete_default", "set_poster_cache_cap", "add_folder",
+            "remove_folder", "set_folder_scan_on_startup", "rescan_all",
+            "rescan_folder", "scan_cancel", "scan_throttle", "clear_drift_warning",
+            "dismiss_suggestion", "search_by_filename", "remove_files",
+            "trash_files", "relocate_file", "rename_file", "remove_broken_links",
+            "dismiss_pair", "snooze_pair", "transfer_curation", "unknown_cmd", "",
+        ] {
+            assert!(!readonly_allows(c), "should deny {c}");
+        }
+    }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { useAppStore } from "../../state/appStore";
 import { useHubStore } from "../../state/hubStore";
@@ -78,13 +78,31 @@ export function FindOnHubModal() {
   const [needSignIn, setNeedSignIn] = useState<{ match: HubMatch; reason: string } | null>(null);
   /** The open file's own details, to compare with each profile's source. */
   const [mine, setMine] = useState<SourceDetails | null>(null);
+  // Only the newest search may write its result; nothing writes after unmount.
+  const searchSeq = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
-    void currentSourceDetails().then((r) => {
-      const f = useAppStore.getState().currentFile;
-      const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
-      setMine(r && r.path && f && norm(r.path) === norm(f) ? r.source : null);
-    });
+    let cancelled = false;
+    void currentSourceDetails()
+      .then((r) => {
+        if (cancelled) return;
+        const f = useAppStore.getState().currentFile;
+        const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
+        setMine(r && r.path && f && norm(r.path) === norm(f) ? r.source : null);
+      })
+      .catch(() => {
+        if (!cancelled) setMine(null);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [currentFile]);
 
   useEffect(() => {
@@ -94,14 +112,19 @@ export function FindOnHubModal() {
   const search = useCallback(async () => {
     const file = useAppStore.getState().currentFile;
     if (!file) return;
+    const seq = ++searchSeq.current;
+    const live = () => mountedRef.current && seq === searchSeq.current;
     setPhase({ kind: "fingerprint" });
     try {
       // Normally already computed at file open; compute_cached otherwise.
       const fp = useAppStore.getState().currentFileFingerprint ?? (await profileIpc.computeFingerprint(file));
+      if (!live()) return;
       setPhase({ kind: "searching" });
       const matches = await hubIpc.findMatches(fp);
+      if (!live()) return;
       setPhase({ kind: "results", matches });
     } catch (e) {
+      if (!live()) return;
       setPhase({ kind: "error", message: asHubError(e).message });
     }
   }, []);
@@ -124,22 +147,29 @@ export function FindOnHubModal() {
       await applyDownloadedProfile(file, path);
       const name = path.split(/[\\/]/).pop() ?? path;
       useAppStore.getState().showToast(`Downloaded “${m.name}” as ${name}. It’s turned on.`, "info", 7000);
+      setBusyId(null);
       close();
     } catch (e) {
       const err = asHubError(e);
       if (err.code === "unauthorized" || err.code === "not_signed_in") {
         await refreshAccount();
+        if (!mountedRef.current) return;
         setNeedSignIn({ match: m, reason: err.message });
-      } else {
+      } else if (mountedRef.current) {
         setRowError({ id: m.id, message: err.message });
       }
-    } finally {
-      setBusyId(null);
+      if (mountedRef.current) setBusyId(null);
     }
   };
 
+  // No backdrop / Esc close while a download is being applied.
+  const safeClose = () => {
+    if (busyId !== null) return;
+    close();
+  };
+
   return (
-    <HubModal title="Find profiles on the FVP Hub" onClose={close} width="w-[640px]">
+    <HubModal title="Find profiles on the FVP Hub" onClose={safeClose} width="w-[640px]">
       <p className="text-[11px] text-fvp-muted mb-3">
         FVP sent the Hub this video’s fingerprint (its length, format and a few picture fingerprints), not its
         name or location. <strong className="text-fvp-text">Exact</strong>: made for a copy like yours.{" "}
@@ -267,7 +297,7 @@ export function FindOnHubModal() {
             <>Downloading needs a free account.</>
           )}
         </span>
-        <button className={btnSecondary} onClick={close}>
+        <button className={btnSecondary} onClick={safeClose} disabled={busyId !== null}>
           Close
         </button>
       </div>

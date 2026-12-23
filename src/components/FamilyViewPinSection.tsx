@@ -2,13 +2,15 @@ import { useCallback, useEffect, useState } from "react";
 import { libraryIpc } from "../ipc/library";
 import { useAppStore } from "../state/appStore";
 import { PinPromptModal } from "./library/PinPromptModal";
+import { FamilyModeExplainerModal } from "./library/FamilyModeExplainerModal";
 
 type PinFlow =
   | null
   | { kind: "set"; current: string | null }
   | { kind: "change"; step: "verify" }
   | { kind: "change"; step: "new"; current: string }
-  | { kind: "clear" };
+  | { kind: "clear" }
+  | { kind: "disallow" };
 
 /**
  * Family-View PIN management. A 4-digit speed-bump for kids — NOT a
@@ -27,6 +29,7 @@ export function FamilyViewPinSection() {
   const [pinFlow, setPinFlow] = useState<PinFlow>(null);
   const [newPin, setNewPin] = useState("");
   const [confirmPin, setConfirmPin] = useState("");
+  const [explainerOpen, setExplainerOpen] = useState(false);
 
   const reload = useCallback(async () => {
     try {
@@ -48,9 +51,19 @@ export function FamilyViewPinSection() {
       id="settings-section-family-view-pin"
       className="mb-8 scroll-mt-6"
     >
-      <h3 className="text-xs font-semibold text-fvp-muted uppercase tracking-wider mb-3">
-        Family-View PIN
-      </h3>
+      <div className="flex items-center gap-2 mb-3">
+        <h3 className="text-xs font-semibold text-fvp-muted uppercase tracking-wider">
+          Family-View PIN
+        </h3>
+        <button
+          type="button"
+          onClick={() => setExplainerOpen(true)}
+          className="text-[11px] text-fvp-accent hover:underline"
+          title="What Family Mode does and how to set it up"
+        >
+          (?) How Family Mode works
+        </button>
+      </div>
       <div className="space-y-3 max-w-2xl">
         <div className="bg-fvp-surface border border-fvp-border rounded-lg p-4 space-y-3">
           <p className="text-[11px] text-fvp-muted leading-relaxed">
@@ -94,6 +107,12 @@ export function FamilyViewPinSection() {
                   type="checkbox"
                   checked={familyAllowed}
                   onChange={(e) => {
+                    // Turning the capability off while Family View is
+                    // ON would switch it off too — that needs the PIN.
+                    if (!e.target.checked && familyEnabled) {
+                      setPinFlow({ kind: "disallow" });
+                      return;
+                    }
                     void libraryIpc
                       .setFamilyViewAllowed(e.target.checked)
                       .then(reload)
@@ -127,6 +146,9 @@ export function FamilyViewPinSection() {
         </div>
       </div>
 
+      {explainerOpen && (
+        <FamilyModeExplainerModal onClose={() => setExplainerOpen(false)} />
+      )}
       {pinFlow?.kind === "set" && (
         <SetPinModal
           currentPin={null}
@@ -173,6 +195,21 @@ export function FamilyViewPinSection() {
             setNewPin("");
             setConfirmPin("");
             void reload();
+          }}
+        />
+      )}
+      {pinFlow?.kind === "disallow" && (
+        <PinPromptModal
+          reason="Family View is on. Enter your PIN to turn it off and remove the toggle."
+          onCancel={() => setPinFlow(null)}
+          onSuccess={(current) => {
+            void libraryIpc
+              .setFamilyViewAllowed(false, current)
+              .then(() => {
+                setPinFlow(null);
+                void reload();
+              })
+              .catch((err) => showToast(`${err}`, "error"));
           }}
         />
       )}
@@ -246,6 +283,8 @@ function SetPinModal({
       onClick={onCancel}
     >
       <div
+        role="dialog"
+        aria-modal="true"
         className="bg-fvp-surface border border-fvp-border rounded-lg shadow-2xl p-5 min-w-[340px]"
         onClick={(e) => e.stopPropagation()}
       >

@@ -16,6 +16,7 @@ import { AboutModal } from "./components/AboutModal";
 import { ReportErrorModal } from "./components/ReportErrorModal";
 import { FeatureRequestModal } from "./components/FeatureRequestModal";
 import { SafetyBanner } from "./components/SafetyBanner";
+import { SyncConflictBanner } from "./components/SyncConflictBanner";
 import { HubHost } from "./components/hub/HubHost";
 import { PlayerMode } from "./modes/Player";
 import { CreatorMode } from "./modes/Creator";
@@ -35,7 +36,9 @@ import { useDimensionsProbe } from "./hooks/useDimensionsProbe";
 import { useFileDropTarget } from "./hooks/useFileDropTarget";
 import { useWindowStatePersist } from "./hooks/useWindowStatePersist";
 import { useSettingsPersist } from "./hooks/useSettingsPersist";
-import { hasUnsavedWork, confirmDiscardUnsaved } from "./utils/unsavedWork";
+import { hasUnsavedWork, confirmDiscardUnsaved, guardUnsavedBeforeOpen } from "./utils/unsavedWork";
+import { useSavedStatusTracker } from "./hooks/useSavedStatusTracker";
+import { isEditableTarget } from "./utils/domTargets";
 import { openVideoPath, openFreeFile } from "./utils/openFileFlow";
 import {
   libraryIpc,
@@ -64,6 +67,7 @@ export function App() {
   useSkipXfade();
   useCleanSubtitles();
   useAutosaveDraft();
+  useSavedStatusTracker();
   useLibraryMetadataPrefill();
   useFileDropTarget();
   useWindowStatePersist();
@@ -96,6 +100,8 @@ export function App() {
   // browser action).
   useEffect(() => {
     const swallow = (e: MouseEvent) => {
+      // Text fields keep the native menu (copy / paste / select all).
+      if (isEditableTarget(e.target)) return;
       e.preventDefault();
     };
     document.addEventListener("contextmenu", swallow);
@@ -129,10 +135,12 @@ export function App() {
               console.log(`[fvp] auto-discovery failed: ${e}`);
             }
           }
-          if (!endpoint && snap.host_address && snap.host_auth_token) {
+          // A manually entered device key (e.g. a read-only key) wins.
+          const manualToken = snap.client_device_key || snap.host_auth_token;
+          if (!endpoint && snap.host_address && manualToken) {
             endpoint = {
               url: snap.host_address,
-              token: snap.host_auth_token,
+              token: manualToken,
             };
           }
           setHostEndpoint(endpoint);
@@ -189,11 +197,16 @@ export function App() {
         // Route .free files through the profile-resolver flow so they
         // can find their associated video (or prompt for one). Anything
         // else goes straight to the video opener.
-        if (path.toLowerCase().endsWith(".free")) {
-          void openFreeFile(path);
-        } else {
-          void openVideoPath(path);
-        }
+        // Same unsaved-work guard as File → Open (Explorer double-click
+        // must not silently discard Creator work when autosave is off).
+        void guardUnsavedBeforeOpen(path).then((ok) => {
+          if (!ok) return;
+          if (path.toLowerCase().endsWith(".free")) {
+            void openFreeFile(path);
+          } else {
+            void openVideoPath(path);
+          }
+        });
       }).then((fn) => {
         unlisten = fn;
       });
@@ -270,6 +283,7 @@ export function App() {
       <ReportErrorModal />
       <FeatureRequestModal />
       <SafetyBanner />
+      <SyncConflictBanner />
       <HubHost />
       {showFirstRunWizard && (
         <FirstRunWizard onDismiss={() => setShowFirstRunWizard(false)} />

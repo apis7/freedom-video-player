@@ -8,6 +8,70 @@ interface MpvPropertyEvent {
   value: number | boolean | string | null;
 }
 
+// ── Per-file "position valid" flag ───────────────────────────────────
+// `state.position` keeps the last value libmpv reported. When a file ends /
+// a new one starts that value belongs to the OLD file until the new file's
+// first time-pos arrives, so the Apply Engine must not act on it. The
+// backend sends `mpv-file-reset` on START_FILE / END_FILE; the flag turns
+// true again on the next real time-pos.
+let positionValid = true;
+/** An open was started: ignore time-pos / duration until its START_FILE
+ *  (until then libmpv still reports the previous file). */
+let awaitingStart = false;
+let awaitingSince = 0;
+/** Safety valve: never wait for a START_FILE longer than this. */
+const AWAIT_START_MAX_MS = 15_000;
+/** Latest eof-reached value (for the queue after a seek-bar scrub). */
+let eofReached = false;
+
+/** True once libmpv has reported a time-pos for the current file. */
+export function isPositionValid(): boolean {
+  return positionValid;
+}
+
+/** Latest `eof-reached` reported by libmpv. */
+export function isEofReached(): boolean {
+  return eofReached;
+}
+
+/** True from the start of an open until its file became `currentFile`
+ *  (or the open failed): positions seen meanwhile may be the NEW file's
+ *  while `currentFile` still names the old one. */
+let fileChangePending = false;
+
+/** Called by openVideoPath before asking libmpv to load a new file. */
+export function beginFileChange(): void {
+  positionValid = false;
+  awaitingStart = true;
+  awaitingSince = performance.now();
+  fileChangePending = true;
+}
+
+/** The open failed before libmpv started it: the old file (if any) is
+ *  still playing and its position is valid again. */
+export function cancelFileChange(): void {
+  awaitingStart = false;
+  positionValid = true;
+  fileChangePending = false;
+}
+
+/** The opened file is now `currentFile`. */
+export function commitFileChange(): void {
+  fileChangePending = false;
+}
+
+/** See `fileChangePending`. */
+export function isFileChangePending(): boolean {
+  return fileChangePending;
+}
+
+function stillAwaitingStart(): boolean {
+  if (awaitingStart && performance.now() - awaitingSince > AWAIT_START_MAX_MS) {
+    awaitingStart = false;
+  }
+  return awaitingStart;
+}
+
 /**
  * Event-driven replacement for the old 100ms polling.
  *
@@ -41,16 +105,32 @@ export function useMpvEventBridge() {
       })
       .catch(() => {});
 
+    // File started / ended: the stored position no longer describes the
+    // loaded file. The engine waits for the next real time-pos.
+    let unlistenReset: UnlistenFn | null = null;
+    void listen<{ reason: string }>("mpv-file-reset", (e) => {
+      positionValid = false;
+      eofReached = false;
+      if (e.payload.reason === "start") awaitingStart = false;
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenReset = fn;
+    });
+
     void listen<MpvPropertyEvent>("mpv-property", (e) => {
       const { name, value } = e.payload;
       // End-of-file → hand off to the queue (auto-advance / repeat). Kept
       // out of the setState reducer below because it loads a new file.
       if (name === "eof-reached") {
+        eofReached = value === true;
         if (value === true) {
           void import("../utils/queue").then((m) => m.onQueueEof());
         }
         return;
       }
+      // Still the previous file's values (open requested, not started yet).
+      if ((name === "time-pos" || name === "duration") && stillAwaitingStart()) return;
+      if (name === "time-pos" && typeof value === "number") positionValid = true;
       useAppStore.setState((prev) => {
         switch (name) {
           case "time-pos": {
@@ -114,6 +194,7 @@ export function useMpvEventBridge() {
     return () => {
       cancelled = true;
       if (unlisten) unlisten();
+      unlistenReset?.();
     };
   }, []);
 

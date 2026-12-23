@@ -9,6 +9,7 @@ import { markUserNavigation } from "../utils/navGuard";
 import { fmtClock, jumpToSnip } from "../utils/jumpToSnip";
 import { matchesHotkey } from "../state/hotkeys";
 import { askConfirm } from "../utils/confirmDialog";
+import { isAnyModalOpen, isInteractiveTarget } from "../utils/domTargets";
 
 const VOL_STEP = 5;
 const SEEK_SMALL = 5;
@@ -33,8 +34,10 @@ function isInputLike(target: EventTarget | null): boolean {
 
 /** Nudge the active snip edge. Snaps to frame boundaries on tight nudges,
  *  but no longer snaps to other snips' edges — that was preventing users from
- *  nudging an edge past another snip. Lane auto-resolve handles the overlap. */
-function nudgeActiveEdge(deltaMs: number) {
+ *  nudging an edge past another snip. Lane auto-resolve handles the overlap.
+ *  `commit` = record an undo step; false for auto-repeats of a held key, so
+ *  one press-and-hold is one undo step. */
+function nudgeActiveEdge(deltaMs: number, commit = true) {
   const state = useAppStore.getState();
   const active = state.activeSnipEdge;
   if (!active) return;
@@ -58,7 +61,9 @@ function nudgeActiveEdge(deltaMs: number) {
   }
 
   const rounded = Math.round(newMs);
-  state.commitToHistory();
+  const current = active.edge === "start" ? snip.start_ms : snip.end_ms;
+  if (rounded === current) return;
+  if (commit) state.commitToHistory();
   if (active.edge === "start") state.updateSnip(snip.id, { start_ms: rounded });
   else state.updateSnip(snip.id, { end_ms: rounded });
   void playback.seek(rounded / 1000);
@@ -76,10 +81,22 @@ export function useHotkeys() {
 
       const state = useAppStore.getState();
 
+      // A modal owns the keyboard: no app hotkeys fire behind it (it handles
+      // its own Esc / Enter; Tab moves focus natively).
+      if (isAnyModalOpen(true)) return;
+
       // Cheatsheet — global
       if (e.key === "?" || (e.shiftKey && e.key === "/")) {
         e.preventDefault();
         useAppStore.setState({ cheatsheetVisible: !state.cheatsheetVisible });
+        return;
+      }
+      // The cheatsheet is a modal too: only ? (above) and Esc reach it.
+      if (state.cheatsheetVisible) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          useAppStore.setState({ cheatsheetVisible: false });
+        }
         return;
       }
 
@@ -87,11 +104,6 @@ export function useHotkeys() {
         if (state.activeSnipEdge) {
           e.preventDefault();
           useAppStore.setState({ activeSnipEdge: null });
-          return;
-        }
-        if (state.cheatsheetVisible) {
-          e.preventDefault();
-          useAppStore.setState({ cheatsheetVisible: false });
           return;
         }
       }
@@ -205,10 +217,37 @@ export function useHotkeys() {
         return;
       }
 
-      if (e.key === "f" || e.key === "F") {
+      // Fullscreen / mute / A-B / subtitles honour Settings → Hotkeys. A
+      // plain-letter binding never matches with Ctrl/Alt/Meta held, so
+      // Ctrl+V, Ctrl+M etc. don't toggle anything.
+      if (matchesHotkey("fullscreen", e, hk)) {
         if (state.mode !== "player") return;
         e.preventDefault();
         void playerController.toggleFullscreen();
+        return;
+      }
+      if (matchesHotkey("mute", e, hk)) {
+        if (!state.currentFile) return;
+        e.preventDefault();
+        void playerController.toggleMute();
+        return;
+      }
+      // A/B / preview toggle. Works in Player AND Creator (Creator uses it
+      // to preview the in-memory snips on/off without saving).
+      if (matchesHotkey("ab-toggle", e, hk)) {
+        if (!state.currentFile) return;
+        e.preventDefault();
+        useAppStore.setState({ abToggleOn: !state.abToggleOn });
+        return;
+      }
+      // Toggle subtitle visibility (mpv standard hotkey V).
+      if (matchesHotkey("sub-visibility", e, hk)) {
+        if (!state.currentFile) return;
+        e.preventDefault();
+        const next = !state.subtitleVisible;
+        void subtitlesIpc
+          .setVisibility(next)
+          .then(() => useAppStore.setState({ subtitleVisible: next }));
         return;
       }
 
@@ -217,32 +256,6 @@ export function useHotkeys() {
         if (!state.currentFile) return;
         e.preventDefault();
         void import("../utils/stereo").then(({ cycleStereoMode }) => cycleStereoMode());
-        return;
-      }
-
-      if (e.key === "m" || e.key === "M") {
-        if (!state.currentFile) return;
-        e.preventDefault();
-        void playerController.toggleMute();
-        return;
-      }
-
-      // T — A/B / preview toggle. Works in Player AND Creator (Creator uses it
-      // to preview the in-memory snips on/off without saving).
-      if (e.key === "t" || e.key === "T") {
-        if (!state.currentFile) return;
-        e.preventDefault();
-        useAppStore.setState({ abToggleOn: !state.abToggleOn });
-        return;
-      }
-      // V — toggle subtitle visibility (mpv standard hotkey).
-      if (e.key === "v" || e.key === "V") {
-        if (!state.currentFile) return;
-        e.preventDefault();
-        const next = !state.subtitleVisible;
-        void subtitlesIpc
-          .setVisibility(next)
-          .then(() => useAppStore.setState({ subtitleVisible: next }));
         return;
       }
 
@@ -277,7 +290,8 @@ export function useHotkeys() {
             : (e.ctrlKey || e.metaKey)
               ? EDGE_NUDGE_MEDIUM_MS
               : EDGE_NUDGE_SMALL_MS;
-          nudgeActiveEdge(dir * stepMs);
+          // Held key: keeps moving, but only the first press records undo.
+          nudgeActiveEdge(dir * stepMs, !e.repeat);
         } else {
           markUserNavigation();
           void playerController.seekRelative(dir * stepSec);
@@ -288,14 +302,14 @@ export function useHotkeys() {
       if (e.key === ",") {
         if (!state.currentFile) return;
         e.preventDefault();
-        if (edgeActive) nudgeActiveEdge(-EDGE_NUDGE_FRAME_MS);
+        if (edgeActive) nudgeActiveEdge(-EDGE_NUDGE_FRAME_MS, !e.repeat);
         else void playerController.frameStepBack();
         return;
       }
       if (e.key === ".") {
         if (!state.currentFile) return;
         e.preventDefault();
-        if (edgeActive) nudgeActiveEdge(EDGE_NUDGE_FRAME_MS);
+        if (edgeActive) nudgeActiveEdge(EDGE_NUDGE_FRAME_MS, !e.repeat);
         else void playerController.frameStepForward();
         return;
       }
@@ -421,10 +435,15 @@ export function useHotkeys() {
       if (e.key === "Delete") {
         if (state.mode !== "creator" || state.selectedSnipIds.length === 0) return;
         e.preventDefault();
+        if (e.repeat) return; // one delete per press-and-hold
         const ids = state.selectedSnipIds;
         if (
           ids.length > 10 &&
-          !await askConfirm(`Delete ${ids.length} selected snips?\n\nYou can undo with Ctrl+Z.`)
+          !await askConfirm(`Delete ${ids.length} selected snips?\n\nYou can undo with Ctrl+Z.`, {
+            title: `Delete ${ids.length} snips?`,
+            okLabel: "Delete",
+            destructive: true,
+          })
         ) {
           return;
         }
@@ -444,6 +463,8 @@ export function useHotkeys() {
       // snip's start and plays through with the apply engine active so the
       // user sees+hears exactly what the snip will do.
       if (matchesHotkey("snip-preview", e, hk)) {
+        // Enter on a focused button / link / field activates that control.
+        if (e.key === "Enter" && isInteractiveTarget(e.target)) return;
         if (state.mode !== "creator" || !state.currentFile) return;
         if (!state.selectedSnipId) return;
         const snip = state.snips.find((s) => s.id === state.selectedSnipId);
@@ -458,7 +479,9 @@ export function useHotkeys() {
       // Tab / Shift+Tab — context-dependent navigation:
       //   Player Mode: jump between active-profile snip starts (audit playback)
       //   Creator Mode: jump between markers + flags (both are nav points)
+      // Focus on a control (button, link, field) → Tab moves focus as usual.
       if (e.key === "Tab") {
+        if (isInteractiveTarget(e.target)) return;
         if (!state.currentFile) return;
         let targets: number[] = [];
         if (state.mode === "player") {
@@ -486,9 +509,11 @@ export function useHotkeys() {
         return;
       }
 
-      if (matchesHotkey("marker-drop", e, hk)) {
+      // B — drop a marker (Profile Creator only). Holding B drops one.
+      if (state.mode === "creator" && matchesHotkey("marker-drop", e, hk)) {
         if (!state.currentFile) return;
         e.preventDefault();
+        if (e.repeat) return;
         state.commitToHistory();
         state.addMarker(Math.round(state.position * 1000));
         return;
@@ -496,6 +521,16 @@ export function useHotkeys() {
       // Player-mode Skip-That hotkeys (separate from Creator marker jumps
       // which share the same default keys — gated by mode).
       if (state.mode === "player" && state.currentFile) {
+        const isSkipThat =
+          matchesHotkey("skipthat-back", e, hk) ||
+          matchesHotkey("skipthat-open", e, hk) ||
+          matchesHotkey("skipthat-close", e, hk) ||
+          matchesHotkey("skipthat-quick", e, hk);
+        // A held key makes one snip, not one per auto-repeat.
+        if (isSkipThat && e.repeat) {
+          e.preventDefault();
+          return;
+        }
         if (matchesHotkey("skipthat-back", e, hk)) {
           e.preventDefault();
           state.skipThatBackAnchored(state.position * 1000);

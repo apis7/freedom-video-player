@@ -9,6 +9,7 @@ export {
   getHostHealth,
   getHostConnectivity,
   resetHostHealth,
+  markHostReachable,
   subscribeHostState,
   getHostStateVersion,
   readHomeDiscovery,
@@ -254,10 +255,12 @@ export const libraryIpc = {
   verifyPin: (pin: string) => invoke<boolean>("library_verify_pin", { pin }),
   setPin: (newPin: string | null, currentPin: string | null) =>
     invoke<void>("library_set_pin", { newPin, currentPin }),
-  setFamilyViewAllowed: (allowed: boolean) =>
-    invoke<void>("library_set_family_view_allowed", { allowed }),
-  setFamilyViewEnabled: (enabled: boolean) =>
-    invoke<void>("library_set_family_view_enabled", { enabled }),
+  /** Turning the capability off while Family View is on needs the PIN. */
+  setFamilyViewAllowed: (allowed: boolean, pin: string | null = null) =>
+    invoke<void>("library_set_family_view_allowed", { allowed, pin }),
+  /** Turning Family View off needs the PIN (checked in the backend). */
+  setFamilyViewEnabled: (enabled: boolean, pin: string | null = null) =>
+    invoke<void>("library_set_family_view_enabled", { enabled, pin }),
   getSettings: () => invoke<LibrarySettingsSnapshot>("library_get_settings"),
   setClockFormat: (format: "12h" | "24h") =>
     libInvoke<void>("set_clock_format", { format }),
@@ -276,6 +279,12 @@ export const libraryIpc = {
   setHostAddress: (address: string | null) =>
     invoke<void>("library_set_host_address", { address }),
   rotateAuthToken: () => invoke<string>("library_rotate_auth_token"),
+  setReadonlyKeyEnabled: (enabled: boolean) =>
+    invoke<string | null>("library_set_readonly_key_enabled", { enabled }),
+  regenerateReadonlyKey: () =>
+    invoke<string>("library_regenerate_readonly_key"),
+  setClientDeviceKey: (key: string | null) =>
+    invoke<void>("library_set_client_device_key", { key }),
   firstRunStatus: () => invoke<boolean>("library_first_run_status"),
   firstRunComplete: () => invoke<void>("library_first_run_complete"),
   diagnoseHomeFolder: () =>
@@ -351,6 +360,10 @@ export const libraryIpc = {
     libInvoke<DeleteSummary>("remove_files", { fileIds }),
   trashFiles: (fileIds: number[]) =>
     libInvoke<DeleteSummary>("trash_files", { fileIds }),
+  /** Which of these files "Send to Recycle Bin" would delete permanently
+   *  (network share / mapped network drive — no Recycle Bin). */
+  trashPreview: (fileIds: number[]) =>
+    libInvoke<TrashPreview>("trash_preview", { fileIds }),
   logOpen: (fileId: number) =>
     libInvoke<void>("log_open", { fileId }),
   reorderCollections: (orderedIds: number[]) =>
@@ -382,12 +395,14 @@ export const libraryIpc = {
     tag: string | null,
     startUnix?: number | null,
     endUnix?: number | null,
+    familyViewOn = false,
   ) =>
     libInvoke<AnalyticsSnapshot>("analytics", {
       days,
       tag,
       startUnix: startUnix ?? null,
       endUnix: endUnix ?? null,
+      familyViewOn,
     }),
   setSeriesItemSeason: (
     seriesId: number,
@@ -448,6 +463,12 @@ export interface DeleteSummary {
   removed: number;
   trashed: number;
   failed: string[];
+  /** Paths deleted for good instead of recycled (network shares). */
+  permanently_deleted?: string[];
+}
+
+export interface TrashPreview {
+  permanent_paths: string[];
 }
 
 export interface SmartTmdbCandidate {
@@ -648,6 +669,10 @@ export interface LibrarySettingsSnapshot {
   home_folder_exists: boolean;
   host_address: string | null;
   host_auth_token: string | null;
+  /** Host: optional read-only device key (null = option off). Local only. */
+  host_readonly_token: string | null;
+  /** Client: manually entered key overriding the home folder's auth-token. */
+  client_device_key: string | null;
 }
 
 /** Emitted when a TMDb enrichment pass completes for one identity.

@@ -14,6 +14,9 @@ import { snapshotKey, EMPTY_SNAPSHOT } from "../utils/snapshotKey";
  *   state as "unsaved" (the autosave is keeping you safe but you haven't
  *   created a real .free file yet).
  *
+ * Mounted once in App (not Creator) so Player-mode edits such as Skip-That
+ * snips are tracked too — the unsaved-work guard relies on it.
+ *
  * Cheap guard up front: short-circuit when no persistence-relevant field
  * changed, so volume / playhead / selection updates don't pay the JSON cost.
  */
@@ -24,6 +27,9 @@ export function useSavedStatusTracker() {
         state.snips !== prev.snips ||
         state.markers !== prev.markers ||
         state.flags !== prev.flags ||
+        state.workStopMs !== prev.workStopMs ||
+        state.completedAt !== prev.completedAt ||
+        state.profileAuthor !== prev.profileAuthor ||
         state.groups !== prev.groups ||
         state.customCategories !== prev.customCategories ||
         state.imdbUrl !== prev.imdbUrl ||

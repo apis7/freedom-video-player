@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useAppStore } from "../../state/appStore";
 import {
   getHostConnectivity,
@@ -55,7 +55,35 @@ export function LibraryLockoutOverlay({
   // offline state — we should auto-dismiss).
   useSyncExternalStore(subscribeHostState, getHostStateVersion);
 
+  // Guards against overlapping attempts (interval tick while a slow
+  // manual retry is still running) and setState after unmount.
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  // Re-render once a second so "Last attempt: Ns ago" ticks.
+  const [, setNowTick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setNowTick((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+
   const attempt = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    try {
+      await attemptInner();
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
+  const attemptInner = async () => {
     setBusy(true);
     // Diagnose home folder state first — gives us specific error
     // categories instead of a generic "unreachable."

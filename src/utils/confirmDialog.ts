@@ -18,6 +18,9 @@ export interface DialogRequest {
   okLabel: string;
   cancelLabel: string;
   tone: "info" | "warning" | "error";
+  /** OK destroys or discards something: Cancel becomes the friendly
+   *  default (focused, Enter), and OK is visually de-emphasised. */
+  destructive: boolean;
   resolve: (ok: boolean) => void;
 }
 
@@ -41,7 +44,14 @@ export const useDialogQueue = create<DialogQueue>((set, get) => ({
 
 export function askConfirm(
   message: string,
-  opts: { title?: string; okLabel?: string; cancelLabel?: string; kind?: "info" | "warning" | "error" } = {},
+  opts: {
+    title?: string;
+    okLabel?: string;
+    cancelLabel?: string;
+    kind?: "info" | "warning" | "error";
+    /** OK deletes / discards: Enter = Cancel, OK button de-emphasised. */
+    destructive?: boolean;
+  } = {},
 ): Promise<boolean> {
   return new Promise((resolve) => {
     useDialogQueue.getState().push({
@@ -52,6 +62,7 @@ export function askConfirm(
       okLabel: opts.okLabel ?? "OK",
       cancelLabel: opts.cancelLabel ?? "Cancel",
       tone: opts.kind ?? "warning",
+      destructive: opts.destructive ?? false,
       resolve,
     });
   });
@@ -68,6 +79,7 @@ export function showNotice(message: string, title = "Freedom Video Player"): Pro
       okLabel: "OK",
       cancelLabel: "",
       tone: "info",
+      destructive: false,
       resolve: () => resolve(),
     });
   });

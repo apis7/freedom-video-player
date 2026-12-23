@@ -110,12 +110,23 @@ pub fn spawn(mpv: Arc<Mutex<Mpv>>, app: AppHandle) {
     if RECOVERING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let _ = std::thread::Builder::new()
+    /// Clears RECOVERING when dropped — also if `run` panics, so recovery
+    /// can never stay switched off for the rest of the session.
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            RECOVERING.store(false, Ordering::SeqCst);
+        }
+    }
+    let spawned = std::thread::Builder::new()
         .name("fvp-stream-recovery".into())
         .spawn(move || {
+            let _reset = Reset;
             run(&mpv, &app);
-            RECOVERING.store(false, Ordering::SeqCst);
         });
+    if spawned.is_err() {
+        RECOVERING.store(false, Ordering::SeqCst);
+    }
 }
 
 fn run(mpv: &Arc<Mutex<Mpv>>, app: &AppHandle) {
@@ -146,6 +157,9 @@ fn run(mpv: &Arc<Mutex<Mpv>>, app: &AppHandle) {
 
     status(app, "reloading", "Reconnecting to the movie…");
     let start_opt = format!("start={:.3}", snap.pos.max(0.0));
+    // START_FILE count before our loadfile: "loaded" below means a
+    // START_FILE after this one plus its FILE_LOADED.
+    let start_seq_before;
     {
         let m = mpv.lock();
         // The wait above can last minutes. If the user stopped or opened
@@ -155,6 +169,7 @@ fn run(mpv: &Arc<Mutex<Mpv>>, app: &AppHandle) {
             crate::log!("playback:recover", "file changed while waiting — not reloading {}", snap.path);
             return;
         }
+        start_seq_before = super::load_events::start_seq();
         // mpv ≥0.38 syntax: loadfile <url> <flags> <index> <options>.
         // `pause` is a player property, so it survives the reload as-is.
         if let Err(e) = mpv_command_array(m.ctx.as_ptr(), &["loadfile", &snap.path, "replace", "-1", &start_opt]) {
@@ -164,15 +179,21 @@ fn run(mpv: &Arc<Mutex<Mpv>>, app: &AppHandle) {
         }
     }
 
-    // Wait for the new file to be loaded, then restore tracks + subtitles.
-    std::thread::sleep(Duration::from_millis(300));
-    let loaded = (0..100).any(|_| {
-        let ok = mpv.lock().get_property::<f64>("duration").is_ok();
-        if !ok {
-            std::thread::sleep(Duration::from_millis(200));
+    // Wait for the reload's own START_FILE → FILE_LOADED (pushed by the
+    // event thread). Reading `duration` instead was wrong: the OLD file's
+    // duration stays readable until the new one starts. A file without a
+    // duration (live stream) still gets FILE_LOADED, so it counts.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let loaded = loop {
+        let st = super::load_events::state();
+        if st.start > start_seq_before && st.loaded == st.start {
+            break true;
         }
-        ok
-    });
+        if Instant::now() > deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
     if !loaded {
         status(app, "failed", "Movie didn't reload — try reopening it.");
         return;

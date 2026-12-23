@@ -70,9 +70,12 @@ pub fn parse(input: &str) -> Result<Vec<SubtitleEntry>, String> {
         if i >= lines.len() {
             break;
         }
-        // Optional sequence number.
+        // Optional sequence number (SRT) or cue identifier (VTT): any
+        // non-timestamp line directly followed by a timestamp line.
         let next = lines[i].trim();
-        if next.parse::<u32>().is_ok() {
+        if next.parse::<u32>().is_ok()
+            || (!next.contains("-->") && lines.get(i + 1).is_some_and(|l| l.contains("-->")))
+        {
             i += 1;
             if i >= lines.len() {
                 break;
@@ -149,22 +152,112 @@ fn format_timestamp(ms: u64) -> String {
 fn parse_timestamp_line(line: &str) -> Option<(u64, u64)> {
     let mut parts = line.split("-->");
     let lhs = parts.next()?.trim();
-    let rhs = parts.next()?.trim();
+    // VTT puts cue settings after the end time ("… --> 00:04.000 align:start").
+    let rhs = parts.next()?.split_whitespace().next()?;
     Some((parse_timestamp(lhs)?, parse_timestamp(rhs)?))
 }
 
-/// Parses "HH:MM:SS,mmm" (SRT) or "HH:MM:SS.mmm" (VTT-ish) to milliseconds.
+/// Parses "HH:MM:SS,mmm" (SRT), "HH:MM:SS.mmm" / "MM:SS.mmm" (VTT) or
+/// "H:MM:SS.cc" (ASS) to milliseconds. The part after ',' / '.' is a
+/// FRACTION of a second: ",5" = 500 ms, ",05" = 50 ms, ",500" = 500 ms
+/// (digits past the third are dropped).
 fn parse_timestamp(ts: &str) -> Option<u64> {
-    let cleaned = ts.replace(',', ".");
-    let mut hms_ms = cleaned.split('.');
-    let hms = hms_ms.next()?;
-    let ms_str = hms_ms.next().unwrap_or("0");
-    let ms: u64 = ms_str.parse().ok()?;
-    let mut bits = hms.split(':');
-    let h: u64 = bits.next()?.parse().ok()?;
-    let m: u64 = bits.next()?.parse().ok()?;
-    let s: u64 = bits.next()?.parse().ok()?;
+    let ts = ts.trim();
+    let (hms, frac) = match ts.find([',', '.']) {
+        Some(i) => (&ts[..i], &ts[i + 1..]),
+        None => (ts, ""),
+    };
+    if !frac.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut digits: String = frac.chars().take(3).collect();
+    while digits.len() < 3 {
+        digits.push('0');
+    }
+    let ms: u64 = digits.parse().ok()?;
+    let nums: Vec<u64> = hms
+        .split(':')
+        .map(|b| b.trim().parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let (h, m, s) = match nums.as_slice() {
+        [h, m, s] => (*h, *m, *s),
+        [m, s] => (0, *m, *s),
+        _ => return None,
+    };
     Some(h * 3_600_000 + m * 60_000 + s * 1_000 + ms)
+}
+
+/// Is this ASS / SSA (Advanced SubStation) text?
+fn looks_like_ass(s: &str) -> bool {
+    s.lines().take(50).any(|l| {
+        let l = l.trim();
+        l.eq_ignore_ascii_case("[script info]") || l.eq_ignore_ascii_case("[events]")
+    })
+}
+
+/// Minimal ASS / SSA parser: `Dialogue:` lines of the `[Events]` section,
+/// using its `Format:` line to find Start, End and Text (Text is the last
+/// field and may contain commas). Override tags `{…}` are stripped and
+/// `\N` / `\n` become spaces.
+pub fn parse_ass(input: &str) -> Vec<SubtitleEntry> {
+    let s = input.trim_start_matches('\u{FEFF}');
+    let mut in_events = false;
+    // Default ASS v4+ order when no Format line is present.
+    let mut fields: Vec<String> = ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
+        .iter()
+        .map(|f| f.to_string())
+        .collect();
+    let mut entries = Vec::new();
+    for line in s.lines() {
+        let l = line.trim();
+        if l.starts_with('[') && l.ends_with(']') {
+            in_events = l.eq_ignore_ascii_case("[events]");
+            continue;
+        }
+        if !in_events {
+            continue;
+        }
+        let Some((key, rest)) = l.split_once(':') else { continue };
+        let key = key.trim().to_ascii_lowercase();
+        if key == "format" {
+            fields = rest.split(',').map(|f| f.trim().to_ascii_lowercase()).collect();
+            continue;
+        }
+        if key != "dialogue" {
+            continue;
+        }
+        let n = fields.len();
+        let (Some(si), Some(ei), Some(ti)) = (
+            fields.iter().position(|f| f == "start"),
+            fields.iter().position(|f| f == "end"),
+            fields.iter().position(|f| f == "text"),
+        ) else {
+            continue;
+        };
+        let parts: Vec<&str> = rest.trim_start().splitn(n, ',').collect();
+        if parts.len() < n {
+            continue;
+        }
+        let (Some(start), Some(end)) = (parse_timestamp(parts[si]), parse_timestamp(parts[ei])) else {
+            continue;
+        };
+        let text = parts[ti].replace("\\N", " ").replace("\\n", " ").replace("\\h", " ");
+        let cleaned = strip_html(&text);
+        let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !cleaned.is_empty() {
+            entries.push(SubtitleEntry { start_ms: start, end_ms: end.max(start), text: cleaned });
+        }
+    }
+    entries.sort_by_key(|e| e.start_ms);
+    entries
+}
+
+/// Parse subtitle text of any supported format (SRT, WebVTT, ASS/SSA).
+pub fn parse_any(input: &str) -> Result<Vec<SubtitleEntry>, String> {
+    if looks_like_ass(input) {
+        return Ok(parse_ass(input));
+    }
+    parse(input)
 }
 
 /// Strip common SRT formatting tags: <i>, <b>, <u>, <font ...>, {...}.
@@ -229,6 +322,40 @@ mod tests {
         assert_eq!(back.len(), 2);
         assert_eq!(back[1].start_ms, 3_725_042);
         assert_eq!(back[1].text, "Two lines");
+    }
+
+    #[test]
+    fn fraction_is_right_padded() {
+        assert_eq!(parse_timestamp("00:00:01,5"), Some(1500));
+        assert_eq!(parse_timestamp("00:00:01,50"), Some(1500));
+        assert_eq!(parse_timestamp("00:00:01,500"), Some(1500));
+        assert_eq!(parse_timestamp("00:00:01,05"), Some(1050));
+        assert_eq!(parse_timestamp("00:00:01.007"), Some(1007));
+        assert_eq!(parse_timestamp("00:00:01,5009"), Some(1500));
+        assert_eq!(parse_timestamp("00:00:02"), Some(2000));
+        assert_eq!(parse_timestamp("01:02.250"), Some(62_250)); // VTT MM:SS.mmm
+        assert_eq!(parse_timestamp("0:00:03.25"), Some(3250)); // ASS centiseconds
+        assert_eq!(parse_timestamp("00:00:01,5x"), None);
+    }
+
+    #[test]
+    fn parses_vtt_with_ids_and_cue_settings() {
+        let input = "WEBVTT\n\nNOTE a comment\n\nintro\n00:01.000 --> 00:04.500 align:start position:10%\n<v Bob>Hello there</v>\n\n00:00:05.000 --> 00:00:06.000\nSecond";
+        let e = parse_any(input).unwrap();
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert_eq!((e[0].start_ms, e[0].end_ms), (1000, 4500));
+        assert_eq!(e[0].text, "Hello there");
+        assert_eq!(e[1].start_ms, 5000);
+    }
+
+    #[test]
+    fn parses_ass_dialogue() {
+        let input = "[Script Info]\nTitle: x\n\n[V4+ Styles]\nFormat: Name, Fontname\nStyle: Default,Arial\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,{\\i1}Hello,{\\i0} world\\Nagain\nComment: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,ignored\nDialogue: 0,0:00:00.20,0:00:00.90,Default,,0,0,0,,First";
+        let e = parse_any(input).unwrap();
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert_eq!((e[0].start_ms, e[0].end_ms), (200, 900));
+        assert_eq!((e[1].start_ms, e[1].end_ms), (1500, 3000));
+        assert_eq!(e[1].text, "Hello, world again");
     }
 
     #[test]

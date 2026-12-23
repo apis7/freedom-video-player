@@ -158,6 +158,7 @@ pub fn search_with_year(
     }
     let raw: RawSearchResponse = req
         .call()
+        .map_err(note_rate_limit)
         .map_err(|e| format!("TMDb search request failed: {e}"))?
         .into_json()
         .map_err(|e| format!("TMDb search response wasn't JSON: {e}"))?;
@@ -284,6 +285,7 @@ fn find_by_imdb(tt: &str) -> Result<Vec<TmdbSearchResult>, String> {
         .query("external_source", "imdb_id")
         .timeout(std::time::Duration::from_secs(10))
         .call()
+        .map_err(note_rate_limit)
         .map_err(|e| format!("TMDb find request failed: {e}"))?
         .into_json()
         .map_err(|e| format!("TMDb find response wasn't JSON: {e}"))?;
@@ -323,6 +325,7 @@ fn search_with_year_limit(
     }
     let raw: RawSearchResponse = req
         .call()
+        .map_err(note_rate_limit)
         .map_err(|e| format!("TMDb search request failed: {e}"))?
         .into_json()
         .map_err(|e| format!("TMDb search response wasn't JSON: {e}"))?;
@@ -338,6 +341,7 @@ pub fn details(tmdb_id: u32) -> Result<TmdbMovieDetails, String> {
         .query("append_to_response", "credits")
         .timeout(std::time::Duration::from_secs(10))
         .call()
+        .map_err(note_rate_limit)
         .map_err(|e| format!("TMDb details request failed: {e}"))?
         .into_json()
         .map_err(|e| format!("TMDb details response wasn't JSON: {e}"))?;
@@ -381,20 +385,63 @@ pub fn fetch_image(url: &str) -> Result<Vec<u8>, String> {
     let resp = ureq::get(url)
         .timeout(std::time::Duration::from_secs(15))
         .call()
+        .map_err(note_rate_limit)
         .map_err(|e| format!("TMDb image request failed: {e}"))?;
     let mut buf = Vec::new();
+    // Cap like the other image downloader: a hostile or broken server
+    // must not be able to stream an unbounded body into memory.
     resp.into_reader()
+        .take(MAX_IMAGE_BYTES + 1)
         .read_to_end(&mut buf)
         .map_err(|e| format!("TMDb image read failed: {e}"))?;
+    if buf.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(format!("TMDb image larger than {} MB", MAX_IMAGE_BYTES / (1024 * 1024)));
+    }
     Ok(buf)
 }
 
+const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+
 fn extract_year(release_date: &str) -> Option<u32> {
-    // TMDb dates: "1996-06-07" — first 4 chars are the year.
-    if release_date.len() < 4 {
+    // TMDb dates: "1996-06-07" — first 4 chars are the year. `get` (not a
+    // byte slice) so a non-ASCII value can't panic on a char boundary.
+    let head = release_date.get(..4)?;
+    if !head.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    release_date[..4].parse().ok()
+    head.parse().ok()
+}
+
+/// Unix-ms until which TMDb asked us to back off (HTTP 429). 0 = not limited.
+static RATE_LIMITED_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Pass-through error mapper: on HTTP 429 records the `Retry-After`
+/// delay (seconds; default 10 s, capped at 10 min) so callers can wait.
+fn note_rate_limit(e: ureq::Error) -> ureq::Error {
+    if let ureq::Error::Status(429, resp) = &e {
+        let secs = resp
+            .header("Retry-After")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(10)
+            .clamp(1, 600);
+        RATE_LIMITED_UNTIL_MS.store(now_ms() + secs * 1000, std::sync::atomic::Ordering::Relaxed);
+        crate::log!("tmdb", "HTTP 429 — backing off {secs}s");
+    }
+    e
+}
+
+/// Remaining back-off TMDb asked for (HTTP 429 Retry-After), if any.
+pub fn rate_limited_for() -> Option<std::time::Duration> {
+    let until = RATE_LIMITED_UNTIL_MS.load(std::sync::atomic::Ordering::Relaxed);
+    let now = now_ms();
+    (until > now).then(|| std::time::Duration::from_millis(until - now))
 }
 
 fn poster_url(path: &str, size: &str) -> String {
@@ -480,6 +527,7 @@ pub fn search_tv(query: &str) -> Result<Vec<TmdbTvSearchResult>, String> {
         .query("include_adult", "false")
         .timeout(std::time::Duration::from_secs(10))
         .call()
+        .map_err(note_rate_limit)
         .map_err(|e| format!("TMDb TV search failed: {e}"))?
         .into_json()
         .map_err(|e| format!("TMDb TV search not JSON: {e}"))?;
@@ -515,6 +563,7 @@ fn tv_details_lookup(tmdb_tv_id: u32) -> Result<RawTvDetails, String> {
         .set("Accept", "application/json")
         .timeout(std::time::Duration::from_secs(10))
         .call()
+        .map_err(note_rate_limit)
         .map_err(|e| format!("TMDb TV details: {e}"))?
         .into_json::<RawTvDetails>()
         .map_err(|e| format!("TMDb TV details not JSON: {e}"))
@@ -532,6 +581,7 @@ pub fn tv_season(
         .set("Accept", "application/json")
         .timeout(std::time::Duration::from_secs(10))
         .call()
+        .map_err(note_rate_limit)
         .map_err(|e| format!("TMDb season fetch: {e}"))?
         .into_json()
         .map_err(|e| format!("TMDb season not JSON: {e}"))?;
@@ -546,4 +596,17 @@ pub fn tv_season(
             air_date: e.air_date,
         })
         .collect())
+}
+
+#[cfg(test)]
+mod year_tests {
+    use super::extract_year;
+    #[test]
+    fn extract_year_safe() {
+        assert_eq!(extract_year("1996-06-07"), Some(1996));
+        assert_eq!(extract_year(""), None);
+        assert_eq!(extract_year("19"), None);
+        assert_eq!(extract_year("19é6-01-01"), None);
+        assert_eq!(extract_year("ééé"), None);
+    }
 }

@@ -1,6 +1,7 @@
 import { useAppStore } from "../state/appStore";
 import { playback } from "../ipc";
 import { openVideoPath } from "./openFileFlow";
+import { isScrubbing, onceScrubEnds } from "./navGuard";
 
 /**
  * Player-mode play queue. On opening a file we populate `queue` with the
@@ -75,9 +76,35 @@ export async function queuePrev(): Promise<void> {
 }
 
 /** Called when libmpv reports end-of-file. Honours the repeat mode. */
+let eofWaitingForScrub = false;
+/** Counts EOFs acted on, so the post-scrub check can't act on one twice. */
+let eofHandled = 0;
+
 export async function onQueueEof(): Promise<void> {
   // Only auto-advance during normal Player-mode playback.
   if (useAppStore.getState().mode !== "player") return;
+  // The user is dragging the seek bar (keyframe seeks touched the end):
+  // decide once they let go — only if the release left playback at the end.
+  if (isScrubbing()) {
+    if (!eofWaitingForScrub) {
+      eofWaitingForScrub = true;
+      onceScrubEnds(() => {
+        eofWaitingForScrub = false;
+        const handledAtRelease = eofHandled;
+        // Give libmpv a moment to report eof-reached for the final seek
+        // (if it reports a fresh one, that call acts and this one doesn't).
+        setTimeout(() => {
+          void import("../hooks/useMpvEventBridge").then((m) => {
+            if (eofHandled === handledAtRelease && m.isEofReached() && !isScrubbing()) {
+              void onQueueEof();
+            }
+          });
+        }, 300);
+      });
+    }
+    return;
+  }
+  eofHandled++;
   const { repeatMode } = useAppStore.getState();
   if (repeatMode === "one") {
     await playback.seek(0);

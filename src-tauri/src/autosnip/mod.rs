@@ -152,10 +152,30 @@ pub fn run_for_video(
     video_path: &Path,
     lang_code: Option<&str>,
 ) -> Result<Vec<AutoSnipMatch>, String> {
-    let subs_path = find_subtitle_file(video_path)
-        .ok_or_else(|| "no subtitle file found".to_string())?;
-    let content = srt::read_text_file(&subs_path)?;
-    let subs = srt::parse(&content).map_err(|e| format!("parse srt: {e}"))?;
+    let candidates = subtitle_candidates(video_path);
+    if candidates.is_empty() {
+        return Err("no subtitle file found".to_string());
+    }
+    // Best candidate first; one that can't be read or yields no entries
+    // (e.g. an unusual format) falls through to the next.
+    let mut last_err: Option<String> = None;
+    let mut any_parsed = false;
+    let mut subs = Vec::new();
+    for path in &candidates {
+        match srt::read_text_file(path).and_then(|c| srt::parse_any(&c)) {
+            Ok(entries) if !entries.is_empty() => {
+                subs = entries;
+                break;
+            }
+            Ok(_) => any_parsed = true,
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if subs.is_empty() && !any_parsed {
+        if let Some(e) = last_err {
+            return Err(e);
+        }
+    }
     let wl = wordlist::parse_for(lang_code.unwrap_or("en"));
     Ok(matches(&wl, &subs))
 }

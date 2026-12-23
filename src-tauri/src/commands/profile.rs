@@ -316,10 +316,76 @@ fn legacy_draft_path_for(video_path: &str) -> Option<PathBuf> {
     Some(parent.join(name))
 }
 
+/// Modified time of a file in ms since the Unix epoch, `None` if absent.
+fn mtime_ms(path: &Path) -> Result<Option<u64>, String> {
+    match std::fs::metadata(path) {
+        Ok(m) => {
+            let t = m.modified().map_err(|e| format!("mtime: {e}"))?;
+            let ms = t
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            Ok(Some(ms))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("stat draft: {e}")),
+    }
+}
+
+/// Write `contents` to `target` atomically: write `<target>.fvp-tmp` in the
+/// same folder, fsync it, then rename it over the target. A reader (the TV
+/// gateway on the Pi, the profile scanner) never sees a half-written file.
+/// The rename is retried briefly because on Windows / SMB the target can be
+/// held open for a moment by a reader or the indexer.
+fn write_atomic(target: &Path, contents: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut tmp_name = target
+        .file_name()
+        .ok_or_else(|| "draft path has no file name".to_string())?
+        .to_owned();
+    tmp_name.push(".fvp-tmp");
+    let tmp = target.with_file_name(tmp_name);
+    let write_tmp = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(contents)?;
+        f.sync_all()
+    };
+    if let Err(e) = write_tmp() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("write draft temp: {e}"));
+    }
+    let mut last_err = None;
+    for attempt in 0..6 {
+        match std::fs::rename(&tmp, target) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1)));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Err(format!(
+        "replace draft: {}",
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
+}
+
+/// Saves the Creator autosave atomically. Returns the file's new modified
+/// time (ms since epoch) so the frontend can tell later whether someone
+/// else (the TV gateway, another PC) has written it since.
 #[tauri::command(async)]
-pub fn save_draft(video_path: String, json: String) -> Result<(), String> {
+pub fn save_draft(video_path: String, json: String) -> Result<Option<u64>, String> {
     let draft = draft_path_for(&video_path)?;
-    std::fs::write(&draft, json).map_err(|e| format!("write draft: {e}"))
+    write_atomic(&draft, json.as_bytes())?;
+    mtime_ms(&draft)
+}
+
+/// Modified time (ms since epoch) of the video's autosave, `None` if there
+/// is no autosave.
+#[tauri::command(async)]
+pub fn draft_mtime(video_path: String) -> Result<Option<u64>, String> {
+    mtime_ms(&draft_path_for(&video_path)?)
 }
 
 #[tauri::command(async)]

@@ -259,7 +259,7 @@ fn has_3d_marker(title: &str) -> bool {
 /// Director's Cut / etc.), and stop words ("the", "a", "an") so
 /// "Mary Poppins (1964)" and "1964 - Mary Poppins - Disney" yield
 /// overlapping token sets. Used by `titles_match`.
-fn title_tokens(s: &str) -> Vec<String> {
+pub(crate) fn title_tokens(s: &str) -> Vec<String> {
     const STOP_WORDS: &[&str] = &["the", "a", "an", "of", "and"];
     const VARIANT_WORDS: &[&str] = &[
         "3d",

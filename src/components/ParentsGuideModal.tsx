@@ -147,6 +147,8 @@ export function ParentsGuideModal({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 bg-black/60 z-[55] flex items-center justify-center p-6" onClick={onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
         className="bg-fvp-surface border border-fvp-border rounded-lg shadow-2xl flex flex-col max-w-[860px] w-full max-h-[85vh]"
         onClick={(e) => e.stopPropagation()}
       >
@@ -452,6 +454,8 @@ function AddTermsDialog({
   return (
     <div className="fixed inset-0 bg-black/50 z-[60] flex items-center justify-center p-6" onClick={onCancel}>
       <div
+        role="dialog"
+        aria-modal="true"
         className="bg-fvp-surface border border-fvp-border rounded-lg shadow-2xl p-5 w-full max-w-[560px] text-xs"
         onClick={(e) => e.stopPropagation()}
       >

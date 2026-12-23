@@ -108,7 +108,21 @@ where
         let job: Job = Box::new(move || {
             let name = invoke.message.command().to_string();
             let t = Instant::now();
-            h(invoke);
+            // A panicking command must not take the worker down with it —
+            // every later libmpv call would then hang forever. Catch it and
+            // answer the caller with an error (a no-op if the command had
+            // already replied before panicking).
+            let resolver = invoke.resolver.clone();
+            let run = std::panic::AssertUnwindSafe(move || h(invoke));
+            if let Err(panic) = std::panic::catch_unwind(run) {
+                let what = panic
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown panic".into());
+                crate::log!("playback:queue", "ERROR: libmpv command '{name}' panicked: {what}");
+                resolver.reject(format!("'{name}' failed internally: {what}"));
+            }
             let ms = t.elapsed().as_millis();
             if ms >= SLOW_MS {
                 crate::log!("playback:queue", "slow libmpv command '{name}': {ms} ms (UI thread not blocked)");

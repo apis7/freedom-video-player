@@ -509,21 +509,105 @@ fn run_migrations(conn: &Connection) -> Result<(), String> {
         })
         .map_err(|e| format!("read schema version: {e}"))?;
 
+    // A DB written by a NEWER FVP (pulled from another device's sync
+    // copy, or a restored snapshot). Running our older migrations
+    // against it, or writing to it with an older idea of the schema,
+    // risks corrupting it — refuse instead.
+    let known = MIGRATIONS.len() as i64;
+    if current > known {
+        return Err(format!(
+            "library database schema is version {current}, but this FVP only knows up to {known}. \
+             It was written by a newer FVP; update FVP on this device. The database was left untouched."
+        ));
+    }
+
     for (i, sql) in MIGRATIONS.iter().enumerate() {
         let target = (i + 1) as i64;
         if target <= current {
             continue;
         }
         crate::log!("library:db", "applying migration {target}");
-        conn.execute_batch(sql)
+        // The migration and its schema_version row commit together, or
+        // not at all — a crash or error half-way can't leave e.g. one of
+        // two ALTER TABLEs applied with the version unrecorded (which
+        // made the next launch fail on "duplicate column").
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| format!("migration {target}: begin: {e}"))?;
+        tx.execute_batch(sql)
             .map_err(|e| format!("migration {target} failed: {e}"))?;
-        conn.execute(
+        tx.execute(
             "INSERT INTO schema_version(version) VALUES (?1)",
             params![target],
         )
         .map_err(|e| format!("record migration {target}: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("migration {target}: commit: {e}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    fn version(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COALESCE(MAX(version), 0) FROM schema_version", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn fresh_db_migrates_to_latest_and_reopens() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        assert_eq!(version(&conn), MIGRATIONS.len() as i64);
+        // Idempotent: a second run (e.g. a Pi-written copy with the
+        // same schema) is a no-op.
+        run_migrations(&conn).unwrap();
+        assert_eq!(version(&conn), MIGRATIONS.len() as i64);
+    }
+
+    #[test]
+    fn newer_schema_is_refused_untouched() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let future = MIGRATIONS.len() as i64 + 1;
+        conn.execute("INSERT INTO schema_version(version) VALUES (?1)", params![future])
+            .unwrap();
+        let err = run_migrations(&conn).unwrap_err();
+        assert!(err.contains("newer FVP"), "{err}");
+        assert_eq!(version(&conn), future);
+    }
+
+    #[test]
+    fn failed_migration_rolls_back_whole_step() {
+        // Build a v3 DB, then make v4 (several ALTERs in one batch) fail
+        // part-way by pre-adding a column it adds later in the batch.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+            .unwrap();
+        for (i, sql) in MIGRATIONS.iter().take(3).enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.execute("INSERT INTO schema_version(version) VALUES (?1)", params![i as i64 + 1])
+                .unwrap();
+        }
+        // Pre-add a column v4 adds LATER in its batch, so v4 fails after
+        // its first ALTERs ran.
+        conn.execute_batch("ALTER TABLE library_collections ADD COLUMN sort_position INTEGER;")
+            .unwrap();
+        let err = run_migrations(&conn).unwrap_err();
+        assert!(err.contains("migration 4"), "{err}");
+        assert_eq!(version(&conn), 3);
+        // v4's earlier ALTER (maps_filtered_tier) must have been rolled back.
+        let has_col: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('library_identities') WHERE name = 'maps_filtered_tier'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_col, 0);
+    }
 }
 
 /// Convenience: read a single key from the settings table. Returns None

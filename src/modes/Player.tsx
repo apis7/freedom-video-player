@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useAppStore } from "../state/appStore";
+import { isEditableTarget } from "../utils/domTargets";
 import { TransportBar } from "../components/TransportBar";
 import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { ProfileChip } from "../components/ProfileChip";
@@ -45,6 +46,8 @@ export function PlayerMode() {
   // don't appear under the modal backdrop.
   useEffect(() => {
     const handler = (e: MouseEvent) => {
+      // Text fields keep the native menu so copy / paste work.
+      if (isEditableTarget(e.target)) return;
       e.preventDefault();
       if (useAppStore.getState().openModalCount > 0) return;
       setCtx({ x: e.clientX, y: e.clientY });

@@ -72,12 +72,55 @@ fn is_self_write(p: &std::path::Path) -> bool {
     // snapshot.rs writes weekly backups named e.g.
     //   library-snapshot-2026-06-10-161023.db (+ -wal / -shm)
     // and the pre-restore safety copy is library-pre-restore-*.db.
-    if (lower.starts_with("library-snapshot-") || lower.starts_with("library-pre-restore-"))
-        && (lower.ends_with(".db") || lower.ends_with(".db-wal") || lower.ends_with(".db-shm"))
+    let db_file = lower.ends_with(".db") || lower.ends_with(".db-wal") || lower.ends_with(".db-shm");
+    if (lower.starts_with("library-snapshot-") || lower.starts_with("library-pre-restore-")) && db_file {
+        return true;
+    }
+    // Current snapshot naming: library-YYYY-MM-DD-HHMMSS.db.
+    if db_file
+        && lower
+            .strip_prefix("library-")
+            .and_then(|rest| rest.get(..4))
+            .is_some_and(|y| y.chars().all(|c| c.is_ascii_digit()))
     {
         return true;
     }
+    // Anything in (or being) FVP's poster cache — the name is ours.
+    if p.to_string_lossy().split(['\\', '/']).any(|c| c.eq_ignore_ascii_case("poster-cache")) {
+        return true;
+    }
+    // The home folder's `snapshots/` dir (and anything under it). Scoped
+    // to the home folder so a user's own "snapshots" movie folder still
+    // triggers rescans.
+    if let Some(home) = home_dir_cached() {
+        let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
+        let ps = norm(&p.to_string_lossy());
+        let snap = format!("{}/snapshots", norm(&home));
+        if ps == snap || ps.starts_with(&format!("{snap}/")) {
+            return true;
+        }
+    }
     false
+}
+
+/// The library home folder (`home_folder_path` setting), cached so the
+/// notify callback never takes the DB lock. Refreshed at init and at the
+/// start of every ScanAll.
+static HOME_DIR: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+
+fn home_dir_cached() -> Option<String> {
+    HOME_DIR.get()?.lock().ok()?.clone()
+}
+
+fn refresh_home_dir(db: &LibraryDb) {
+    let home = {
+        let conn = db.lock();
+        crate::library::db::get_setting(&conn, "home_folder_path").ok().flatten()
+    };
+    let cell = HOME_DIR.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut g) = cell.lock() {
+        *g = home.filter(|h| !h.trim().is_empty());
+    }
 }
 
 /// Per-loop cancellation flag for the currently-running scan. The UI
@@ -228,6 +271,7 @@ pub fn init(app: AppHandle, db: LibraryDb) {
     if ORCHESTRATOR.get().is_some() {
         return;
     }
+    refresh_home_dir(&db);
     let (tx, rx) = mpsc::channel::<Job>();
     let state: Arc<Mutex<State>> = Arc::new(Mutex::new(State::default()));
     let worker_app = app.clone();
@@ -246,7 +290,7 @@ pub fn init(app: AppHandle, db: LibraryDb) {
                     // the "in flight" markers still set, so every later
                     // scan request was coalesced away until restart.
                     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        run_scan_folder(&worker_app, &worker_db, folder_id, &path, recursive)
+                        run_scan_folder(&worker_app, &worker_db, folder_id, &path, recursive, false)
                     }))
                     .is_err()
                     {
@@ -671,8 +715,16 @@ fn run_scan_folder(
     folder_id: i64,
     path: &std::path::Path,
     recursive: bool,
+    part_of_scan_all: bool,
 ) {
     let started = Instant::now();
+    // Fresh scan: clear any stale cancel flag. Done FIRST so a cancel
+    // during the (slow, SMB) enumeration below is honoured. Inside a
+    // ScanAll the flag belongs to the whole pass: run_scan_all clears it
+    // once, and a cancel stops every remaining folder.
+    if !part_of_scan_all {
+        SCAN_CANCEL.store(false, Ordering::Relaxed);
+    }
     crate::log!(
         "library:scan",
         "BEGIN folder_id={folder_id} path={} recursive={recursive}",
@@ -761,21 +813,45 @@ fn run_scan_folder(
         use std::path::Path;
         let dirty_files_set: Set<&Path> =
             smart.dirty_files.iter().map(|p| p.as_path()).collect();
-        let rows_in_folder: Vec<(i64, std::path::PathBuf)> = {
+        let rows_in_folder: Result<Vec<(i64, std::path::PathBuf)>, String> = {
             let conn = db.lock();
-            let mut stmt = match conn.prepare(
+            let res = match conn.prepare(
                 "SELECT id, path FROM library_files WHERE watched_folder_id = ?1 AND is_missing = 0",
             ) {
-                Ok(s) => s,
-                Err(_) => return,
+                Ok(mut stmt) => {
+                    let rows = stmt.query_map(params![folder_id], |r| {
+                        Ok((r.get::<_, i64>(0)?, std::path::PathBuf::from(r.get::<_, String>(1)?)))
+                    });
+                    let v: Vec<(i64, std::path::PathBuf)> = match rows {
+                        Ok(it) => it.flatten().collect(),
+                        Err(_) => Vec::new(),
+                    };
+                    Ok(v)
+                }
+                Err(e) => Err(format!("prepare folder rows: {e}")),
             };
-            let rows = stmt
-                .query_map(params![folder_id], |r| {
-                    Ok((r.get::<_, i64>(0)?, std::path::PathBuf::from(r.get::<_, String>(1)?)))
-                });
-            match rows {
-                Ok(it) => it.flatten().collect(),
-                Err(_) => Vec::new(),
+            res
+        };
+        let rows_in_folder = match rows_in_folder {
+            Ok(v) => v,
+            Err(e) => {
+                // Don't vanish silently: the UI badge waits for scan-done,
+                // and the post-scan cooldown must still apply.
+                crate::log!("library:scan", "ERROR: folder {folder_id} scan aborted: {e}");
+                let _ = app.emit(
+                    "library:scan-done",
+                    serde_json::json!({
+                        "folder_id": folder_id,
+                        "scanned": 0,
+                        "new_items": 0,
+                        "duration_ms": started.elapsed().as_millis() as u64,
+                        "error": e,
+                    }),
+                );
+                if let Some(o) = ORCHESTRATOR.get() {
+                    o.state.lock().last_scan_completed_at.insert(folder_id, Instant::now());
+                }
+                return;
             }
         };
         // A directory the walk couldn't list (network blip mid-scan) says
@@ -836,15 +912,23 @@ fn run_scan_folder(
             }
         }
     }
-    // Fresh scan — clear any stale cancel flag the user may have set.
-    SCAN_CANCEL.store(false, Ordering::Relaxed);
     let mut new_items = 0u32;
     let mut skipped_unchanged = 0u32;
     let mut last_progress_log = Instant::now();
+    // Directories with a file that did NOT get indexed (index_file
+    // failed, or the scan was cancelled before reaching it). Their new
+    // signatures must not be saved, or the next scan would treat them
+    // as clean and never index those files.
+    let mut unfinished_dirs: HashSet<std::path::PathBuf> = HashSet::new();
     for (i, file_path) in files.iter().enumerate() {
         // Check cancel flag between files. The user may have hit the
         // Cancel button in the scan-progress badge; bail out cleanly.
         if SCAN_CANCEL.load(Ordering::Relaxed) {
+            for rest in &files[i..] {
+                if let Some(parent) = rest.parent() {
+                    unfinished_dirs.insert(parent.to_path_buf());
+                }
+            }
             crate::log!(
                 "library:scan",
                 "CANCELLED at {}/{} for folder {folder_id}",
@@ -888,6 +972,9 @@ fn run_scan_folder(
                 }
             }
             Err(e) => {
+                if let Some(parent) = file_path.parent() {
+                    unfinished_dirs.insert(parent.to_path_buf());
+                }
                 crate::log!(
                     "library:scan",
                     "index FAILED for {}: {e}",
@@ -959,11 +1046,23 @@ fn run_scan_folder(
         );
     }
     // Persist the freshly-computed directory signatures so the next
-    // scan can skip whatever didn't change. Done UNCONDITIONALLY — a
-    // partial scan (user cancelled) still produced valid signatures
-    // for the dirs it visited, and future scans of those dirs will
-    // still benefit from the cache.
-    if let Err(e) = folder_sig::save_signatures(db, folder_id, &smart.new_signatures) {
+    // scan can skip whatever didn't change — but only for directories
+    // whose files all indexed. A dir with a failed file, or one the
+    // cancelled scan didn't reach, gets NO signature, so the next scan
+    // treats it as dirty and indexes it (a saved signature would mark
+    // it clean forever and those files would never be indexed).
+    let mut signatures = smart.new_signatures.clone();
+    if !unfinished_dirs.is_empty() {
+        for dir in &unfinished_dirs {
+            signatures.remove(&folder_sig::rel_key(path, dir));
+        }
+        crate::log!(
+            "library:scan",
+            "signatures: withheld for {} dir(s) with files not indexed (failed or scan cancelled)",
+            unfinished_dirs.len()
+        );
+    }
+    if let Err(e) = folder_sig::save_signatures(db, folder_id, &signatures) {
         crate::log!("library", "save folder signatures failed: {e}");
     }
     // After every scan, refresh has_free_sibling. When the smart
@@ -1034,6 +1133,7 @@ fn run_scan_folder(
 
 fn run_scan_all(app: &AppHandle, db: &LibraryDb, startup_only: bool) {
     let all_started = Instant::now();
+    refresh_home_dir(db);
     let sql = if startup_only {
         "SELECT id, path, recursive FROM watched_folders WHERE scan_on_startup = 1"
     } else {
@@ -1057,7 +1157,18 @@ fn run_scan_all(app: &AppHandle, db: &LibraryDb, startup_only: bool) {
         folders.len()
     );
     let mut skipped_missing = 0u32;
-    for (id, path, recursive) in &folders {
+    let mut cancelled_before = 0usize;
+    // One cancel flag for the whole pass (see run_scan_folder).
+    SCAN_CANCEL.store(false, Ordering::Relaxed);
+    for (n, (id, path, recursive)) in folders.iter().enumerate() {
+        if SCAN_CANCEL.load(Ordering::Relaxed) {
+            cancelled_before = folders.len() - n;
+            crate::log!(
+                "library:scan",
+                "scan_all: CANCELLED — {cancelled_before} folder(s) not scanned"
+            );
+            break;
+        }
         let pb = PathBuf::from(path);
         if !pb.is_dir() {
             crate::log!(
@@ -1067,14 +1178,15 @@ fn run_scan_all(app: &AppHandle, db: &LibraryDb, startup_only: bool) {
             skipped_missing += 1;
             continue;
         }
-        run_scan_folder(app, db, *id, &pb, *recursive);
+        run_scan_folder(app, db, *id, &pb, *recursive, true);
     }
     let _ = app.emit("library:list-changed", serde_json::json!({}));
     crate::log!(
         "library:scan",
-        "==== scan_all DONE: {} folder(s) processed ({} skipped missing) in {:?} ====",
-        folders.len() - skipped_missing as usize,
+        "==== scan_all DONE: {} folder(s) processed ({} skipped missing, {} skipped by cancel) in {:?} ====",
+        folders.len() - skipped_missing as usize - cancelled_before,
         skipped_missing,
+        cancelled_before,
         all_started.elapsed()
     );
 }
@@ -1325,6 +1437,16 @@ mod self_write_tests {
     }
 
     #[test]
+    fn matches_current_snapshot_names_and_fvp_dirs() {
+        assert!(is_self_write(&PathBuf::from(
+            "\\\\NAS\\Movies\\snapshots\\library-2026-06-10-161023.db"
+        )));
+        assert!(is_self_write(&PathBuf::from("\\\\NAS\\Movies\\poster-cache")));
+        assert!(is_self_write(&PathBuf::from("\\\\NAS\\Movies\\poster-cache\\abc")));
+        assert!(!is_self_write(&PathBuf::from("\\\\NAS\\Movies\\library-of-alexandria.db.mkv")));
+    }
+
+    #[test]
     fn matches_host_discovery() {
         assert!(is_self_write(&PathBuf::from("\\\\NAS\\Movies\\host-discovery.json")));
     }
@@ -1335,6 +1457,61 @@ mod self_write_tests {
         assert!(!is_self_write(&PathBuf::from("/library/movies/library-stuff.mkv")));
         assert!(!is_self_write(&PathBuf::from("\\\\NAS\\Movies\\Random.db.mkv")));
     }
+}
+
+/// Stop watching a folder. `delete_items=false` ("just stop watching,
+/// items stay indexed") must KEEP its library_files rows — with their
+/// watch progress, watch log and the identity curation hanging off them.
+/// The schema's `watched_folder_id ... ON DELETE CASCADE` would delete
+/// them all, so the folder row is deleted with FK enforcement off for
+/// that one statement: the kept rows then point at a folder id that no
+/// longer exists (AUTOINCREMENT never reuses it). Nothing scans them
+/// any more, so they stay as they are; SQLite only re-checks a child's
+/// FK when that column itself changes, so later updates (progress,
+/// is_missing) work, and re-adding the folder re-homes them
+/// (`index_file`). No schema change — the Pi gateway reads these
+/// tables unchanged.
+pub fn remove_watched_folder(
+    db: &LibraryDb,
+    folder_id: i64,
+    delete_items: bool,
+) -> Result<(), String> {
+    on_folder_removed(folder_id);
+    if delete_items {
+        purge_folder_files(db, folder_id)?;
+        let conn = db.lock();
+        conn.execute("DELETE FROM watched_folders WHERE id = ?1", params![folder_id])
+            .map_err(|e| format!("delete folder: {e}"))?;
+        return Ok(());
+    }
+    let conn = db.lock();
+    let kept: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM library_files WHERE watched_folder_id = ?1",
+            params![folder_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    // Its scan cache is meaningless without the folder (that table's
+    // cascade won't run with FKs off).
+    conn.execute(
+        "DELETE FROM folder_signatures WHERE watched_folder_id = ?1",
+        params![folder_id],
+    )
+    .map_err(|e| format!("delete folder signatures: {e}"))?;
+    // PRAGMA foreign_keys is a no-op inside a transaction; we're not in one.
+    conn.pragma_update(None, "foreign_keys", "OFF")
+        .map_err(|e| format!("foreign_keys off: {e}"))?;
+    let res = conn.execute("DELETE FROM watched_folders WHERE id = ?1", params![folder_id]);
+    // Always turn enforcement back on, even if the DELETE failed.
+    let restore = conn.pragma_update(None, "foreign_keys", "ON");
+    res.map_err(|e| format!("delete folder: {e}"))?;
+    restore.map_err(|e| format!("foreign_keys on: {e}"))?;
+    crate::log!(
+        "library",
+        "remove_folder id={folder_id}: stopped watching, kept {kept} item(s) indexed"
+    );
+    Ok(())
 }
 
 /// Drop ALL files from a folder regardless of their on-disk presence.
@@ -1354,4 +1531,62 @@ pub fn purge_folder_files(db: &LibraryDb, folder_id: i64) -> Result<(), String> 
     )
     .map_err(|e| format!("purge orphan identities: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod remove_folder_tests {
+    use super::*;
+
+    fn temp_db(tag: &str) -> (LibraryDb, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("fvp_rmfolder_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (LibraryDb::open(&dir.join("library.db")).unwrap(), dir)
+    }
+
+    fn seed(db: &LibraryDb) {
+        let conn = db.lock();
+        conn.execute_batch(
+            r"INSERT INTO watched_folders (id, path, recursive, added_at) VALUES (1, '\NAS\Jay_Movies', 1, 0);
+              INSERT INTO library_identities (id, cheap_fingerprint, first_seen_at, last_updated_at) VALUES (1, 'fp', 0, 0);
+              INSERT INTO library_files (id, path, watched_folder_id, identity_id, size_bytes, modified_unix, added_at, watch_progress_ms)
+                VALUES (1, '\NAS\Jay_Movies\a.mkv', 1, 1, 10, 0, 0, 4242);
+              INSERT INTO library_watch_log (file_id, started_at) VALUES (1, 5);
+              INSERT INTO folder_signatures (watched_folder_id, rel_path, mtime_unix, child_count, last_scanned_at) VALUES (1, '', 1, 1, 0);",
+        )
+        .unwrap();
+    }
+
+    fn count(db: &LibraryDb, sql: &str) -> i64 {
+        db.lock().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn keep_items_keeps_rows_and_history() {
+        let (db, dir) = temp_db("keep");
+        seed(&db);
+        remove_watched_folder(&db, 1, false).unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM watched_folders"), 0);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM library_files"), 1);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM library_watch_log"), 1);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM folder_signatures"), 0);
+        assert_eq!(count(&db, "PRAGMA foreign_keys"), 1);
+        // Kept rows still accept ordinary updates with FKs back on.
+        db.lock()
+            .execute("UPDATE library_files SET watch_progress_ms = 1, is_missing = 1 WHERE id = 1", [])
+            .unwrap();
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_items_drops_rows() {
+        let (db, dir) = temp_db("drop");
+        seed(&db);
+        remove_watched_folder(&db, 1, true).unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM library_files"), 0);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM library_identities"), 0);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

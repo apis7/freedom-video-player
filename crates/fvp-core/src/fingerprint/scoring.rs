@@ -15,6 +15,17 @@ const DURATION_TOLERANCE_MS: i64 = 2000;
 const PHASH_EXACT_THRESHOLD: f64 = 10.0;
 /// Threshold for "visually similar" (same content, looks different).
 const PHASH_SOFT_THRESHOLD: f64 = 22.0;
+/// A dHash with this many set bits or fewer comes from a (near-)uniform
+/// frame — black, white, a flat fade. Every such frame hashes to ~0, so two
+/// unrelated videos would "match" on their black frames. Those samples carry
+/// no information and are left out of the comparison. Real picture content
+/// sets roughly 20-44 of the 64 bits.
+const PHASH_BLANK_MAX_BITS: u32 = 4;
+
+/// True when a hash comes from a near-uniform frame (see above).
+fn is_blank_hash(h: u64) -> bool {
+    h.count_ones() <= PHASH_BLANK_MAX_BITS
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,9 +99,12 @@ pub fn score_against(profile: &Fingerprint, video: &Fingerprint) -> MatchScore {
     // average Hamming distance across matching positions. Low distance is
     // strong evidence two fingerprints represent the same source video,
     // even when filename + size differ (e.g. re-encoded copy).
-    let phash_avg = average_phash_distance(profile, video);
+    let (phash_avg, blank_pairs) = average_phash_distance(profile, video);
     if let Some(avg) = phash_avg {
         reasons.push(format!("pHash avg distance = {avg:.1} (lower = more similar)"));
+    }
+    if blank_pairs > 0 {
+        reasons.push(format!("{blank_pairs} blank-frame pHash sample(s) ignored"));
     }
 
     let phash_exact = phash_avg.map(|d| d <= PHASH_EXACT_THRESHOLD).unwrap_or(false);
@@ -121,11 +135,13 @@ pub fn score_against(profile: &Fingerprint, video: &Fingerprint) -> MatchScore {
     MatchScore { quality, reasons }
 }
 
-/// Mean Hamming distance across matching-position pHash samples, or None
-/// when either side has no samples.
-fn average_phash_distance(a: &Fingerprint, b: &Fingerprint) -> Option<f64> {
+/// Mean Hamming distance across matching-position pHash samples (None when
+/// no informative pair exists), plus how many pairs were skipped because a
+/// side was a blank (near-uniform) frame.
+fn average_phash_distance(a: &Fingerprint, b: &Fingerprint) -> (Option<f64>, usize) {
+    let mut blank = 0usize;
     if a.phash_samples.is_empty() || b.phash_samples.is_empty() {
-        return None;
+        return (None, blank);
     }
     let mut distances: Vec<u32> = Vec::new();
     for sa in &a.phash_samples {
@@ -148,13 +164,17 @@ fn average_phash_distance(a: &Fingerprint, b: &Fingerprint) -> Option<f64> {
         }
         let Some(ha) = phash::parse_hex_hash(&sa.hash) else { continue };
         let Some(hb) = phash::parse_hex_hash(&sb.hash) else { continue };
+        if is_blank_hash(ha) || is_blank_hash(hb) {
+            blank += 1;
+            continue;
+        }
         distances.push(phash::hamming_distance(ha, hb));
     }
     if distances.is_empty() {
-        return None;
+        return (None, blank);
     }
     let sum: u32 = distances.iter().sum();
-    Some(sum as f64 / distances.len() as f64)
+    (Some(sum as f64 / distances.len() as f64), blank)
 }
 
 /// Scan a folder for `.free` files and score each against the given video fingerprint.
@@ -262,6 +282,53 @@ mod tests {
         let a = fp("movie.mkv", 1000, "hevc", "matroska", 60_000);
         let b = fp("movie.mkv", 1000, "hevc", "matroska", 90_000);
         assert_eq!(score_against(&a, &b).quality, MatchQuality::NoMatch);
+    }
+
+    fn with_hashes(mut f: Fingerprint, hashes: &[u64]) -> Fingerprint {
+        let n = hashes.len().max(1) as f64;
+        f.phash_samples = hashes
+            .iter()
+            .enumerate()
+            .map(|(i, h)| crate::profile::format::PhashSample {
+                position: (i as f64 + 0.5) / n,
+                hash: phash::format_hash(*h),
+            })
+            .collect();
+        f
+    }
+
+    #[test]
+    fn black_frames_do_not_make_a_phash_match() {
+        // Different files, codecs and containers; every sample is a black
+        // frame (hash 0) on both sides. Must NOT become Exact via pHash.
+        let a = with_hashes(fp("a.mkv", 1000, "hevc", "matroska", 60_000), &[0, 0, 0, 0, 0]);
+        let b = with_hashes(fp("b.mp4", 2000, "h264", "mov", 60_000), &[0, 0, 0, 1, 0]);
+        let s = score_against(&a, &b);
+        assert_eq!(s.quality, MatchQuality::Weak, "{:?}", s.reasons);
+        assert!(s.reasons.iter().any(|r| r.contains("blank-frame")), "{:?}", s.reasons);
+        assert!(!s.reasons.iter().any(|r| r.contains("pHash avg")), "{:?}", s.reasons);
+    }
+
+    #[test]
+    fn real_frames_still_match_with_blank_ones_ignored() {
+        let real = [0x5a3c_9e71_c3a5_0f96u64, 0x1234_5678_9abc_def0, 0x0ff0_f00f_3cc3_a55a];
+        let mut ha = real.to_vec();
+        ha.push(0); // a black frame on one side
+        let mut hb = real.to_vec();
+        hb.push(0xdead_beef_cafe_f00d);
+        let a = with_hashes(fp("a.mkv", 1000, "hevc", "matroska", 60_000), &ha);
+        let b = with_hashes(fp("b.mp4", 2000, "h264", "mov", 60_500), &hb);
+        let s = score_against(&a, &b);
+        assert_eq!(s.quality, MatchQuality::Exact, "{:?}", s.reasons);
+        assert!(s.reasons.iter().any(|r| r.contains("pHash avg distance = 0.0")), "{:?}", s.reasons);
+    }
+
+    #[test]
+    fn blank_hash_threshold() {
+        assert!(is_blank_hash(0));
+        assert!(is_blank_hash(0b1111));
+        assert!(!is_blank_hash(0b11111));
+        assert!(!is_blank_hash(u64::MAX));
     }
 
     #[test]

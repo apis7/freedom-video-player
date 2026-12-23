@@ -46,6 +46,9 @@ export function MovieRouletteModal({ fileIds, poolRows, poolLabel, filterNote, o
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [reelIdx, setReelIdx] = useState(0);
   const reelOptions = useRef<LibraryRow[]>([]);
+  // Bumped by Reroll; the spin effect depends on it so each reroll
+  // runs a fresh pick + animation.
+  const [spinNonce, setSpinNonce] = useState(0);
 
   useEffect(() => {
     inc();
@@ -82,6 +85,7 @@ export function MovieRouletteModal({ fileIds, poolRows, poolLabel, filterNote, o
     // Reel animation — ms-per-tick that decelerates as we approach the reveal.
     const start = performance.now();
     let raf = 0;
+    let revealTimer: number | null = null;
     let lastTick = start;
     let interval = 60; // ms between reel advances at top speed
     const step = (now: number) => {
@@ -98,7 +102,7 @@ export function MovieRouletteModal({ fileIds, poolRows, poolLabel, filterNote, o
       }
       if (elapsed >= SPIN_DURATION_MS) {
         // Pause briefly for drama, then reveal.
-        window.setTimeout(() => {
+        revealTimer = window.setTimeout(() => {
           if (!cancelled) setStage("reveal");
         }, REVEAL_DELAY_MS);
         return;
@@ -110,9 +114,12 @@ export function MovieRouletteModal({ fileIds, poolRows, poolLabel, filterNote, o
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(raf);
+      if (revealTimer !== null) window.clearTimeout(revealTimer);
     };
+    // Runs once per spin (mount + each Reroll). fileIds/familyViewOn are
+    // read fresh on each run.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [spinNonce]);
 
   const playWinner = () => {
     if (!winner) return;
@@ -124,19 +131,12 @@ export function MovieRouletteModal({ fileIds, poolRows, poolLabel, filterNote, o
   const reroll = () => {
     setStage("spinning");
     setWinner(null);
+    setErrMsg(null);
     setReelIdx(0);
     reelOptions.current = pickReelOptions(poolRows, 30, familyViewOn);
-    // Re-fire the effect by remounting via key (parent owns mount) — but
-    // since we own the spin, just reset state and re-run the kickoff via
-    // another effect would be heavier. Simplest: re-mount this modal.
-    // (Parent should close + reopen, but we don't have that hook here.)
-    // For V1 we simulate by setting a re-trigger marker; the spinning
-    // effect re-runs because reelOptions reset implies a new spin.
-    // We achieve this by forcing a key-based remount.
-    setForceRemount((n) => n + 1);
+    // Re-runs the spin effect (new backend pick + animation).
+    setSpinNonce((n) => n + 1);
   };
-  // Force-remount counter so reroll re-runs the spin effect cleanly.
-  const [forceRemount, setForceRemount] = useState(0);
 
   // Reel face for the current tick — mod into reelOptions.
   const reelLen = reelOptions.current.length;
@@ -152,7 +152,7 @@ export function MovieRouletteModal({ fileIds, poolRows, poolLabel, filterNote, o
           if (e.target === e.currentTarget) onClose();
         }
       }}
-      key={forceRemount}
+      key={spinNonce}
     >
       <div className="flex flex-col items-center max-w-[640px] w-full px-6">
         <div className="text-fvp-text text-2xl font-bold mb-1 tracking-wide">

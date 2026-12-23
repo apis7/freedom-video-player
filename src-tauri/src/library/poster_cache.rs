@@ -8,6 +8,7 @@
 
 use crate::library::db::{get_setting, set_setting, LibraryDb};
 use rusqlite::Connection;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -113,16 +114,83 @@ pub fn fetch_to_cache(
     fs::rename(&tmp, &dest).map_err(|e| format!("rename poster: {e}"))?;
     bump_cache_size(new_size);
 
-    // Evict if we're now over the cap.
-    let cap = {
+    // Evict if we're now over the cap — never the user's own picks.
+    let (cap, protected) = {
         let conn = db.lock();
-        get_cap_bytes(&conn)
+        (get_cap_bytes(&conn), protected_basenames(&conn))
     };
-    if let Err(e) = enforce_cap(&dir, cap) {
+    if let Err(e) = enforce_cap_protected(&dir, cap, &protected) {
         crate::log!("library:poster-cache", "eviction FAILED: {e}");
     }
 
     Ok(dest)
+}
+
+/// Directory this device keeps its poster cache in, recorded once at
+/// startup so read paths can find a poster by basename.
+static LOCAL_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_local_data_dir(app_local_data_dir: &Path) {
+    let _ = LOCAL_DATA_DIR.set(app_local_data_dir.to_path_buf());
+}
+
+/// A stored `poster_local_path` may have been written by another device
+/// (different user profile → different absolute path; the shared DB is
+/// whole-file synced). The cache FILE NAME is device-independent (hash of
+/// the TMDb URL), so when the stored path doesn't exist here but this
+/// device's cache has the same basename, return the local copy instead.
+/// Never rewrites the DB (that would ping-pong between devices).
+pub fn resolve_for_device(stored: Option<String>) -> Option<String> {
+    let s = stored?;
+    let Some(base) = LOCAL_DATA_DIR.get() else { return Some(s) };
+    let dir = cache_dir(base);
+    let stored_path = Path::new(&s);
+    if stored_path.starts_with(&dir) {
+        return Some(s);
+    }
+    // Basename from either separator style (a Windows path read on Linux
+    // keeps its backslashes).
+    let name = s.rsplit(['\\', '/']).next().unwrap_or("");
+    if name.is_empty() {
+        return Some(s);
+    }
+    let local = dir.join(name);
+    if !stored_path.exists() && local.is_file() {
+        return Some(local.to_string_lossy().into_owned());
+    }
+    Some(s)
+}
+
+/// Basenames in the poster cache that must never be evicted: anything the
+/// user chose by hand (manual_thumbnail = 1 → custom_thumbnail_path /
+/// poster_local_path). `google_*` files are exempt by name as well.
+pub fn protected_basenames(conn: &Connection) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT custom_thumbnail_path, poster_local_path FROM library_identities
+          WHERE manual_thumbnail = 1",
+    ) else {
+        return out;
+    };
+    let Ok(rows) = stmt.query_map([], |r| {
+        Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))
+    }) else {
+        return out;
+    };
+    for (a, b) in rows.flatten() {
+        for p in [a, b].into_iter().flatten() {
+            if let Some(n) = p.rsplit(['\\', '/']).next().filter(|n| !n.is_empty()) {
+                out.insert(n.to_lowercase());
+            }
+        }
+    }
+    out
+}
+
+fn is_protected(path: &Path, protected: &HashSet<String>) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
+    let lower = name.to_lowercase();
+    lower.starts_with("google_") || protected.contains(&lower)
 }
 
 fn filetime_now(path: &Path) -> std::io::Result<()> {
@@ -137,7 +205,13 @@ fn filetime_now(path: &Path) -> std::io::Result<()> {
 
 /// Walk the cache dir and remove the oldest-mtime files until total size
 /// is at or under `cap`. Returns the number of files deleted.
-pub fn enforce_cap(dir: &Path, cap: u64) -> Result<u32, String> {
+/// Never deletes user-chosen images (`google_*` web thumbnails and
+/// the basenames in `protected`). They still count toward the total.
+pub fn enforce_cap_protected(
+    dir: &Path,
+    cap: u64,
+    protected: &HashSet<String>,
+) -> Result<u32, String> {
     if !dir.exists() {
         return Ok(0);
     }
@@ -166,6 +240,9 @@ pub fn enforce_cap(dir: &Path, cap: u64) -> Result<u32, String> {
     for (path, len, _) in entries {
         if current <= cap {
             break;
+        }
+        if is_protected(&path, protected) {
+            continue;
         }
         if fs::remove_file(&path).is_ok() {
             current = current.saturating_sub(len);
@@ -212,4 +289,28 @@ pub fn current_size_bytes(dir: &Path) -> u64 {
     CACHED_SIZE_BYTES.store(total as i64, Ordering::Relaxed);
     SEEDING.store(0, Ordering::SeqCst);
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eviction_spares_user_picks() {
+        let dir = std::env::temp_dir().join(format!("fvp-pc-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["google_abc.jpg", "manual.jpg", "auto1.jpg", "auto2.jpg"] {
+            fs::write(dir.join(name), vec![0u8; 100]).unwrap();
+        }
+        let mut protected = HashSet::new();
+        protected.insert("manual.jpg".to_string());
+        // Cap 0: everything evictable goes, protected files stay.
+        let deleted = enforce_cap_protected(&dir, 0, &protected).unwrap();
+        assert_eq!(deleted, 2);
+        assert!(dir.join("google_abc.jpg").exists());
+        assert!(dir.join("manual.jpg").exists());
+        assert!(!dir.join("auto1.jpg").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

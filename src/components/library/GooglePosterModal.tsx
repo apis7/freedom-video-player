@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../../state/appStore";
 import { libraryIpc, type GoogleImage, type LibraryRow } from "../../ipc/library";
 import { displayTitle } from "./titleDisplay";
@@ -37,11 +37,21 @@ export function GooglePosterModal({ row, onResolved, onClose }: Props) {
   const [searching, setSearching] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Only the newest search may write results; nothing writes after unmount.
+  const searchSeq = useRef(0);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
     inc();
     return () => dec();
   }, [inc, dec]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -61,19 +71,23 @@ export function GooglePosterModal({ row, onResolved, onClose }: Props) {
       );
       return;
     }
+    const seq = ++searchSeq.current;
+    const live = () => mountedRef.current && seq === searchSeq.current;
     setSearching(true);
     setError(null);
     setResults(null);
     try {
       const hits = await libraryIpc.googleImageSearch(query, apiKey, cx);
+      if (!live()) return;
       setResults(hits);
       if (hits.length === 0) {
         setError("No images returned for that query.");
       }
     } catch (err) {
+      if (!live()) return;
       setError(String(err));
     } finally {
-      setSearching(false);
+      if (live()) setSearching(false);
     }
   };
 
@@ -87,15 +101,18 @@ export function GooglePosterModal({ row, onResolved, onClose }: Props) {
   }, []);
 
   const apply = async (img: GoogleImage) => {
+    if (applying) return;
     setApplying(true);
     try {
       await libraryIpc.applyImageUrl(row.identity.id, img.url);
+      if (!mountedRef.current) return;
       showToast("Poster set from Google.", "info", 2500);
+      setApplying(false);
       onResolved();
       onClose();
     } catch (err) {
+      if (!mountedRef.current) return;
       showToast(`Couldn't download poster: ${err}`, "error", 5000);
-    } finally {
       setApplying(false);
     }
   };

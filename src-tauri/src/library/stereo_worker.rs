@@ -9,9 +9,10 @@
 use crate::library::db::LibraryDb;
 use crate::playback::stereo::{self, Layout};
 use rusqlite::params;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const INITIAL_DELAY: Duration = Duration::from_secs(90);
 const BETWEEN_FILES: Duration = Duration::from_secs(3);
@@ -24,19 +25,33 @@ pub fn init(db: LibraryDb) {
         .spawn(move || run(db));
 }
 
-fn next_candidate(db: &LibraryDb) -> Option<(i64, String)> {
+/// How long a file that couldn't be read (share offline, file gone,
+/// permission error) is skipped before the worker tries it again. The
+/// skip set is in memory only, so an app restart retries everything.
+const SKIP_RETRY: Duration = Duration::from_secs(6 * 3600);
+
+/// Next (identity, path) still needing detection, skipping paths that
+/// failed recently so one unreachable file can't stall every other title.
+fn next_candidate(db: &LibraryDb, skipped: &HashMap<String, Instant>) -> Option<(i64, String)> {
     let conn = db.lock();
-    conn.query_row(
-        "SELECT i.id, f.path
-           FROM library_identities i
-           JOIN library_files f ON f.identity_id = i.id
-          WHERE i.stereo_layout IS NULL AND f.is_missing = 0
-          ORDER BY i.id
-          LIMIT 1",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .ok()
+    let mut stmt = conn
+        .prepare(
+            "SELECT i.id, f.path
+               FROM library_identities i
+               JOIN library_files f ON f.identity_id = i.id
+              WHERE i.stereo_layout IS NULL AND f.is_missing = 0
+              ORDER BY i.id, f.id",
+        )
+        .ok()?;
+    let mut rows = stmt.query([]).ok()?;
+    while let Ok(Some(r)) = rows.next() {
+        let (Ok(id), Ok(path)) = (r.get::<_, i64>(0), r.get::<_, String>(1)) else { continue };
+        match skipped.get(&path) {
+            Some(at) if at.elapsed() < SKIP_RETRY => continue,
+            _ => return Some((id, path)),
+        }
+    }
+    None
 }
 
 /// Persist a detection result for an identity. Sets is_3d=1 for stereo
@@ -58,29 +73,29 @@ pub fn store(db: &LibraryDb, identity_id: i64, layout: Layout) {
 fn run(db: LibraryDb) {
     std::thread::sleep(INITIAL_DELAY);
     crate::log!("library:stereo", "worker started");
+    let mut skipped: HashMap<String, Instant> = HashMap::new();
     loop {
         if crate::library::orchestrator::PLAYBACK_HOLDS_FILE.load(Ordering::Relaxed) {
             std::thread::sleep(PLAYBACK_BACKOFF);
             continue;
         }
-        let Some((identity_id, path)) = next_candidate(&db) else {
+        skipped.retain(|_, at| at.elapsed() < SKIP_RETRY);
+        let Some((identity_id, path)) = next_candidate(&db, &skipped) else {
             std::thread::sleep(IDLE_DELAY);
             continue;
         };
         let p = PathBuf::from(&path);
-        // Offline share: don't block ~20 s on the SMB timeout, back off.
-        if !crate::net_share::reachable(&path) {
-            std::thread::sleep(IDLE_DELAY);
+        // Offline share / missing file / no permission: skip this path for
+        // a while and move on to the next title (the reachability check is
+        // cached per share, so an offline NAS costs one probe, not one per
+        // file). Never blocks ~20 s on the SMB timeout.
+        if !crate::net_share::reachable(&path) || !p.is_file() {
+            crate::log!("library:stereo", "skipping unreadable {path} for {SKIP_RETRY:?}");
+            skipped.insert(path, Instant::now());
+            std::thread::sleep(BETWEEN_FILES);
             continue;
         }
-        let layout = if p.is_file() {
-            stereo::detect(&p).layout
-        } else {
-            // Unreachable right now (NAS offline?) — leave NULL and back
-            // off so we retry later instead of spinning.
-            std::thread::sleep(IDLE_DELAY);
-            continue;
-        };
+        let layout = stereo::detect(&p).layout;
         store(&db, identity_id, layout);
         std::thread::sleep(BETWEEN_FILES);
     }

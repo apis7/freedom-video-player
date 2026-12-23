@@ -15,6 +15,9 @@ interface Props {
    *  The host closes this modal and switches the library scope to that
    *  series. */
   onJumpToSeries?: (seriesId: number, name: string) => void;
+  /** Family View on → non-family-friendly titles are left out of every
+   *  widget (directive: "All tools should respect this"). */
+  familyViewOn?: boolean;
 }
 
 type WindowChoice = 7 | 30 | 90 | 365 | "custom";
@@ -33,7 +36,7 @@ type WindowChoice = 7 | 30 | 90 | 365 | "custom";
  * Charts are hand-rolled inline SVG to avoid pulling in chart libs (we
  * don't need axis ticks or interactive tooltips for V1).
  */
-export function AnalyticsDashboard({ rows, onClose, onJumpToSeries }: Props) {
+export function AnalyticsDashboard({ rows, onClose, onJumpToSeries, familyViewOn = false }: Props) {
   const inc = useAppStore((s) => s.incrementOpenModalCount);
   const dec = useAppStore((s) => s.decrementOpenModalCount);
   const showToast = useAppStore((s) => s.showToast);
@@ -71,9 +74,12 @@ export function AnalyticsDashboard({ rows, onClose, onJumpToSeries }: Props) {
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
-    for (const r of rows) for (const t of r.tags) set.add(t);
+    for (const r of rows) {
+      if (familyViewOn && r.identity.non_family_friendly) continue;
+      for (const t of r.tags) set.add(t);
+    }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [rows]);
+  }, [rows, familyViewOn]);
 
   useEffect(() => {
     let cancelled = false;
@@ -101,9 +107,17 @@ export function AnalyticsDashboard({ rows, onClose, onJumpToSeries }: Props) {
       daysParam = windowDays;
     }
     void libraryIpc
-      .analytics(daysParam, tag || null, startUnix, endUnix)
+      .analytics(daysParam, tag || null, startUnix, endUnix, familyViewOn)
       .then((s) => {
         if (cancelled) return;
+        if (familyViewOn) {
+          // Belt-and-braces for an older Host that ignores familyViewOn:
+          // drop any non-family-friendly title we know about locally.
+          const nffIds = new Set(
+            rows.filter((r) => r.identity.non_family_friendly).map((r) => r.identity.id),
+          );
+          s = { ...s, top_movies: s.top_movies.filter((m) => !nffIds.has(m.identity_id)) };
+        }
         setSnapshot(s);
         setLoading(false);
       })
@@ -115,7 +129,10 @@ export function AnalyticsDashboard({ rows, onClose, onJumpToSeries }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [windowDays, customStart, customEnd, tag, showToast]);
+    // rows only feeds the Family View fallback filter; re-fetching on
+    // every list refresh isn't needed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [windowDays, customStart, customEnd, tag, showToast, familyViewOn]);
 
   return (
     <div

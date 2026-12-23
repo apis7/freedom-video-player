@@ -69,6 +69,11 @@ import "../styles/hub.css";
             </div>
           </div>
 
+          <div class="f-alt" aria-hidden="true">
+            <label for="su-website">Website</label>
+            <input id="su-website" name="website_url_confirm" type="text" tabindex="-1" autocomplete="off" />
+          </div>
+
           <div class="field">
             <span class="label" id="su-captcha-label">Anti-robot check</span>
             <altcha-widget
@@ -152,6 +157,8 @@ import "../styles/hub.css";
   const ackWrap = document.getElementById("su-ack-wrap") as HTMLElement;
   const ack = document.getElementById("su-ack") as HTMLInputElement;
   const widget = form.querySelector("altcha-widget") as AltchaWidget | null;
+  const website = document.getElementById("su-website") as HTMLInputElement;
+  const shownAt = performance.now();
 
   // ?next=/some/path (same site only): where to go once signed up.
   const next = nextParam();
@@ -212,6 +219,7 @@ import "../styles/hub.css";
     if (!em && !ack.checked)
       return fail(ack, "Without an email, please tick the box to confirm you understand a lost password can’t be reset.");
 
+    const formMs = Math.round(performance.now() - shownAt);
     busy(form, true);
     try {
       if (!captcha && widget) {
@@ -230,6 +238,8 @@ import "../styles/hub.css";
         email: em || null,
         ack_no_reset: !em && ack.checked,
         altcha: captcha,
+        website_url_confirm: website.value,
+        form_ms: formMs,
       });
       announceMe(me);
       say(status, next ? "Account created. Taking you back…" : "Account created. Taking you to your account page…", "ok");

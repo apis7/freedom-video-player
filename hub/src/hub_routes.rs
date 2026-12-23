@@ -46,8 +46,10 @@ fn path_id(raw: &str, not_found: fn() -> ApiError) -> Result<i64, ApiError> {
     profiles::parse_id(raw).ok_or_else(not_found)
 }
 
-/// Remove a stored file unless a live profile still uses it.
+/// Remove a stored file unless a live profile still uses it. The check and
+/// the delete run under the file's lock (see `ProfileStore::lock`).
 async fn drop_file_if_unused(st: &AppState, sha: &str) {
+    let _lock = st.store.lock(sha).await;
     match db_hub::sha_in_use(&st.db, sha).await {
         Ok(false) => {
             if let Err(e) = st.store.remove(sha).await {
@@ -175,6 +177,10 @@ pub struct UploadReq {
     year: Option<i32>,
     #[serde(default)]
     altcha: String,
+    #[serde(default)]
+    website_url_confirm: String,
+    #[serde(default)]
+    form_ms: Option<u64>,
 }
 
 pub async fn upload(
@@ -205,6 +211,10 @@ pub async fn upload(
         return Err(e);
     }
 
+    if crate::formcheck::refuse("upload", &req.website_url_confirm, req.form_ms) {
+        return Err(crate::routes::captcha_error(AltchaError::WrongSolution));
+    }
+
     // Validate first (cheap to fix), then spend the captcha.
     let prepared = tokio::task::spawn_blocking(move || {
         let form = MovieForm { imdb_id: req.imdb_id.as_deref(), title: req.title.as_deref(), year: req.year };
@@ -231,14 +241,15 @@ pub async fn upload(
         return Err(pseudonym_taken());
     }
 
-    let unix = unix_now();
-    if let Err(e) = st.altcha.verify(&altcha, unix).and_then(|v| st.used_challenges.spend(&v, unix)) {
-        let message = match e {
-            AltchaError::Expired => "The anti-robot check expired. Please run it again.",
-            AltchaError::AlreadyUsed => "That anti-robot check was already used. Please run it again.",
-            _ => "The anti-robot check didn’t pass. Please run it again.",
-        };
-        return Err(ApiError::bad_request("captcha_invalid", message));
+    if exempt {
+        // The owner's account skips the per-IP spend limit, like the upload limits.
+        let unix = unix_now();
+        st.altcha
+            .verify(&altcha, unix)
+            .and_then(|v| st.used_challenges.spend(&v, unix))
+            .map_err(crate::routes::captcha_error)?;
+    } else {
+        crate::routes::spend_captcha(&st, &ip, &altcha)?;
     }
 
     let duplicate = |id: Option<i64>| {
@@ -267,11 +278,17 @@ pub async fn upload(
         }
         Err(CreateError::Db(e)) => return Err(e.into()),
     };
+    // Write (or find) the file and commit the row under the file's lock, so a
+    // concurrent removal of another profile with this content can't delete the
+    // file between "already there" and the commit.
+    let file_lock = st.store.lock(&prepared.sha256).await;
     if let Err(e) = st.store.put(&prepared.sha256, &prepared.bytes).await {
         tracing::error!(error = %e, "could not write an uploaded profile file");
         return Err(ApiError::internal()); // tx rolls back on drop
     }
-    if let Err(e) = tx.commit().await {
+    let committed = tx.commit().await;
+    drop(file_lock);
+    if let Err(e) = committed {
         drop_file_if_unused(&st, &prepared.sha256).await;
         return Err(e.into());
     }

@@ -24,8 +24,10 @@ type HmacSha256 = Hmac<Sha256>;
 pub const ALGORITHM: &str = "SHA-256";
 /// Challenges are valid for 10 minutes.
 pub const TTL_SECS: u64 = 600;
-/// Average work = MAX_NUMBER / 2 SHA-256 hashes: well under a second in a browser.
-pub const MAX_NUMBER: u64 = 100_000;
+/// Average work = MAX_NUMBER / 2 SHA-256 hashes: about 1-3 s in a desktop browser
+/// (the widget spreads it over its Web Workers), longer on slow phones;
+/// well under a second in the desktop app (native Rust; fvp-core accepts up to 10M).
+pub const MAX_NUMBER: u64 = 1_000_000;
 const MAX_PAYLOAD_LEN: usize = 2048;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]

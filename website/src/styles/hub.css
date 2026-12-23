@@ -755,3 +755,13 @@ html:not(.js) .needs-js { display: none; }
   .hub-page .section-h { margin-top: 1.75rem; }
   .toolbar:has(.hub-search) { padding: 0.8rem; }
 }
+
+/* Kept in the form for software, off-screen for people. */
+.f-alt {
+  position: absolute;
+  left: -10000px;
+  top: auto;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}

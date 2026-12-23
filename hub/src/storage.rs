@@ -2,12 +2,17 @@
 //! immutable. Writes go to a temp file in the same directory, then rename.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rand::RngCore;
+
+/// Lock stripes for [`ProfileStore::lock`]: picked by the sha's first two hex digits.
+const LOCK_STRIPES: usize = 256;
 
 #[derive(Clone)]
 pub struct ProfileStore {
     dir: PathBuf,
+    locks: Arc<[tokio::sync::Mutex<()>]>,
 }
 
 /// A stored file's name is exactly 64 lower-case hex digits.
@@ -17,7 +22,18 @@ pub fn is_sha256_hex(s: &str) -> bool {
 
 impl ProfileStore {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        ProfileStore { dir: dir.into() }
+        let locks = (0..LOCK_STRIPES).map(|_| tokio::sync::Mutex::new(())).collect();
+        ProfileStore { dir: dir.into(), locks }
+    }
+
+    /// Process-wide lock for one file hash. Hold it around "write the file,
+    /// then commit the row that uses it" (upload) and around "is any live row
+    /// using it? then delete the file" (removal), so a removal can't delete a
+    /// file that an upload of the same content found already there and is
+    /// about to commit. Not re-entrant: never call a locking helper while holding it.
+    pub async fn lock(&self, sha: &str) -> tokio::sync::MutexGuard<'_, ()> {
+        let i = sha.get(..2).and_then(|p| usize::from_str_radix(p, 16).ok()).unwrap_or(0);
+        self.locks[i % LOCK_STRIPES].lock().await
     }
 
     pub fn dir(&self) -> &Path {
@@ -101,5 +117,23 @@ mod tests {
         assert!(s.get(&sha).await.is_err());
         assert!(s.get("../etc/passwd").await.is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn lock_serialises_the_same_sha_only() {
+        let s = ProfileStore::new(std::env::temp_dir());
+        let a = "ab".repeat(32);
+        let b = "cd".repeat(32);
+        let held = s.lock(&a).await;
+        // Same sha (and so same stripe): has to wait.
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), s.lock(&a)).await.is_err());
+        // Another sha on another stripe: free.
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), s.lock(&b)).await.is_ok());
+        drop(held);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), s.lock(&a)).await.is_ok());
+        // Clones share the locks.
+        let c = s.clone();
+        let _held = s.lock(&a).await;
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), c.lock(&a)).await.is_err());
     }
 }

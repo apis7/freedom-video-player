@@ -102,8 +102,9 @@ async fn start_session(st: &AppState, user_id: i64, headers: &HeaderMap) -> Resu
     Ok(cookie::build(&token, st.cfg.cookie_secure))
 }
 
-/// Login-style password check shared by login and the "current password"
-/// confirmations: rate-limited per IP and per username, constant-ish time.
+/// Login-style password check shared by login (website and app) and the
+/// "current password" confirmations: rate-limited per IP and per
+/// (IP, username), so nobody can lock an account's owner out; constant-ish time.
 async fn check_password_limited(
     st: &AppState,
     ip_key: &str,
@@ -112,21 +113,40 @@ async fn check_password_limited(
     phc: Option<&str>,
 ) -> Result<bool, ApiError> {
     let now = Instant::now();
-    let wait = [st.login_ip.check(ip_key, now), st.login_user.check(user_key, now)]
-        .into_iter()
-        .filter_map(Result::err)
-        .max();
-    if let Some(wait) = wait {
+    if let Err(wait) = st.login.check(ip_key, user_key, now) {
         return Err(ApiError::rate_limited(retry_secs(wait)));
     }
     let ok = st.verify_password(password.to_string(), phc.map(str::to_string)).await?;
     if ok {
-        st.login_user.clear(user_key);
+        st.login.succeeded(ip_key, user_key);
     } else {
-        st.login_ip.record(ip_key, now);
-        st.login_user.record(user_key, now);
+        st.login.failed(ip_key, user_key, now);
     }
     Ok(ok)
+}
+
+/// Spends a captcha solution: the per-IP spend limit first (failed sign-ups
+/// and uploads count too, so one address can't fill the spent-challenge
+/// store), then verify and mark it used.
+pub fn spend_captcha(st: &AppState, ip: &str, payload: &str) -> Result<(), ApiError> {
+    let now = Instant::now();
+    if let Err(wait) = st.captcha_spend_ip.check(ip, now) {
+        return Err(ApiError::rate_limited(retry_secs(wait)));
+    }
+    let unix = unix_now();
+    let v = st.altcha.verify(payload, unix).map_err(captcha_error)?;
+    st.used_challenges.spend(&v, unix).map_err(captcha_error)?;
+    st.captcha_spend_ip.record(ip, now);
+    Ok(())
+}
+
+pub fn captcha_error(e: AltchaError) -> ApiError {
+    let message = match e {
+        AltchaError::Expired => "The anti-robot check expired. Please run it again.",
+        AltchaError::AlreadyUsed => "That anti-robot check was already used. Please run it again.",
+        _ => "The anti-robot check didn’t pass. Please run it again.",
+    };
+    ApiError::bad_request("captcha_invalid", message)
 }
 
 // ---------- handlers ----------
@@ -139,9 +159,19 @@ pub async fn health(State(st): State<AppState>) -> Response {
     }
 }
 
-pub async fn captcha_challenge(State(st): State<AppState>) -> Response {
+pub async fn captcha_challenge(
+    State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let ip = client_ip_from(&ConnectInfo(peer), &headers).to_string();
+    let now = Instant::now();
+    if let Err(wait) = st.challenge_ip.check(&ip, now) {
+        return Err(ApiError::rate_limited(retry_secs(wait)));
+    }
+    st.challenge_ip.record(&ip, now);
     let c = st.altcha.create(unix_now(), &mut rand::rngs::OsRng);
-    Json(c).into_response()
+    Ok(Json(c).into_response())
 }
 
 #[derive(Deserialize)]
@@ -154,6 +184,10 @@ pub struct SignupReq {
     ack_no_reset: bool,
     #[serde(default)]
     altcha: String,
+    #[serde(default)]
+    website_url_confirm: String,
+    #[serde(default)]
+    form_ms: Option<u64>,
 }
 
 pub async fn signup(
@@ -181,19 +215,10 @@ pub async fn signup(
         ));
     }
 
-    let unix = unix_now();
-    let captcha = st
-        .altcha
-        .verify(&req.altcha, unix)
-        .and_then(|v| st.used_challenges.spend(&v, unix));
-    if let Err(e) = captcha {
-        let message = match e {
-            AltchaError::Expired => "The anti-robot check expired. Please run it again.",
-            AltchaError::AlreadyUsed => "That anti-robot check was already used. Please run it again.",
-            _ => "The anti-robot check didn't pass. Please run it again.",
-        };
-        return Err(ApiError::bad_request("captcha_invalid", message));
+    if crate::formcheck::refuse("signup", &req.website_url_confirm, req.form_ms) {
+        return Err(captcha_error(AltchaError::WrongSolution));
     }
+    spend_captcha(&st, &ip, &req.altcha)?;
 
     let hash = st.hash_password(req.password).await?;
     let user = match db::create_user(&st.db, &username, &username_lower, &hash, email.as_deref()).await? {

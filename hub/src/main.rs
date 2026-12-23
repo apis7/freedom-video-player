@@ -8,6 +8,7 @@ mod cookie;
 mod db;
 mod db_hub;
 mod error;
+mod formcheck;
 mod guard;
 mod hub_routes;
 mod matching;
@@ -175,9 +176,10 @@ async fn main() {
             loop {
                 tick.tick().await;
                 let now = Instant::now();
-                st.login_ip.prune(now);
-                st.login_user.prune(now);
+                st.login.prune(now);
                 st.signup_ip.prune(now);
+                st.captcha_spend_ip.prune(now);
+                st.challenge_ip.prune(now);
                 st.match_ip.prune(now);
                 st.upload_limits.prune(now);
                 st.used_challenges.prune(unix_now());
@@ -268,12 +270,32 @@ mod tests {
 
     #[tokio::test]
     async fn challenge_endpoint() {
-        let (s, h, j) = call(Request::get("/api/captcha/challenge").body(Body::empty()).unwrap()).await;
+        let (s, h, j) = call(Request::get("/api/captcha/challenge").extension(peer()).body(Body::empty()).unwrap()).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(h.get(header::CACHE_CONTROL).unwrap(), "no-store");
         assert_eq!(j["algorithm"], "SHA-256");
+        assert_eq!(j["maxnumber"], altcha::MAX_NUMBER);
         assert!(j["salt"].as_str().unwrap().contains("?expires="));
         assert_eq!(j["signature"].as_str().unwrap().len(), 64);
+    }
+
+    #[tokio::test]
+    async fn challenge_endpoint_is_rate_limited_per_ip() {
+        let app = test_app();
+        let get = |ip: [u8; 4]| {
+            Request::get("/api/captcha/challenge")
+                .extension(axum::extract::ConnectInfo(SocketAddr::from((ip, 5555))))
+                .body(Body::empty())
+                .unwrap()
+        };
+        for _ in 0..state::CHALLENGES_PER_IP {
+            assert_eq!(app.clone().oneshot(get([203, 0, 113, 7])).await.unwrap().status(), StatusCode::OK);
+        }
+        let res = app.clone().oneshot(get([203, 0, 113, 7])).await.unwrap();
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(res.headers().get(header::RETRY_AFTER).is_some());
+        // Another address is unaffected.
+        assert_eq!(app.oneshot(get([203, 0, 113, 8])).await.unwrap().status(), StatusCode::OK);
     }
 
     #[tokio::test]

@@ -90,12 +90,19 @@ session cookie belongs to the uploader).
   (m = 19 MiB, t = 2, p = 1; at most 4 hashes at once).
 - **Email:** optional, unique case-insensitively. Without one, sign-up needs `ack_no_reset: true`. No email
   is ever sent in this phase (`email_verified` stays false).
-- **Captcha:** sign-up needs a solved ALTCHA challenge: HMAC signature checked in constant time, expiry
+- **Captcha:** sign-up needs a solved ALTCHA challenge (`maxnumber` 1,000,000: about 1–3 s in a desktop
+  browser): HMAC signature checked in constant time, expiry
   10 minutes (inside the signed salt), single use (spent challenges kept in memory until they expire).
 - **Login:** one generic error ("Wrong username or password."). Unknown usernames are verified against a
   dummy hash so timing doesn't reveal which accounts exist.
 - **Rate limits** (in memory, see below): 10 failed password checks / 15 min per IP, 5 / 15 min per
-  username (wrong "current password" entries count too), 5 sign-ups / hour per IP. Then 429.
+  (IP, username) pair, so failures from elsewhere can't lock an account's owner out (wrong "current
+  password" entries and `/api/app/login` count too); 5 sign-ups / hour per IP; 20 spent captchas / hour
+  per IP (sign-ups and uploads, failed ones too; admins exempt on uploads); 30 captcha challenges / 10
+  min per IP. Then 429.
+- **Form check:** the website's sign-up and upload forms send `website_url_confirm` (an off-screen
+  field people never see) and `form_ms` (time from form shown to submit). Filled field **and** under
+  3 s: refused as `captcha_invalid`. One signal alone is only logged. Absent fields (the app) carry no signal.
 - **CSRF:** every non-GET request needs `Content-Type: application/json` **and** `Origin` equal to
   `SITE_ORIGIN`, else 403. Exceptions to the `Origin` part only (JSON is still required): requests
   with `Authorization: Bearer …` (CSRF needs credentials a browser attaches by itself; a bearer token

@@ -56,10 +56,10 @@ import { LEGAL_UPDATED } from "../config";
       </ul>
       <p>
         <strong>Rate-limit records.</strong> To stop password guessing, bulk sign-ups and bulk uploads, the Hub
-        briefly remembers failed sign-ins and new accounts by IP address and by username, and uploads by IP
-        address and by account, and profile searches from the app by IP address. These records are kept in
-        memory only, never written to disk, and are forgotten within a day at most (an hour for sign-ins and
-        sign-ups, ten minutes for searches).
+        briefly remembers failed sign-ins by IP address and by username, new accounts and anti-robot checks by
+        IP address, uploads by IP address and by account, and profile searches from the app by IP address.
+        These records are kept in memory only, never written to disk, and are forgotten within a day at most
+        (an hour for sign-ins, sign-ups and anti-robot checks, ten minutes for searches).
       </p>
       <p>
         <strong>Anti-robot check.</strong> The sign-up and upload pages ask your browser to solve a small

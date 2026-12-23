@@ -1,4 +1,5 @@
-//! In-memory sliding-window limiter (failed logins per IP / per username, sign-ups per IP).
+//! In-memory sliding-window limiter (failed logins per IP and per username+IP,
+//! sign-ups, captcha challenges and spent captchas per IP).
 //!
 //! Why memory and not a `login_attempts` table: the hub runs as one container,
 //! the records only matter for 15–60 minutes, and keeping them out of the
@@ -73,6 +74,51 @@ impl Limiter {
     }
 }
 
+/// Failed password checks, counted two ways:
+/// - per (client IP, username): the tight limit. Keyed on the pair so a
+///   stranger's failures can't lock an account's owner out from their own network.
+/// - per client IP across all usernames: looser, so one address can't spray
+///   guesses over many accounts.
+pub struct LoginLimits {
+    per_ip: Limiter,
+    per_user_ip: Limiter,
+}
+
+impl LoginLimits {
+    pub fn new(max_per_ip: usize, max_per_user_ip: usize, window: Duration) -> Self {
+        LoginLimits { per_ip: Limiter::new(max_per_ip, window), per_user_ip: Limiter::new(max_per_user_ip, window) }
+    }
+
+    /// The IP comes first and can't contain `|`, so the pair key is unambiguous.
+    fn pair(ip: &str, user: &str) -> String {
+        format!("{ip}|{user}")
+    }
+
+    /// `Err(retry_after)` (the longer wait) if either limit is used up.
+    pub fn check(&self, ip: &str, user: &str, now: Instant) -> Result<(), Duration> {
+        let wait = [self.per_ip.check(ip, now), self.per_user_ip.check(&Self::pair(ip, user), now)]
+            .into_iter()
+            .filter_map(Result::err)
+            .max();
+        wait.map_or(Ok(()), Err)
+    }
+
+    pub fn failed(&self, ip: &str, user: &str, now: Instant) {
+        self.per_ip.record(ip, now);
+        self.per_user_ip.record(&Self::pair(ip, user), now);
+    }
+
+    /// A correct password clears that pair's failures (not the IP's total).
+    pub fn succeeded(&self, ip: &str, user: &str) {
+        self.per_user_ip.clear(&Self::pair(ip, user));
+    }
+
+    pub fn prune(&self, now: Instant) {
+        self.per_ip.prune(now);
+        self.per_user_ip.prune(now);
+    }
+}
+
 /// Seconds to put in `Retry-After`, rounded up.
 pub fn retry_secs(d: Duration) -> u64 {
     d.as_secs() + u64::from(d.subsec_nanos() > 0)
@@ -125,6 +171,47 @@ mod tests {
         assert!(l.check("a", t0).is_ok());
         l.prune(t0 + 2 * MIN);
         assert_eq!(l.keys(), 0);
+    }
+
+    #[test]
+    fn login_failures_are_keyed_on_username_and_ip() {
+        let l = LoginLimits::new(10, 5, 15 * MIN);
+        let t0 = Instant::now();
+        // An attacker fails 5 times for alice from their address...
+        for _ in 0..5 {
+            assert!(l.check("6.6.6.6", "alice", t0).is_ok());
+            l.failed("6.6.6.6", "alice", t0);
+        }
+        // ...and is stopped for alice,
+        assert!(l.check("6.6.6.6", "alice", t0).is_err());
+        // but alice herself, from her own network, is not locked out.
+        assert!(l.check("1.2.3.4", "alice", t0).is_ok());
+        // The attacker's address still has room for other usernames, up to the per-IP total.
+        for u in ["bob", "carol", "dave", "erin", "frank"] {
+            assert!(l.check("6.6.6.6", u, t0).is_ok());
+            l.failed("6.6.6.6", u, t0);
+        }
+        // 10 failures from that IP: every username is refused from it now.
+        assert!(l.check("6.6.6.6", "zed", t0).is_err());
+        assert!(l.check("1.2.3.4", "zed", t0).is_ok());
+        // Everything ages out.
+        assert!(l.check("6.6.6.6", "alice", t0 + 15 * MIN).is_ok());
+    }
+
+    #[test]
+    fn login_success_clears_only_that_pair() {
+        let l = LoginLimits::new(10, 2, 15 * MIN);
+        let t0 = Instant::now();
+        l.failed("1.1.1.1", "alice", t0);
+        l.failed("1.1.1.1", "alice", t0);
+        l.failed("2.2.2.2", "alice", t0);
+        l.failed("2.2.2.2", "alice", t0);
+        assert!(l.check("1.1.1.1", "alice", t0).is_err());
+        l.succeeded("1.1.1.1", "alice");
+        assert!(l.check("1.1.1.1", "alice", t0).is_ok());
+        assert!(l.check("2.2.2.2", "alice", t0).is_err());
+        l.prune(t0 + 16 * MIN);
+        assert_eq!(l.per_ip.keys() + l.per_user_ip.keys(), 0);
     }
 
     #[test]

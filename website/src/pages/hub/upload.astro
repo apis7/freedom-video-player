@@ -68,6 +68,11 @@ import "../../styles/hub.css";
               <p class="hint" id="up-imdb-hint">Helps people find the right movie when titles clash.</p>
             </div>
 
+            <div class="f-alt" aria-hidden="true">
+              <label for="up-website">Website</label>
+              <input id="up-website" name="website_url_confirm" type="text" tabindex="-1" autocomplete="off" />
+            </div>
+
             <div class="field">
               <span class="label" id="up-captcha-label">Anti-robot check</span>
               <altcha-widget
@@ -145,6 +150,8 @@ import "../../styles/hub.css";
   const year = $<HTMLInputElement>("up-year");
   const imdb = $<HTMLInputElement>("up-imdb");
   const widget = form.querySelector("altcha-widget") as AltchaWidget | null;
+  const website = $<HTMLInputElement>("up-website");
+  const shownAt = performance.now();
 
   let freeText: string | null = null;
   let captcha: string | null = null;
@@ -264,6 +271,7 @@ import "../../styles/hub.css";
     const y = year.value.trim();
     if (y && !/^\d{4}$/.test(y)) return fail(year, "The year should be four digits, like 1999.");
 
+    const formMs = Math.round(performance.now() - shownAt);
     busy(form, true);
     try {
       if (!captcha && widget) {
@@ -282,6 +290,8 @@ import "../../styles/hub.css";
         year: y ? Number(y) : null,
         imdb_id: imdb.value.trim() || null,
         altcha: captcha,
+        website_url_confirm: website.value,
+        form_ms: formMs,
       });
       say(status, "Uploaded. Taking you to its page…", "ok");
       location.assign(`/hub/profile?id=${r.id}`);
